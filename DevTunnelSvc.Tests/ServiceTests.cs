@@ -61,12 +61,13 @@ public sealed class ServiceTests : IDisposable
             using var output = new StringWriter();
             using var error = new StringWriter();
             Task<int> Run(params string[] args) => Cli.RunAsync(args, output, error, pipe.SendAsync);
-            Assert.AreEqual(0, await Run("host", "blue-tunnel.use2", "--tunnel-port", "8080", "--target-port", "3000"));
+            Assert.AreEqual(0, await Run("host", "blue-tunnel.use2", "--tunnel-port", "8080", "--target-port", "3000", "--protocol", "http"));
             Assert.AreEqual(0, await Run(ConnectCommand));
             Assert.Contains("connect:blue-tunnel.use2:5000", output.ToString());
             Assert.Contains("host:blue-tunnel.use2", output.ToString());
             Assert.IsEmpty(error.ToString());
             Assert.AreEqual((8080, 3000), (backend.Sessions[0].Map.TunnelPort, backend.Sessions[0].Map.LocalPort));
+            Assert.AreEqual("http", backend.Sessions[0].Map.PortProtocol);
             Assert.AreEqual((8080, 5000), (backend.Sessions[1].Map.TunnelPort, backend.Sessions[1].Map.LocalPort));
             var status = await pipe.SendAsync(new("status"));
             Assert.StartsWith("Service running; signed in.", status);
@@ -101,7 +102,9 @@ public sealed class ServiceTests : IDisposable
         Assert.AreNotEqual(0, result.Code);
         Assert.Contains("permission denied", result.Error);
         await AssertTunnelAbsentAsync(state, CancellationToken.None);
-        foreach (var request in new[] { new Request("host", "blue-tunnel.use2", 0, 3000), new("connect", "blue-tunnel.use2", 8080, 65536), new("connect", "bad/id.use2", 1, 2) })
+        Request[] invalid = [Host with { TunnelPort = 0 }, Connect with { LocalPort = 65536 }, new("connect", "bad/id.use2", 1, 2),
+            Host with { Command = "host-with-protocol" }, Connect with { PortProtocol = "http" }];
+        foreach (var request in invalid)
             await Assert.ThrowsExactlyAsync<ArgumentException>(() => state.ExecuteAsync(request, CancellationToken.None));
         Assert.Contains("protocol", (await Assert.ThrowsExactlyAsync<InvalidDataException>(() => state.ExecuteAsync(new("status", Version: 1), CancellationToken.None))).Message);
         Assert.Contains("Unknown service command", (await Assert.ThrowsExactlyAsync<ArgumentException>(() => state.ExecuteAsync(new("unknown"), CancellationToken.None))).Message);
@@ -124,9 +127,11 @@ public sealed class ServiceTests : IDisposable
     }
 
     [TestMethod]
-    public async Task RestartRestoresBothRoutesAndDisconnectForgetsOnlyTheNamedClient()
+    [DataRow(null)]
+    [DataRow("https")]
+    public async Task RestartRestoresBothRoutesAndDisconnectForgetsOnlyTheNamedClient(string? protocol)
     {
-        var host = Mapping.Create(true, "blue-tunnel.use2", 8080, 3000);
+        var host = Mapping.Create(true, "blue-tunnel.use2", 8080, 3000, protocol);
         var client = Mapping.Create(false, "blue-tunnel.use2", 8080, 5000);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var ct = limit.Token;
@@ -134,7 +139,10 @@ public sealed class ServiceTests : IDisposable
         await using (var service = CreateService(first))
         {
             await SignInAsync(service, "test-only-token", ct);
-            await service.ExecuteAsync(new("host", host.Tunnel.ToString(), host.TunnelPort, host.LocalPort), ct);
+            List<string> args = ["host", host.Tunnel.ToString(), "--tunnel-port", "8080", "--target-port", "3000"];
+            if (protocol is not null) args.AddRange(["--protocol", protocol]);
+            var result = await Cli.CaptureAsync([.. args], service.ExecuteAsync);
+            Assert.AreEqual(0, result.Code, result.Error);
             await service.ExecuteAsync(new("connect", client.Tunnel.ToString(), client.TunnelPort, client.LocalPort), ct);
             await service.ExecuteAsync(new("shutdown-for-update", ServicePid: Environment.ProcessId), ct);
         }
@@ -285,6 +293,8 @@ public sealed class ServiceTests : IDisposable
     [DataRow("""{"version":1,"mappings":[null]}""")]
     [DataRow("""{"version":1,"mappings":[{"kind":"typo","tunnel":"blue-tunnel.use2","tunnelPort":8080,"localPort":3000}]}""")]
     [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"blue-tunnel.use2","tunnelPort":8080,"localPort":0}]}""")]
+    [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"blue-tunnel.use2","tunnelPort":22,"localPort":9422,"portProtocol":"ssh"}]}""")]
+    [DataRow("""{"version":1,"mappings":[{"kind":"connect","tunnel":"blue-tunnel.use2","tunnelPort":443,"localPort":8443,"portProtocol":"https"}]}""")]
     [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"blue-tunnel.use2","tunnelPort":8080,"localPort":3000},{"kind":"host","tunnel":"blue-tunnel.use2","tunnelPort":8080,"localPort":3001}]}""")]
     public void InvalidSavedMappingsNeverStartAPartialService(string json)
     {

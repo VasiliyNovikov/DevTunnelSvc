@@ -4,16 +4,17 @@ using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
 
-internal sealed record SavedMapping(string Kind, string Tunnel, int TunnelPort, int LocalPort)
+internal sealed record SavedMapping(string Kind, string Tunnel, int TunnelPort, int LocalPort,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null)
 {
-    internal static SavedMapping From(Mapping map) => new(map.Host ? "host" : "connect", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort);
+    internal static SavedMapping From(Mapping map) => new(map.Host ? "host" : "connect", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort, map.PortProtocol);
 
     internal Mapping ToMapping() => Mapping.Create(Kind switch
     {
         "host" => true,
         "connect" => false,
         _ => throw new InvalidDataException("Unknown saved mapping kind.")
-    }, Tunnel, TunnelPort, LocalPort);
+    }, Tunnel, TunnelPort, LocalPort, PortProtocol);
 }
 
 internal sealed record SavedMappings(int Version, SavedMapping[] Mappings);

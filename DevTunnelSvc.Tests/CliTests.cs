@@ -184,6 +184,34 @@ public sealed class CliTests
     }
 
     [TestMethod]
+    [DataRow(null, "host", null)]
+    [DataRow("auto", "host-with-protocol", "auto")]
+    [DataRow("HTTPS", "host-with-protocol", "https")]
+    public async Task OnlyAnExplicitPortProtocolRequiresAProtocolAwareService(string? option, string operation, string? expected)
+    {
+        List<string> args = ["host", "blue-tunnel.use2", "--tunnel-port", "443", "--target-port", "8443"];
+        if (option is not null) args.AddRange(["--protocol", option]);
+        var result = await Cli.CaptureAsync([.. args], (request, _) =>
+        {
+            Assert.AreEqual(new Request(operation, "blue-tunnel.use2", 443, 8443, PortProtocol: expected), request);
+            return Task.FromResult("hosted");
+        });
+        Assert.AreEqual(0, result.Code, result.Error);
+        Assert.Contains("hosted", result.Output);
+    }
+
+    [TestMethod]
+    [DataRow("host", "--target-port", "tcp", "Unsupported port protocol")]
+    [DataRow("connect", "--listen-port", "http", "--protocol")]
+    public async Task InapplicableProtocolsFailBeforeSendingARequest(string command, string localPortOption, string protocol, string error)
+    {
+        var result = await Cli.CaptureAsync([command, "blue-tunnel.use2", "--tunnel-port", "22", localPortOption, "9422", "--protocol", protocol]);
+        Assert.AreNotEqual(0, result.Code);
+        Assert.Contains(error, result.Error);
+        Assert.IsEmpty(result.Output);
+    }
+
+    [TestMethod]
     public async Task DeletePassesOnlyTheNamedTunnelToTheRunningService()
     {
         Request? received = null;

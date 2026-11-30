@@ -73,8 +73,7 @@ internal sealed class TunnelBackend : ITunnelBackend, IAsyncDisposable
         var options = new TunnelRequestOptions { TokenScopes = [scope], IncludePorts = true };
         var tunnel = await management.GetTunnelAsync(Identify(map.Tunnel), options, cancellation)
             ?? throw new InvalidOperationException($"Tunnel {map.Tunnel} was not found.");
-        if (map.Host && tunnel.Ports?.Any(p => p.PortNumber == map.TunnelPort) != true)
-            await management.CreateTunnelPortAsync(tunnel, new TunnelPort { PortNumber = (ushort)map.TunnelPort, Protocol = TunnelProtocol.Tcp }, null, cancellation);
+        if (map.Host) await MappedHost.ConfigurePortAsync(management, tunnel, map, cancellation);
 
         TunnelRelayConnection connection = map.Host ? new MappedHost(management, trace, map) : new MappedClient(management, trace, map);
         ObserveRelay(connection, map.Role);

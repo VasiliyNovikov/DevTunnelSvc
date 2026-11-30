@@ -80,7 +80,9 @@ devtunnelsvc connect TUNNEL --tunnel-port 8080 --listen-port 5000
 devtunnelsvc status
 ```
 
-Connect your TCP client to `localhost:5000`. Traffic travels through tunnel port `8080` to the host's port `3000`. The client binds loopback only; an occupied listen port is an error, not a request to choose a different port.
+Connect your TCP client to `localhost:5000`. Traffic travels through tunnel port `8080` to the host's port `3000`. The client binds loopback only; an occupied listen port is an error.
+
+`host` accepts `--protocol auto|http|https`. Omit it to use `auto` for a new tunnel port or keep an existing port's protocol. For SSH and other raw TCP traffic, use `auto`; the port numbers do not change. For an HTTPS application, for example, use `devtunnelsvc host TUNNEL --tunnel-port 443 --target-port 8443 --protocol https`. An explicit protocol updates a differently configured port and is saved with the host mapping for restarts. To change an active mapping, `unhost` it before hosting again. Clients do not need a protocol option.
 
 ## Saved sign-in
 

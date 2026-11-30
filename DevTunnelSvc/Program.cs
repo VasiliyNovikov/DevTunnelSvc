@@ -20,7 +20,7 @@ internal static class Program
           delete <tunnel>                 Delete an owned tunnel
           list                            Show your tunnels' host and client counts, expiration, and ports
           regions                         Compare regions by latency from this machine and recommendation
-          host <tunnel> --tunnel-port N --target-port N
+          host <tunnel> --tunnel-port N --target-port N [--protocol auto|http|https]
           connect <tunnel> --tunnel-port N --listen-port N
           status                          Show active and restoring mappings
           unhost <mapping>                Stop hosting and forget a host mapping

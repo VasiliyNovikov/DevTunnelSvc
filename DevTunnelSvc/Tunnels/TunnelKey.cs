@@ -18,16 +18,25 @@ internal sealed record TunnelKey(string Id, string Cluster)
         throw new ArgumentException("Expected a valid tunnel ID without a cluster suffix, for example build-vm.");
 }
 
-internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int LocalPort)
+internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int LocalPort, string? PortProtocol)
 {
     internal string Role => Host ? "host" : "client";
     public string Name => Host ? $"host:{Tunnel}" : $"connect:{Tunnel}:{LocalPort}";
     public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";
 
-    public static Mapping Create(bool host, string? id, int tunnelPort, int localPort)
+    public static Mapping Create(bool host, string? id, int tunnelPort, int localPort, string? portProtocol = null)
     {
         if (tunnelPort is < 1 or > 65535 || localPort is < 1 or > 65535)
             throw new ArgumentException("Both port numbers must be between 1 and 65535.");
-        return new(host, TunnelKey.Parse(id), tunnelPort, localPort);
+        return new(host, TunnelKey.Parse(id), tunnelPort, localPort, NormalizeProtocol(host, portProtocol));
+    }
+
+    private static string? NormalizeProtocol(bool host, string? value)
+    {
+        if (value is null) return null;
+        if (!host) throw new ArgumentException("Only host mappings accept a port protocol.");
+        var protocol = value.ToLowerInvariant();
+        return protocol is TunnelProtocol.Auto or TunnelProtocol.Http or TunnelProtocol.Https ? protocol
+            : throw new ArgumentException("Unsupported port protocol. Use 'auto', 'http', or 'https'.");
     }
 }

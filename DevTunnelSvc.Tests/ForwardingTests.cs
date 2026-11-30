@@ -22,9 +22,13 @@ public sealed class ForwardingTests : IDisposable
     public void Dispose() => timeout.Dispose();
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task HostMapsARelayChannelToTheTargetWithoutBindingTheTunnelPort(bool alreadyRegistered)
+    [DataRow(null, null, "auto")]
+    [DataRow("http", null, "http")]
+    [DataRow(null, "https", "https")]
+    [DataRow("https", "https", "https")]
+    [DataRow("https", "http", "https")]
+    [DataRow("auto", "https", "auto")]
+    public async Task HostMapsARelayChannelToTheTargetWithoutBindingTheTunnelPort(string? requested, string? existing, string expected)
     {
         using var target = Listen();
         using var occupied = Listen();
@@ -33,9 +37,9 @@ public sealed class ForwardingTests : IDisposable
         await using var messages = new TunnelRelayTunnelClient(peer.Trace) { EnableE2EEncryption = false };
         peer.Ports.MessageFactory = messages;
         peer.Ports.AcceptLocalConnectionsForForwardedPorts = false;
-        using var handler = Api(tunnelPort, hosting: true, alreadyRegistered);
+        using var handler = Api(tunnelPort, hosting: true, existingProtocol: existing, expectedProtocol: expected);
         await using var backend = peer.Backend(handler);
-        await using var host = await backend.OpenAsync(Mapping.Create(true, "blue-tunnel.use2", tunnelPort, Port(target)), Token);
+        await using var host = await backend.OpenAsync(Mapping.Create(true, "blue-tunnel.use2", tunnelPort, Port(target), requested), Token);
         Assert.AreEqual("Connected", host.State);
         await peer.Ports.WaitForForwardedPortAsync(tunnelPort, Token);
         using var channel = await peer.Ports.ConnectToForwardedPortAsync(tunnelPort, Token);
@@ -135,10 +139,9 @@ public sealed class ForwardingTests : IDisposable
     public async Task EncryptedSdkClientAndHostForwardBytesAcrossThreeIndependentPorts()
     {
         var ct = Token;
+        const int tunnelPort = 22; // Relay port only; neither peer binds a privileged local port.
         using var appListener = Listen();
-        using var occupied = Listen();
         using var reservation = Listen();
-        var tunnelPort = Port(occupied);
         var listenPort = Port(reservation);
         List<string> hostKeys = [];
         using var hostPeer = new RelayPeer();
@@ -190,7 +193,7 @@ public sealed class ForwardingTests : IDisposable
     }
     private static int Port(TcpListener listener) => ((IPEndPoint)listener.LocalEndpoint).Port;
 
-    private static HttpStub Api(int port, bool hosting = false, bool alreadyRegistered = false, List<string>? hostKeys = null)
+    private static HttpStub Api(int port, bool hosting = false, List<string>? hostKeys = null, string? existingProtocol = null, string expectedProtocol = "auto")
     {
         string Endpoint() => JsonSerializer.Serialize(new
         {
@@ -200,7 +203,7 @@ public sealed class ForwardingTests : IDisposable
             clientRelayUri = "wss://relay.invalid/client",
             hostPublicKeys = hostKeys
         });
-        var registered = alreadyRegistered;
+        var protocol = existingProtocol;
         var scope = hosting ? "host" : "connect";
         return new(async (r, ct) =>
         {
@@ -209,21 +212,26 @@ public sealed class ForwardingTests : IDisposable
                 var query = System.Web.HttpUtility.ParseQueryString(r.RequestUri!.Query);
                 Assert.AreEqual(scope, query["tokenScopes"]);
                 Assert.AreEqual("True", query["includePorts"], true);
-                var ports = registered ? $$"""[{"portNumber":1},{"portNumber":{{port}}}]""" : """[{"portNumber":1}]""";
+                var ports = protocol is null ? """[{"portNumber":1}]""" :
+                    $$"""[{"portNumber":1},{"portNumber":{{port}},"protocol":"{{protocol}}","description":"keep","labels":["existing"]}]""";
                 return HttpStub.Json($$"""{"tunnelId":"blue-tunnel","clusterId":"use2","accessTokens":{"{{scope}}":"test-token"},"ports":{{ports}},"endpoints":[{{Endpoint()}}]}""");
             }
             if (r.Method == HttpMethod.Put)
             {
                 if (r.RequestUri!.AbsolutePath.Contains("/ports/", StringComparison.Ordinal))
                 {
-                    Assert.IsTrue(hosting && !registered, "Only a host may register a missing port.");
-                    using var body = System.Text.Json.JsonDocument.Parse(await r.Content!.ReadAsStringAsync(ct));
-                    Assert.AreEqual(port, body.RootElement.GetProperty("portNumber").GetInt32());
-                    Assert.AreEqual("tcp", body.RootElement.GetProperty("protocol").GetString());
-                    registered = true;
-                    return HttpStub.Json($$"""{"portNumber":{{port}}}""");
+                    Assert.IsTrue(hosting, "Clients must not configure tunnel ports.");
+                    Assert.AreNotEqual(expectedProtocol, protocol, "Do not rewrite an already configured port.");
+                    Assert.Contains("*", r.Headers.GetValues(protocol is null ? "If-None-Match" : "If-Match"));
+                    var body = JsonElement.Parse(await r.Content!.ReadAsStringAsync(ct));
+                    Assert.AreEqual(port, body.GetProperty("portNumber").GetInt32());
+                    var fields = body.EnumerateObject().Where(p => p.Value.ValueKind != JsonValueKind.Null).Select(p => p.Name);
+                    Assert.AreEqual("portNumber,protocol", string.Join(',', fields.Order(StringComparer.Ordinal)), "Do not overwrite unrelated port settings.");
+                    protocol = body.GetProperty("protocol").GetString();
+                    Assert.AreEqual(expectedProtocol, protocol);
+                    return HttpStub.Json(body.GetRawText());
                 }
-                Assert.IsTrue(registered, "Register the requested port before opening the relay endpoint.");
+                Assert.AreEqual(expectedProtocol, protocol, "Configure the port before opening the relay endpoint.");
                 if (hostKeys is not null)
                 {
                     var body = JsonElement.Parse(await r.Content!.ReadAsStringAsync(ct));

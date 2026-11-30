@@ -59,7 +59,7 @@ internal sealed class TunnelService : IAsyncDisposable
             "list" => () => ListAsync(ct),
             "regions" => () => RegionsAsync(ct),
             "delete" => () => DeleteAsync(TunnelKey.Parse(request.Tunnel), ct),
-            "host" or "connect" => () => OpenAsync(Mapping.Create(request.Command == "host", request.Tunnel, request.TunnelPort, request.LocalPort), ct),
+            "host" or "host-with-protocol" or "connect" => () => OpenAsync(request, ct),
             "unhost" or "disconnect" => () => RemoveMappingAsync(request.Tunnel, host: request.Command == "unhost"),
             // A v3 CLI's "stop" wire request removes a named mapping; never reinterpret it as shutdown.
             "stop" => () => RemoveMappingAsync(request.Tunnel, host: null),
@@ -97,8 +97,10 @@ internal sealed class TunnelService : IAsyncDisposable
 
     private async Task<string> RegionsAsync(CancellationToken ct) => TunnelRegion.FormatTable(await Authenticated().ListRegionsAsync(ct));
 
-    private async Task<string> OpenAsync(Mapping map, CancellationToken ct)
+    private async Task<string> OpenAsync(Request request, CancellationToken ct)
     {
+        if (request is { Command: "host-with-protocol", PortProtocol: null }) throw new ArgumentException("Missing port protocol.");
+        var map = Mapping.Create(request.Command != "connect", request.Tunnel, request.TunnelPort, request.LocalPort, request.PortProtocol);
         if (sessions.ContainsKey(map.Name))
             throw new InvalidOperationException($"Mapping {map.Name} already exists.");
         var relay = await Authenticated().OpenAsync(map, ct);
