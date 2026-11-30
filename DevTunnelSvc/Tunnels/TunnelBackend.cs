@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net.Http.Headers;
 using Microsoft.DevTunnels.Connections;
 using Microsoft.DevTunnels.Contracts;
@@ -24,19 +23,16 @@ internal sealed class TunnelBackend : ITunnelBackend, IAsyncDisposable
 {
     private readonly TunnelManagementClient management;
     private readonly RegionCatalog regions;
-    private readonly TraceSource trace = new("DevTunnelSvc.Relay", SourceLevels.Off);
-    private readonly ITunnelRelayStreamFactory? transport;
-    private readonly Action<string>? writeEvent;
+    private readonly RelayConnections relays;
 
     public TunnelBackend(Func<Task<string>> userToken, HttpMessageHandler? handler = null, ITunnelRelayStreamFactory? transport = null,
         Func<string?, CancellationToken, Task<TimeSpan?>>? measureLatency = null, Action<string>? writeEvent = null)
     {
-        this.transport = transport;
-        this.writeEvent = writeEvent;
         management = new(new ProductInfoHeaderValue("DevTunnelSvc", Program.Version),
             async () => new AuthenticationHeaderValue(TunnelAuthenticationSchemes.GitHub, await userToken()),
             tunnelServiceUri: null, httpHandler: handler);
         regions = new(management, measureLatency);
+        relays = new(management, transport, writeEvent);
     }
 
     public async Task<string> CreateAsync(string? tunnelId, string? region, CancellationToken cancellation)
@@ -73,48 +69,15 @@ internal sealed class TunnelBackend : ITunnelBackend, IAsyncDisposable
         var options = new TunnelRequestOptions { TokenScopes = [scope], IncludePorts = true };
         var tunnel = await management.GetTunnelAsync(Identify(map.Tunnel), options, cancellation)
             ?? throw new InvalidOperationException($"Tunnel {map.Tunnel} was not found.");
-        if (map.Host) await MappedHost.ConfigurePortAsync(management, tunnel, map, cancellation);
-
-        TunnelRelayConnection connection = map.Host ? new MappedHost(management, trace, map) : new MappedClient(management, trace, map);
-        ObserveRelay(connection, map.Role);
-        try
-        {
-            if (transport is not null)
-                connection.StreamFactory = transport;
-            await connection.ConnectAsync(tunnel, new TunnelConnectionOptions { EnableRetry = false }, cancellation);
-            if (connection is MappedClient client)
-                await client.WaitForMappingAsync(cancellation);
-            return new LiveConnection(connection);
-        }
-        catch
-        {
-            await connection.DisposeAsync();
-            throw;
-        }
-    }
-
-    private void ObserveRelay(TunnelRelayConnection connection, string role)
-    {
-        if (writeEvent is null) return;
-        connection.ConnectionStatusChanged += (_, change) =>
-        {
-            var error = change.DisconnectException is { } ex ? $": {AppLog.ErrorCode(ex)}" : "";
-            writeEvent($"{role} relay: {change.PreviousStatus} -> {change.Status}{error}.");
-        };
+        return await relays.OpenAsync(map, tunnel, cancellation);
     }
 
     private static Tunnel Identify(TunnelKey key) => new() { TunnelId = key.Id, ClusterId = key.Cluster };
 
     public async ValueTask DisposeAsync()
     {
+        // Host connections delete their relay endpoints through the management client, so close them first.
+        await relays.DisposeAsync();
         await management.DisposeAsync();
-        trace.Close();
-    }
-
-    private sealed class LiveConnection(TunnelConnection connection) : ILiveTunnel
-    {
-        public string State => connection is MappedClient { ConnectionStatus: ConnectionStatus.Connected, IsListening: false }
-            ? "WaitingForPort" : connection.ConnectionStatus.ToString();
-        public ValueTask DisposeAsync() => connection.DisposeAsync();
     }
 }

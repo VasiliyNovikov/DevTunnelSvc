@@ -103,6 +103,9 @@ internal sealed class TunnelService : IAsyncDisposable
         var map = Mapping.Create(request.Command != "connect", request.Tunnel, request.TunnelPort, request.LocalPort, request.PortProtocol);
         if (sessions.ContainsKey(map.Name))
             throw new InvalidOperationException($"Mapping {map.Name} already exists.");
+        // With relay protocol v2, a tunnel's ports share one SSH session, which forwards to each local port only once.
+        if (map.Host && sessions.Values.Any(s => s.Map.Host && s.Map.Tunnel == map.Tunnel && s.Map.LocalPort == map.LocalPort))
+            throw new InvalidOperationException($"Tunnel {map.Tunnel} already forwards a port to localhost:{map.LocalPort}.");
         var relay = await Authenticated().OpenAsync(map, ct);
         try { mappings.Save(SavedMappings.Append(map)); }
         catch { await relay.DisposeAsync(); throw; }

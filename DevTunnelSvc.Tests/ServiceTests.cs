@@ -64,7 +64,7 @@ public sealed class ServiceTests : IDisposable
             Assert.AreEqual(0, await Run("host", "blue-tunnel.use2", "--tunnel-port", "8080", "--target-port", "3000", "--protocol", "http"));
             Assert.AreEqual(0, await Run(ConnectCommand));
             Assert.Contains("connect:blue-tunnel.use2:5000", output.ToString());
-            Assert.Contains("host:blue-tunnel.use2", output.ToString());
+            Assert.Contains("host:blue-tunnel.use2:8080", output.ToString());
             Assert.IsEmpty(error.ToString());
             Assert.AreEqual((8080, 3000), (backend.Sessions[0].Map.TunnelPort, backend.Sessions[0].Map.LocalPort));
             Assert.AreEqual("http", backend.Sessions[0].Map.PortProtocol);
@@ -79,7 +79,7 @@ public sealed class ServiceTests : IDisposable
             CollectionAssert.AreEquivalent(new LocalMappingStatus[] { new(true, "blue-tunnel.use2", 8080, 3000, "Connected"),
                 new(false, "blue-tunnel.use2", 8080, 5000, "Connected") }, details.Mappings);
             Assert.Contains("unhost", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => pipe.SendAsync(new("delete", "blue-tunnel.use2")))).Message);
-            Assert.AreEqual(0, await Run("unhost", "host:blue-tunnel.use2"));
+            Assert.AreEqual(0, await Run("unhost", "host:blue-tunnel.use2:8080"));
             Assert.IsTrue(backend.Sessions[0].Disposed);
             Assert.IsFalse(backend.Sessions[1].Disposed);
             Assert.AreEqual(0, await Run("logout"));
@@ -313,10 +313,15 @@ public sealed class ServiceTests : IDisposable
         await SignInAsync(service, "token");
         await service.ExecuteAsync(Host, ct);
         Assert.Contains("already exists", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(Host, ct))).Message);
+        // Each tunnel port is its own host mapping, so the same tunnel can host another port, but not to the same target.
+        Assert.StartsWith("host:blue-tunnel.use2:8081 ", await service.ExecuteAsync(Host with { TunnelPort = 8081, LocalPort = 3001 }, ct));
+        Assert.Contains("already forwards a port to localhost:3000",
+            (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(Host with { TunnelPort = 8082 }, ct))).Message);
         Assert.Contains("remove active mappings", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(new("login", SignIn: new("other")), ct))).Message);
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(new("unhost"), ct));
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(new("unhost", "missing"), ct));
-        await service.ExecuteAsync(new("unhost", "host:blue-tunnel.use2"), ct);
+        await service.ExecuteAsync(new("unhost", "host:blue-tunnel.use2:8080"), ct);
+        await service.ExecuteAsync(new("unhost", "host:blue-tunnel.use2:8081"), ct);
         Assert.Contains("Deleted blue-tunnel.use2", await service.ExecuteAsync(new("delete", "blue-tunnel.use2"), ct));
         await AssertTunnelAbsentAsync(service, ct);
     }
