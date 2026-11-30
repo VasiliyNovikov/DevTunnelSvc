@@ -30,8 +30,8 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
             root.Subcommands.Add(Action(name, (_, ct) => send(new(name), ct)));
         root.Subcommands.Add(Create());
         root.Subcommands.Add(Login());
-        root.Subcommands.Add(WithName("unhost", "mapping"));
-        root.Subcommands.Add(WithName("disconnect", "mapping"));
+        root.Subcommands.Add(RemoveMapping(host: true));
+        root.Subcommands.Add(RemoveMapping(host: false));
         root.Subcommands.Add(WithName("delete", "tunnel"));
         root.Subcommands.Add(Forward(true));
         root.Subcommands.Add(Forward(false));
@@ -147,16 +147,29 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         return result;
     }
 
+    private Command RemoveMapping(bool host)
+    {
+        var command = host ? "unhost" : "disconnect";
+        var mapping = new Argument<string>("mapping")
+        {
+            Description = host ? "The tunnel and its hosted port, for example blue-tunnel.use2:8080." : "The tunnel and the listen port, for example blue-tunnel.use2:5000."
+        };
+        var result = Action(command, (r, ct) => send(new(command, Mapping.NameOf(host, r.GetRequiredValue(mapping))), ct));
+        result.Arguments.Add(mapping);
+        return result;
+    }
+
     private Command Forward(bool host)
     {
         var name = host ? "host" : "connect";
         var tunnel = new Argument<string>("tunnel");
-        var remote = new Option<int>("--tunnel-port") { Required = true };
+        var remote = new Option<int?>("--tunnel-port") { Description = host ? "Tunnel port to host. Defaults to the target port." : "Tunnel port to connect to. Defaults to the listen port." };
         var local = new Option<int>(host ? "--target-port" : "--listen-port") { Required = true };
         var protocol = new Option<string>("--protocol") { Description = "Tunnel port protocol: auto, http, or https. Defaults to auto for new ports; omit to keep an existing port's protocol." };
         var command = Action(name, (r, ct) =>
         {
-            var map = Mapping.Create(host, r.GetRequiredValue(tunnel), r.GetValue(remote), r.GetValue(local), host ? r.GetValue(protocol) : null);
+            var localPort = r.GetValue(local);
+            var map = Mapping.Create(host, r.GetRequiredValue(tunnel), r.GetValue(remote) ?? localPort, localPort, host ? r.GetValue(protocol) : null);
             // An older service must not silently ignore an explicitly requested protocol.
             return send(new(map.PortProtocol is null ? name : "host-with-protocol", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort, PortProtocol: map.PortProtocol), ct);
         });

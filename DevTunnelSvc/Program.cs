@@ -20,11 +20,12 @@ internal static class Program
           delete <tunnel>                 Delete an owned tunnel
           list                            Show your tunnels' host and client counts, expiration, and ports
           regions                         Compare regions by latency from this machine and recommendation
-          host <tunnel> --tunnel-port N --target-port N [--protocol auto|http|https]
-          connect <tunnel> --tunnel-port N --listen-port N
+          host <tunnel> --target-port N [--tunnel-port N] [--protocol auto|http|https]
+          connect <tunnel> --listen-port N [--tunnel-port N]
+                                          The tunnel port defaults to the target or listen port
           status                          Show active and restoring mappings
-          unhost <mapping>                Stop hosting and forget a host mapping
-          disconnect <mapping>            Close and forget a client connection
+          unhost <tunnel>:<tunnel-port>   Stop hosting and forget a host mapping
+          disconnect <tunnel>:<listen-port>  Close and forget a client connection
           update [--check] [--force]      Check or install a newer release; --force also stops and starts the service without asking
           auto-update status|enable|disable  Manage unattended stable updates for this user
           --version                       Print the embedded release version

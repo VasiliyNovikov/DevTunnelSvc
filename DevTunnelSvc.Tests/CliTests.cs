@@ -18,7 +18,7 @@ public sealed class CliTests
         Assert.AreEqual(0, exitCode);
         Assert.Contains("Usage: devtunnelsvc", output);
         Assert.Contains("--version", output);
-        Assert.Contains("unhost <mapping>", output);
+        Assert.Contains("unhost <tunnel>:<tunnel-port>", output);
         Assert.DoesNotContain("stop <mapping>", output);
         Assert.DoesNotContain("service install", output);
         Assert.IsEmpty(error);
@@ -173,7 +173,7 @@ public sealed class CliTests
 
     [TestMethod]
     [DataRow("host", "--tunnel-port", "8080", "--target-port")]
-    [DataRow("connect", "--listen-port", "5000", "--tunnel-port")]
+    [DataRow("connect", "--tunnel-port", "8080", "--listen-port")]
     public async Task MissingPortOptionsAreRejectedBeforeContactingService(string command, string supplied, string value, string missing)
     {
         using var errors = new StringWriter();
@@ -184,6 +184,20 @@ public sealed class CliTests
     }
 
     [TestMethod]
+    [DataRow("host", "--target-port")]
+    [DataRow("connect", "--listen-port")]
+    public Task AnOmittedTunnelPortDefaultsToTheLocalPort(string command, string localPortOption) =>
+        AssertSendsAsync([command, "blue-tunnel.use2", localPortOption, "8422"], new(command, "blue-tunnel.use2", 8422, 8422));
+
+    [TestMethod]
+    [DataRow("unhost", "blue-tunnel.use2:8080", "host:blue-tunnel.use2:8080")]
+    [DataRow("unhost", "host:blue-tunnel.use2:8080", "host:blue-tunnel.use2:8080")]
+    [DataRow("disconnect", "blue-tunnel.use2:5000", "connect:blue-tunnel.use2:5000")]
+    [DataRow("unhost", "connect:blue-tunnel.use2:5000", "connect:blue-tunnel.use2:5000")]
+    public Task RemovalCommandsAddTheirMappingPrefixWhenOmitted(string command, string mapping, string expected) =>
+        AssertSendsAsync([command, mapping], new(command, expected));
+
+    [TestMethod]
     [DataRow(null, "host", null)]
     [DataRow("auto", "host-with-protocol", "auto")]
     [DataRow("HTTPS", "host-with-protocol", "https")]
@@ -191,13 +205,19 @@ public sealed class CliTests
     {
         List<string> args = ["host", "blue-tunnel.use2", "--tunnel-port", "443", "--target-port", "8443"];
         if (option is not null) args.AddRange(["--protocol", option]);
-        var result = await Cli.CaptureAsync([.. args], (request, _) =>
+        await AssertSendsAsync([.. args], new(operation, "blue-tunnel.use2", 443, 8443, PortProtocol: expected));
+    }
+
+    // The command sends exactly the expected request and prints the service's reply.
+    private static async Task AssertSendsAsync(string[] args, Request expected)
+    {
+        var result = await Cli.CaptureAsync(args, (request, _) =>
         {
-            Assert.AreEqual(new Request(operation, "blue-tunnel.use2", 443, 8443, PortProtocol: expected), request);
-            return Task.FromResult("hosted");
+            Assert.AreEqual(expected, request);
+            return Task.FromResult("sent");
         });
         Assert.AreEqual(0, result.Code, result.Error);
-        Assert.Contains("hosted", result.Output);
+        Assert.Contains("sent", result.Output);
     }
 
     [TestMethod]

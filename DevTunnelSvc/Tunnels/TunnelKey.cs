@@ -20,9 +20,17 @@ internal sealed record TunnelKey(string Id, string Cluster)
 
 internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int LocalPort, string? PortProtocol)
 {
+    private const string HostPrefix = "host:";
+    private const string ClientPrefix = "connect:";
     internal string Role => Host ? "host" : "client";
-    public string Name => Host ? $"host:{Tunnel}:{TunnelPort}" : $"connect:{Tunnel}:{LocalPort}";
+    public string Name => Host ? $"{HostPrefix}{Tunnel}:{TunnelPort}" : $"{ClientPrefix}{Tunnel}:{LocalPort}";
     public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";
+
+    // 'unhost' and 'disconnect' imply the role, so a reference may omit the prefix that 'status' shows.
+    // A prefixed name passes through unchanged, so the service can point out a command for the other role.
+    public static string NameOf(bool host, string reference) =>
+        reference.StartsWith(HostPrefix, StringComparison.Ordinal) || reference.StartsWith(ClientPrefix, StringComparison.Ordinal)
+            ? reference : (host ? HostPrefix : ClientPrefix) + reference;
 
     public static Mapping Create(bool host, string? id, int tunnelPort, int localPort, string? portProtocol = null)
     {
