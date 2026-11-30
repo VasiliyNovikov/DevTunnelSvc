@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.DevTunnels.Contracts;
 
 namespace DevTunnelSvc.Tunnels;
@@ -23,14 +24,35 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
     private const string HostPrefix = "host:";
     private const string ClientPrefix = "connect:";
     internal string Role => Host ? "host" : "client";
-    public string Name => Host ? $"{HostPrefix}{Tunnel}:{TunnelPort}" : $"{ClientPrefix}{Tunnel}:{LocalPort}";
+    // The tunnel port identifies a mapping in either role, so a client maps each tunnel port to one listener.
+    public string Name => $"{(Host ? HostPrefix : ClientPrefix)}{Tunnel}:{TunnelPort}";
     public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";
+
+    // Before v0.1.23, a client mapping's name ended with its listen port.
+    internal bool WasNamed(string? name) => !Host && name == $"{ClientPrefix}{Tunnel}:{LocalPort}";
 
     // 'unhost' and 'disconnect' imply the role, so a reference may omit the prefix that 'status' shows.
     // A prefixed name passes through unchanged, so the service can point out a command for the other role.
     public static string NameOf(bool host, string reference) =>
         reference.StartsWith(HostPrefix, StringComparison.Ordinal) || reference.StartsWith(ClientPrefix, StringComparison.Ordinal)
             ? reference : (host ? HostPrefix : ClientPrefix) + reference;
+
+    // TUNNEL:PORT[:LOCAL_PORT] starts with the tunnel port that both machines share. The local port on this machine,
+    // the host's target or the client's listener, defaults to the tunnel port.
+    public static Mapping Parse(bool host, string spec, string? portProtocol = null)
+    {
+        var parts = spec.Split(':');
+        if (parts.Length is not (2 or 3)) throw Malformed(host);
+        var tunnelPort = ParsePort(parts[1], host);
+        return Create(host, parts[0], tunnelPort, parts.Length == 3 ? ParsePort(parts[2], host) : tunnelPort, portProtocol);
+    }
+
+    private static int ParsePort(string text, bool host) =>
+        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var port) ? port : throw Malformed(host);
+
+    private static ArgumentException Malformed(bool host) => new(host
+        ? "Expected TUNNEL:PORT[:TARGET_PORT], for example blue-tunnel.use2:8080:3000."
+        : "Expected TUNNEL:PORT[:LISTEN_PORT], for example blue-tunnel.use2:8080:5000.");
 
     public static Mapping Create(bool host, string? id, int tunnelPort, int localPort, string? portProtocol = null)
     {

@@ -18,7 +18,7 @@ public sealed class ServiceTests : IDisposable
     private readonly TestBackend backend = new();
     private static readonly Request Host = new("host", "blue-tunnel.use2", 8080, 3000);
     private static readonly Request Connect = new("connect", "blue-tunnel.use2", 8080, 5000);
-    private static readonly string[] ConnectCommand = ["connect", "blue-tunnel.use2", "--tunnel-port", "8080", "--listen-port", "5000"];
+    private static readonly string[] ConnectCommand = ["connect", "blue-tunnel.use2:8080:5000"];
 
     [TestInitialize]
     public void SetUp()
@@ -38,10 +38,15 @@ public sealed class ServiceTests : IDisposable
     private static async Task AssertTunnelAbsentAsync(TunnelService service, CancellationToken ct) =>
         Assert.DoesNotContain("blue-tunnel", await service.ExecuteAsync(new("status"), ct));
 
-    private async Task<TunnelService> SignedInServiceAsync(string token)
+    private async Task<TunnelService> SignedInServiceAsync(string token, params Request[] opened)
     {
         var service = CreateService(backend);
-        try { await SignInAsync(service, token); return service; }
+        try
+        {
+            await SignInAsync(service, token);
+            foreach (var request in opened) await service.ExecuteAsync(request, CancellationToken.None);
+            return service;
+        }
         catch { await service.DisposeAsync(); throw; }
     }
 
@@ -61,9 +66,9 @@ public sealed class ServiceTests : IDisposable
             using var output = new StringWriter();
             using var error = new StringWriter();
             Task<int> Run(params string[] args) => Cli.RunAsync(args, output, error, pipe.SendAsync);
-            Assert.AreEqual(0, await Run("host", "blue-tunnel.use2", "--tunnel-port", "8080", "--target-port", "3000", "--protocol", "http"));
+            Assert.AreEqual(0, await Run("host", "blue-tunnel.use2:8080:3000", "--protocol", "http"));
             Assert.AreEqual(0, await Run(ConnectCommand));
-            Assert.Contains("connect:blue-tunnel.use2:5000", output.ToString());
+            Assert.Contains("connect:blue-tunnel.use2:8080", output.ToString());
             Assert.Contains("host:blue-tunnel.use2:8080", output.ToString());
             Assert.IsEmpty(error.ToString());
             Assert.AreEqual((8080, 3000), (backend.Sessions[0].Map.TunnelPort, backend.Sessions[0].Map.LocalPort));
@@ -139,7 +144,7 @@ public sealed class ServiceTests : IDisposable
         await using (var service = CreateService(first))
         {
             await SignInAsync(service, "test-only-token", ct);
-            List<string> args = ["host", host.Tunnel.ToString(), "--tunnel-port", "8080", "--target-port", "3000"];
+            List<string> args = ["host", $"{host.Tunnel}:8080:3000"];
             if (protocol is not null) args.AddRange(["--protocol", protocol]);
             var result = await Cli.CaptureAsync([.. args], service.ExecuteAsync);
             Assert.AreEqual(0, result.Code, result.Error);
@@ -162,7 +167,7 @@ public sealed class ServiceTests : IDisposable
             var wrongRole = await Cli.CaptureAsync(["unhost", client.Name], service.ExecuteAsync);
             Assert.AreEqual(1, wrongRole.Code);
             Assert.Contains("Use 'disconnect'", wrongRole.Error);
-            Assert.Contains("Use 'unhost'", (await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(new("disconnect", host.Name), ct))).Message);
+            Assert.Contains("Use 'unhost'", (await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(new("disconnect-tunnel-port", host.Name), ct))).Message);
             CollectionAssert.AreEquivalent(new[] { host, client }, mappings.Read());
             Assert.IsFalse(next.Sessions.Any(s => s.Disposed));
             Assert.AreEqual(0, await Cli.RunAsync(["disconnect", client.Name], TextWriter.Null, TextWriter.Null, service.ExecuteAsync));
@@ -199,8 +204,8 @@ public sealed class ServiceTests : IDisposable
         await using var service = CreateService(backend);
         await entered.Task.WaitAsync(limit.Token);
         Assert.Contains($"{map.Name}  Restoring", await service.ExecuteAsync(new("status"), limit.Token));
-        // A pre-flattening CLI's wire request must still remove just this mapping.
-        await service.ExecuteAsync(new("stop", map.Name), limit.Token).WaitAsync(limit.Token);
+        // A pre-flattening CLI's wire request names a client by its listen port and must still remove just this mapping.
+        await service.ExecuteAsync(new("stop", "connect:blue-tunnel.use2:5000"), limit.Token).WaitAsync(limit.Token);
         Assert.IsTrue(cancelled);
         Assert.IsEmpty(mappings.Read());
         Assert.DoesNotContain(map.Name, await service.ExecuteAsync(new("status"), limit.Token));
@@ -248,9 +253,9 @@ public sealed class ServiceTests : IDisposable
         await service.ExecuteAsync(Host, ct);
         await service.ExecuteAsync(Connect, ct);
         Directory.CreateDirectory(Path.Combine(stateDirectory.FullName, "mappings.json.pending"));
-        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => service.ExecuteAsync(new("connect", "blue-tunnel.use2", 8080, 5001), ct));
+        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => service.ExecuteAsync(new("connect", "blue-tunnel.use2", 8081, 5001), ct));
         Assert.IsTrue(backend.Sessions[2].Disposed);
-        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => service.ExecuteAsync(new("disconnect", "connect:blue-tunnel.use2:5000"), ct));
+        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => service.ExecuteAsync(new("disconnect-tunnel-port", "connect:blue-tunnel.use2:8080"), ct));
         Assert.IsFalse(backend.Sessions[1].Disposed);
         CollectionAssert.AreEquivalent(backend.Sessions.Take(2).Select(s => s.Map).ToArray(), mappings.Read());
         Assert.DoesNotContain(":5001", await service.ExecuteAsync(new("status"), ct));
@@ -280,12 +285,41 @@ public sealed class ServiceTests : IDisposable
         await Send(Connect);
         var client = backend.Sessions.Single();
         client.FailCloseOnce = true;
-        await Assert.ThrowsExactlyAsync<IOException>(() => Send(new("disconnect", client.Map.Name)));
+        await Assert.ThrowsExactlyAsync<IOException>(() => Send(new("disconnect-tunnel-port", client.Map.Name)));
         Assert.Contains("Close failed (not saved)", await Send(new("status")));
         await Send(Host);
         Assert.IsTrue(mappings.Read().Single().Host);
-        await Send(new("disconnect", client.Map.Name));
+        await Send(new("disconnect-tunnel-port", client.Map.Name));
         Assert.IsTrue(client.Disposed);
+    }
+
+    [TestMethod]
+    public async Task AnOlderCliDisconnectsByListenPortWithoutRemovingAnotherMapping()
+    {
+        // An older CLI names the first mapping by its listen port, 5000, which is the other mapping's tunnel port.
+        var other = Mapping.Create(false, "blue-tunnel.use2", 5000, 6000);
+        await using var service = await SignedInServiceAsync("test-token", Connect, new("connect", other.Tunnel.ToString(), other.TunnelPort, other.LocalPort));
+        var legacy = new Request("disconnect", "connect:blue-tunnel.use2:5000");
+        Assert.AreEqual("Disconnected connect:blue-tunnel.use2:8080.", await service.ExecuteAsync(legacy, CancellationToken.None));
+        CollectionAssert.AreEqual(new[] { other }, mappings.Read());
+        Assert.IsTrue(backend.Sessions.Single(s => s.Map != other).Disposed);
+        Assert.IsFalse(backend.Sessions.Single(s => s.Map == other).Disposed);
+        Assert.Contains("Mapping not found", (await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(legacy, CancellationToken.None))).Message);
+    }
+
+    [TestMethod]
+    public async Task ClientMappingsSavedPerListenPortRestoreOncePerTunnelPort()
+    {
+        mappings.Save([Mapping.Create(false, "blue-tunnel.use2", 8080, 5000)]);
+        File.WriteAllText(Path.Combine(stateDirectory.FullName, "mappings.json"), """
+            {"version":1,"mappings":[{"kind":"connect","tunnel":"blue-tunnel.use2","tunnelPort":8080,"localPort":5000},
+            {"kind":"connect","tunnel":"blue-tunnel.use2","tunnelPort":8080,"localPort":5001}]}
+            """);
+        await using var service = CreateService(backend);
+        var status = await service.ExecuteAsync(new("status"), CancellationToken.None);
+        Assert.Contains("localhost:5000 -> blue-tunnel.use2:8080", status);
+        Assert.DoesNotContain("5001", status);
+        Assert.Contains("Skipped a saved client mapping that repeats a tunnel port.", string.Join('\n', events));
     }
 
     [TestMethod]
@@ -317,11 +351,14 @@ public sealed class ServiceTests : IDisposable
         Assert.StartsWith("host:blue-tunnel.use2:8081 ", await service.ExecuteAsync(Host with { TunnelPort = 8081, LocalPort = 3001 }, ct));
         Assert.Contains("already forwards a port to localhost:3000",
             (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(Host with { TunnelPort = 8082 }, ct))).Message);
+        // Another tunnel has its own host connection, so it can forward to the same target.
+        Assert.StartsWith("host:red-tunnel.use2:8080 ", await service.ExecuteAsync(Host with { Tunnel = "red-tunnel.use2" }, ct));
         Assert.Contains("remove active mappings", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(new("login", SignIn: new("other")), ct))).Message);
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(new("unhost"), ct));
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(new("unhost", "missing"), ct));
         await service.ExecuteAsync(new("unhost", "host:blue-tunnel.use2:8080"), ct);
         await service.ExecuteAsync(new("unhost", "host:blue-tunnel.use2:8081"), ct);
+        await service.ExecuteAsync(new("unhost", "host:red-tunnel.use2:8080"), ct);
         Assert.Contains("Deleted blue-tunnel.use2", await service.ExecuteAsync(new("delete", "blue-tunnel.use2"), ct));
         await AssertTunnelAbsentAsync(service, ct);
     }

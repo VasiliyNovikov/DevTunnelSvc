@@ -65,7 +65,7 @@ On the **host**, start your application on `127.0.0.1:3000`. Create a private tu
 
 ```shell
 devtunnelsvc create
-devtunnelsvc host TUNNEL --tunnel-port 8080 --target-port 3000
+devtunnelsvc host TUNNEL:8080:3000
 ```
 
 To choose the ID instead of generating one, use `devtunnelsvc create build-vm`. You can combine it with a region: `devtunnelsvc create build-vm --region euw` prints `build-vm.euw` on success. Pass only the ID (without `.euw`) to `create`, then use the full `id.cluster` with `host`, `connect`, and `delete`. If the ID is already taken in that region, creation fails rather than overwriting the existing tunnel.
@@ -76,15 +76,15 @@ On the **client**, use the same tunnel ID. Because both machines use the same ac
 
 ```shell
 devtunnelsvc list
-devtunnelsvc connect TUNNEL --tunnel-port 8080 --listen-port 5000
+devtunnelsvc connect TUNNEL:8080:5000
 devtunnelsvc status
 ```
 
-Connect your TCP client to `localhost:5000`. Traffic travels through tunnel port `8080` to the host's port `3000`. The client binds loopback only; an occupied listen port is an error. Omit `--tunnel-port` to use the same number as `--target-port` on the host or `--listen-port` on the client.
+Connect your TCP client to `localhost:5000`. Traffic travels through tunnel port `8080` to the host's port `3000`. The client binds loopback only; an occupied listen port is an error. Both commands take `TUNNEL:PORT[:LOCAL_PORT]`: `PORT` is the tunnel port that both machines share, and `LOCAL_PORT` is the port on this machine, the host's target or the client's listener. It defaults to `PORT`, so `devtunnelsvc host TUNNEL:22` hosts local SSH on tunnel port 22. A client maps each tunnel port once.
 
-`host` accepts `--protocol auto|http|https`. Omit it to use `auto` for a new tunnel port or keep an existing port's protocol. For SSH and other raw TCP traffic, use `auto`; the port numbers do not change. For an HTTPS application, for example, use `devtunnelsvc host TUNNEL --tunnel-port 443 --target-port 8443 --protocol https`. An explicit protocol updates a differently configured port and is saved with the host mapping for restarts. To change an active mapping, `unhost` it before hosting again. Clients do not need a protocol option.
+`host` accepts `--protocol auto|http|https`. Omit it to use `auto` for a new tunnel port or keep an existing port's protocol. For SSH and other raw TCP traffic, use `auto`; the port numbers do not change. For an HTTPS application, for example, use `devtunnelsvc host TUNNEL:443:8443 --protocol https`. An explicit protocol updates a differently configured port and is saved with the host mapping for restarts. To change an active mapping, `unhost` it before hosting again. Clients do not need a protocol option.
 
-A tunnel can host several ports. Run `host` once per tunnel port, for example `--tunnel-port 8422 --target-port 22` and then `--tunnel-port 8480 --target-port 80`; each needs its own target port. The host mappings share the tunnel's one host connection, so adding or removing a port doesn't interrupt the others. If that connection has ended, for example because another host took over the tunnel, the tunnel's next `host` command reconnects all of its ports.
+A tunnel can host several ports. Run `host` once per tunnel port, for example `host TUNNEL:8422:22` and then `host TUNNEL:8480:80`; each needs its own target port. The host mappings share the tunnel's one host connection, so adding or removing a port doesn't interrupt the others. If that connection has ended, for example because another host took over the tunnel, the tunnel's next `host` command reconnects all of its ports.
 
 ## Saved sign-in
 
@@ -101,7 +101,7 @@ If upgrading from a memory-only build, stop the old service before replacing the
 
 Successful `host` and `connect` commands save their tunnel ID and exact ports in the per-user `DevTunnelSvc` state directory (`mappings.json`, separate from sign-in). The service re-hosts and reconnects these mappings on startup, including after an update. An offline peer doesn't block startup or other mappings: `devtunnelsvc status` shows which mappings are restoring or retrying. Failed restores retry every 30 seconds; `list` queries your cloud tunnels instead.
 
-To close **and forget** one mapping, name its tunnel and port: `devtunnelsvc unhost blue-tunnel.use2:8080` for a hosted tunnel port, or `devtunnelsvc disconnect blue-tunnel.use2:5000` for a client's listen port. The `host:` or `connect:` prefix that `status` shows is optional. Removing a port also closes its open connections. Neither command deletes the cloud tunnel; only `delete TUNNEL` does that. `devtunnelsvc stop` takes no mapping name: like tray **Exit**, it stops the service and preserves mappings for the next start. When upgrading from v0.1.6 or earlier, reissue `host` and `connect` once: those versions never saved their mappings.
+To close **and forget** one mapping, pass its `TUNNEL:PORT` without the local port: `devtunnelsvc unhost blue-tunnel.use2:8080` or `devtunnelsvc disconnect blue-tunnel.use2:8080`. The `host:` or `connect:` prefix that `status` shows is optional. Removing a port also closes its open connections. Neither command deletes the cloud tunnel; only `delete TUNNEL` does that. `devtunnelsvc stop` takes no mapping name: like tray **Exit**, it stops the service and preserves mappings for the next start. When upgrading from v0.1.6 or earlier, reissue `host` and `connect` once: those versions never saved their mappings.
 
 <img src="DevTunnelSvc/Assets/devtunnelsvc.png" width="32" height="32" alt="Teal tunnel and outbound arrow"> On Windows, right-click the notification-area icon for **Status**, **Check for updates**, **Auto-update**, **About**, or **Exit**. **Status** opens or refreshes two lists: the signed-in account's available tunnels and registered ports, and this service's local hosts and client connections. Local rows show the tunnel port, host target or client listener, and connection state even if the cloud list is unavailable. The menu stays available while Status is open. **About** shows the running version. The Windows Forms menu and dialogs follow the Windows 11 app theme; high contrast and older Windows versions use system colors. **Exit** stops the service and its mappings without signing you out or removing its startup registration.
 

@@ -50,7 +50,9 @@ internal sealed class MappingFile(string stateDirectory)
     {
         if (saved?.Version != Version) throw new InvalidDataException("Unsupported mapping file version.");
         var maps = saved.Mappings.Select(entry => entry?.ToMapping() ?? throw new InvalidDataException("Empty mapping entry.")).ToArray();
-        if (maps.DistinctBy(m => m.Name).Count() != maps.Length) throw new InvalidDataException("Duplicate saved mapping name.");
+        // Before v0.1.23, client mappings were named by listen port, so several may share a name; the service restores one.
+        var hosts = maps.Where(m => m.Host).ToArray();
+        if (hosts.DistinctBy(m => m.Name).Count() != hosts.Length) throw new InvalidDataException("Duplicate saved mapping name.");
         return maps;
     }
 

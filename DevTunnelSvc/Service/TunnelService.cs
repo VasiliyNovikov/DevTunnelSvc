@@ -21,7 +21,11 @@ internal sealed class TunnelService : IAsyncDisposable
         this.mappings = mappings;
         this.writeEvent = writeEvent;
         foreach (var map in mappings.Read())
-            sessions.Add(map.Name, new(map, ct => Authenticated().OpenAsync(map, ct), Task.Delay, writeEvent));
+        {
+            // Before v0.1.23, several client mappings could share a tunnel port. Restore only the first.
+            if (sessions.ContainsKey(map.Name)) writeEvent("Skipped a saved client mapping that repeats a tunnel port.");
+            else sessions.Add(map.Name, new(map, ct => Authenticated().OpenAsync(map, ct), Task.Delay, writeEvent));
+        }
     }
 
     // The local control server serializes commands; SDK sessions continue independently.
@@ -60,9 +64,12 @@ internal sealed class TunnelService : IAsyncDisposable
             "regions" => () => RegionsAsync(ct),
             "delete" => () => DeleteAsync(TunnelKey.Parse(request.Tunnel), ct),
             "host" or "host-with-protocol" or "connect" => () => OpenAsync(request, ct),
-            "unhost" or "disconnect" => () => RemoveMappingAsync(request.Tunnel, host: request.Command == "unhost"),
+            "unhost" => () => RemoveMappingAsync(request.Tunnel, host: true),
+            "disconnect-tunnel-port" => () => RemoveMappingAsync(request.Tunnel, host: false),
+            // Older CLIs name a client mapping by its listen port. Never let that match another mapping's tunnel port.
+            "disconnect" => () => RemoveMappingAsync(RenamedClient(request.Tunnel), host: false),
             // A v3 CLI's "stop" wire request removes a named mapping; never reinterpret it as shutdown.
-            "stop" => () => RemoveMappingAsync(request.Tunnel, host: null),
+            "stop" => () => RemoveMappingAsync(RenamedClient(request.Tunnel), host: null),
             "shutdown" => () => EndSessionAsync(logout: false),
             "shutdown-for-update" => () => request.ServicePid == Environment.ProcessId ? EndSessionAsync(logout: false)
                 : throw new InvalidOperationException("The selected service instance has changed. Check for updates again."),
@@ -112,6 +119,8 @@ internal sealed class TunnelService : IAsyncDisposable
         sessions.Add(map.Name, new(map, relay));
         return $"{map.Name}  {map.Route}";
     }
+
+    private string? RenamedClient(string? legacyName) => sessions.Values.FirstOrDefault(s => s.Map.WasNamed(legacyName))?.Map.Name;
 
     private async Task<string> RemoveMappingAsync(string? name, bool? host)
     {

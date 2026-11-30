@@ -18,7 +18,7 @@ public sealed class CliTests
         Assert.AreEqual(0, exitCode);
         Assert.Contains("Usage: devtunnelsvc", output);
         Assert.Contains("--version", output);
-        Assert.Contains("unhost <tunnel>:<tunnel-port>", output);
+        Assert.Contains("unhost <tunnel>:<port>", output);
         Assert.DoesNotContain("stop <mapping>", output);
         Assert.DoesNotContain("service install", output);
         Assert.IsEmpty(error);
@@ -42,6 +42,7 @@ public sealed class CliTests
         Assert.AreNotEqual(0, result.Code);
         Assert.IsEmpty(result.Output);
         Assert.Contains("Invalid arguments", result.Error);
+        Assert.DoesNotContain("Port options were removed", result.Error);
     }
 
     [TestMethod]
@@ -172,30 +173,44 @@ public sealed class CliTests
     }
 
     [TestMethod]
-    [DataRow("host", "--tunnel-port", "8080", "--target-port")]
-    [DataRow("connect", "--tunnel-port", "8080", "--listen-port")]
-    public async Task MissingPortOptionsAreRejectedBeforeContactingService(string command, string supplied, string value, string missing)
+    [DataRow("host blue-tunnel.use2 --tunnel-port 8080 --target-port 3000")]
+    [DataRow("connect blue-tunnel.use2:8080 --listen-port=5000")]
+    public async Task RemovedPortOptionsPointToTheMappingSyntax(string command)
     {
         using var errors = new StringWriter();
-        var result = await Cli.RunAsync([command, "blue-tunnel.use2", supplied, value], TextWriter.Null, errors,
-            (_, _) => throw new AssertFailedException());
-        Assert.AreEqual(2, result);
-        Assert.Contains(missing, errors.ToString());
+        Assert.AreEqual(2, await Cli.RunAsync(command.Split(' '), TextWriter.Null, errors));
+        Assert.Contains("use 'host TUNNEL:PORT[:TARGET_PORT]' or 'connect TUNNEL:PORT[:LISTEN_PORT]'", errors.ToString());
     }
 
     [TestMethod]
-    [DataRow("host", "--target-port")]
-    [DataRow("connect", "--listen-port")]
-    public Task AnOmittedTunnelPortDefaultsToTheLocalPort(string command, string localPortOption) =>
-        AssertSendsAsync([command, "blue-tunnel.use2", localPortOption, "8422"], new(command, "blue-tunnel.use2", 8422, 8422));
+    [DataRow("host", "blue-tunnel.use2:8422", 8422)]
+    [DataRow("host", "blue-tunnel.use2:8422:22", 22)]
+    [DataRow("connect", "blue-tunnel.use2:8422", 8422)]
+    [DataRow("connect", "blue-tunnel.use2:8422:18422", 18422)]
+    public Task MappingsNameTheTunnelPortAndOptionallyTheLocalPort(string command, string mapping, int localPort) =>
+        AssertSendsAsync([command, mapping], new(command, "blue-tunnel.use2", 8422, localPort));
 
     [TestMethod]
-    [DataRow("unhost", "blue-tunnel.use2:8080", "host:blue-tunnel.use2:8080")]
-    [DataRow("unhost", "host:blue-tunnel.use2:8080", "host:blue-tunnel.use2:8080")]
-    [DataRow("disconnect", "blue-tunnel.use2:5000", "connect:blue-tunnel.use2:5000")]
-    [DataRow("unhost", "connect:blue-tunnel.use2:5000", "connect:blue-tunnel.use2:5000")]
-    public Task RemovalCommandsAddTheirMappingPrefixWhenOmitted(string command, string mapping, string expected) =>
-        AssertSendsAsync([command, mapping], new(command, expected));
+    [DataRow("host", "blue-tunnel.use2", "Expected TUNNEL:PORT[:TARGET_PORT]")]
+    [DataRow("connect", "blue-tunnel.use2:8080:5000:1", "Expected TUNNEL:PORT[:LISTEN_PORT]")]
+    [DataRow("host", "blue-tunnel.use2:ssh", "Expected TUNNEL:PORT[:TARGET_PORT]")]
+    [DataRow("connect", "blue-tunnel.use2:8080:-5000", "Expected TUNNEL:PORT[:LISTEN_PORT]")]
+    [DataRow("host", "blue-tunnel.use2:8080:70000", "between 1 and 65535")]
+    [DataRow("connect", "blue-tunnel:8080", "tunnel ID and cluster")]
+    public async Task MalformedMappingsFailBeforeSendingARequest(string command, string mapping, string error)
+    {
+        var result = await Cli.CaptureAsync([command, mapping]);
+        Assert.AreEqual(1, result.Code);
+        Assert.Contains(error, result.Error);
+    }
+
+    [TestMethod]
+    [DataRow("unhost", "blue-tunnel.use2:8080", "unhost", "host:blue-tunnel.use2:8080")]
+    [DataRow("unhost", "host:blue-tunnel.use2:8080", "unhost", "host:blue-tunnel.use2:8080")]
+    [DataRow("disconnect", "blue-tunnel.use2:8080", "disconnect-tunnel-port", "connect:blue-tunnel.use2:8080")]
+    [DataRow("unhost", "connect:blue-tunnel.use2:8080", "unhost", "connect:blue-tunnel.use2:8080")]
+    public Task RemovalCommandsAddTheirMappingPrefixWhenOmitted(string command, string mapping, string request, string name) =>
+        AssertSendsAsync([command, mapping], new(request, name));
 
     [TestMethod]
     [DataRow(null, "host", null)]
@@ -203,7 +218,7 @@ public sealed class CliTests
     [DataRow("HTTPS", "host-with-protocol", "https")]
     public async Task OnlyAnExplicitPortProtocolRequiresAProtocolAwareService(string? option, string operation, string? expected)
     {
-        List<string> args = ["host", "blue-tunnel.use2", "--tunnel-port", "443", "--target-port", "8443"];
+        List<string> args = ["host", "blue-tunnel.use2:443:8443"];
         if (option is not null) args.AddRange(["--protocol", option]);
         await AssertSendsAsync([.. args], new(operation, "blue-tunnel.use2", 443, 8443, PortProtocol: expected));
     }
@@ -221,11 +236,11 @@ public sealed class CliTests
     }
 
     [TestMethod]
-    [DataRow("host", "--target-port", "tcp", "Unsupported port protocol")]
-    [DataRow("connect", "--listen-port", "http", "--protocol")]
-    public async Task InapplicableProtocolsFailBeforeSendingARequest(string command, string localPortOption, string protocol, string error)
+    [DataRow("host", "tcp", "Unsupported port protocol")]
+    [DataRow("connect", "http", "--protocol")]
+    public async Task InapplicableProtocolsFailBeforeSendingARequest(string command, string protocol, string error)
     {
-        var result = await Cli.CaptureAsync([command, "blue-tunnel.use2", "--tunnel-port", "22", localPortOption, "9422", "--protocol", protocol]);
+        var result = await Cli.CaptureAsync([command, "blue-tunnel.use2:22:9422", "--protocol", protocol]);
         Assert.AreNotEqual(0, result.Code);
         Assert.Contains(error, result.Error);
         Assert.IsEmpty(result.Output);

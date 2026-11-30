@@ -45,7 +45,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         var parsed = root.Parse(args);
         if (parsed.Errors.Count != 0)
         {
-            error.WriteLine("Invalid arguments. " + string.Join(" ", parsed.Errors.Select(e => e.Message)));
+            error.WriteLine("Invalid arguments. " + string.Join(" ", parsed.Errors.Select(e => e.Message)) + RemovedPortOptionsHint(args));
             return 2;
         }
         return await parsed.InvokeAsync(new InvocationConfiguration
@@ -150,11 +150,11 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command RemoveMapping(bool host)
     {
         var command = host ? "unhost" : "disconnect";
-        var mapping = new Argument<string>("mapping")
-        {
-            Description = host ? "The tunnel and its hosted port, for example blue-tunnel.use2:8080." : "The tunnel and the listen port, for example blue-tunnel.use2:5000."
-        };
-        var result = Action(command, (r, ct) => send(new(command, Mapping.NameOf(host, r.GetRequiredValue(mapping))), ct));
+        // Before v0.1.23, the service named a client mapping by its listen port. A distinct request keeps an older service
+        // from removing a mapping whose listen port matches the tunnel port.
+        var request = host ? "unhost" : "disconnect-tunnel-port";
+        var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT, the tunnel and the mapping's tunnel port, for example blue-tunnel.use2:8080." };
+        var result = Action(command, (r, ct) => send(new(request, Mapping.NameOf(host, r.GetRequiredValue(mapping))), ct));
         result.Arguments.Add(mapping);
         return result;
     }
@@ -162,23 +162,29 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command Forward(bool host)
     {
         var name = host ? "host" : "connect";
-        var tunnel = new Argument<string>("tunnel");
-        var remote = new Option<int?>("--tunnel-port") { Description = host ? "Tunnel port to host. Defaults to the target port." : "Tunnel port to connect to. Defaults to the listen port." };
-        var local = new Option<int>(host ? "--target-port" : "--listen-port") { Required = true };
+        var mapping = new Argument<string>("mapping")
+        {
+            Description = host
+                ? "TUNNEL:PORT[:TARGET_PORT], the tunnel port to host and the local port it reaches, which defaults to PORT."
+                : "TUNNEL:PORT[:LISTEN_PORT], the tunnel port to connect and the local port to listen on, which defaults to PORT."
+        };
         var protocol = new Option<string>("--protocol") { Description = "Tunnel port protocol: auto, http, or https. Defaults to auto for new ports; omit to keep an existing port's protocol." };
         var command = Action(name, (r, ct) =>
         {
-            var localPort = r.GetValue(local);
-            var map = Mapping.Create(host, r.GetRequiredValue(tunnel), r.GetValue(remote) ?? localPort, localPort, host ? r.GetValue(protocol) : null);
+            var map = Mapping.Parse(host, r.GetRequiredValue(mapping), host ? r.GetValue(protocol) : null);
             // An older service must not silently ignore an explicitly requested protocol.
             return send(new(map.PortProtocol is null ? name : "host-with-protocol", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort, PortProtocol: map.PortProtocol), ct);
         });
-        command.Arguments.Add(tunnel);
-        command.Options.Add(remote);
-        command.Options.Add(local);
+        command.Arguments.Add(mapping);
         if (host) command.Options.Add(protocol);
         return command;
     }
+
+    // The ports moved into the mapping argument, which now matches the TUNNEL:PORT that unhost and disconnect take.
+    private static string RemovedPortOptionsHint(string[] args) =>
+        args.Any(arg => arg.StartsWith("--tunnel-port", StringComparison.Ordinal) || arg.StartsWith("--target-port", StringComparison.Ordinal)
+            || arg.StartsWith("--listen-port", StringComparison.Ordinal))
+            ? " Port options were removed; use 'host TUNNEL:PORT[:TARGET_PORT]' or 'connect TUNNEL:PORT[:LISTEN_PORT]'." : "";
 
     private void AddLifetimeCommands(RootCommand root)
     {
