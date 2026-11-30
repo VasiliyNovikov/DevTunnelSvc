@@ -9,6 +9,7 @@ using Microsoft.DevTunnels.Connections;
 using Microsoft.DevTunnels.Connections.Messages;
 using Microsoft.DevTunnels.Ssh;
 using Microsoft.DevTunnels.Ssh.Algorithms;
+using Microsoft.DevTunnels.Ssh.Events;
 using Microsoft.DevTunnels.Ssh.Messages;
 using Microsoft.DevTunnels.Ssh.Tcp;
 
@@ -30,23 +31,21 @@ public sealed class ForwardingTests : IDisposable
     [DataRow("auto", "https", "auto")]
     public async Task HostMapsARelayChannelToTheTargetWithoutBindingTheTunnelPort(string? requested, string? existing, string expected)
     {
-        using var target = Listen();
-        using var occupied = Listen();
-        var tunnelPort = Port(occupied);
+        using var ports = new HostPorts();
         using var peer = new RelayPeer();
         await using var messages = new TunnelRelayTunnelClient(peer.Trace) { EnableE2EEncryption = false };
         peer.Ports.MessageFactory = messages;
         peer.Ports.AcceptLocalConnectionsForForwardedPorts = false;
-        using var handler = Api(tunnelPort, hosting: true, existingProtocol: existing, expectedProtocol: expected);
+        using var handler = Api(ports.TunnelPort, hosting: true, existingProtocol: existing, expectedProtocol: expected);
         await using var backend = peer.Backend(handler);
-        await using var host = await backend.OpenAsync(Mapping.Create(true, "blue-tunnel.use2", tunnelPort, Port(target), requested), Token);
-        Assert.AreEqual("Connected", host.State);
-        await peer.Ports.WaitForForwardedPortAsync(tunnelPort, Token);
-        using var channel = await peer.Ports.ConnectToForwardedPortAsync(tunnelPort, Token);
+        await using var host = await ports.HostAsync(backend, requested, Token);
+        await peer.Ports.WaitForForwardedPortAsync(ports.TunnelPort, Token);
+        using var channel = await peer.Ports.ConnectToForwardedPortAsync(ports.TunnelPort, Token);
         Assert.IsNotNull(channel);
-        using var app = await target.AcceptTcpClientAsync(Token);
+        using var app = await ports.Target.AcceptTcpClientAsync(Token);
         await RoundTripAsync(channel, app.GetStream(), Token);
-        Assert.IsFalse(occupied.Pending());
+        // The SDK's forwarder owns v2 channels; the host must not connect the same channel again.
+        ports.AssertOnlyTargetConnected();
     }
 
     [TestMethod]
@@ -185,6 +184,39 @@ public sealed class ForwardingTests : IDisposable
         }
     }
 
+    [TestMethod]
+    public async Task PerClientRelayHostForwardsOnlyTheMappedPortToTheTarget()
+    {
+        var ct = Token;
+        using var ports = new HostPorts();
+        using var relay = new PerClientRelay();
+        using var handler = Api(ports.TunnelPort, hosting: true);
+        await using var backend = relay.Backend(handler);
+        await using var host = await ports.HostAsync(backend, null, ct);
+        using var client = await relay.ConnectClientAsync(ct);
+        var forwarding = client.GetService<PortForwardingService>()!;
+        await forwarding.WaitForForwardedPortAsync(ports.TunnelPort, ct);
+        using var channel = await forwarding.ConnectToForwardedPortAsync(ports.TunnelPort, ct);
+        using var app = await ports.Target.AcceptTcpClientAsync(ct);
+        await RoundTripAsync(channel, app.GetStream(), ct);
+        // The management API also lists port 1, which must not reach the client.
+        CollectionAssert.AreEqual(new int?[] { ports.TunnelPort }, forwarding.RemoteForwardedPorts.Select(p => p.RemotePort).ToArray());
+        ports.AssertOnlyTargetConnected();
+        using var remaining = await forwarding.ConnectToForwardedPortAsync(ports.TunnelPort, ct);
+        using var remainingApp = await ports.Target.AcceptTcpClientAsync(ct);
+
+        // The target closing a connection ends the client's channel, and a refused one closes it at once.
+        app.Dispose();
+        Assert.AreEqual(0, await channel.ReadAsync(new byte[1], ct));
+        ports.Target.Stop();
+        using var refused = await forwarding.ConnectToForwardedPortAsync(ports.TunnelPort, ct);
+        Assert.AreEqual(0, await refused.ReadAsync(new byte[1], ct));
+        // Removing the host mapping leaves the relay and closes the connections that are still open.
+        await host.DisposeAsync();
+        Assert.AreEqual(0, await remainingApp.GetStream().ReadAsync(new byte[1], ct));
+        await relay.HostClosed.WaitAsync(ct);
+    }
+
     private static TcpListener Listen()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -244,24 +276,90 @@ public sealed class ForwardingTests : IDisposable
         { AllowAutoRedirect = false };
     }
 
-    private sealed class RelayPeer : ITunnelRelayStreamFactory, IDisposable
+    // A host's target, and a local listener on the tunnel port's number that no host may connect to.
+    private sealed class HostPorts : IDisposable
     {
-        private readonly SshServerSession session;
+        private readonly TcpListener namesake = Listen();
+        public TcpListener Target { get; } = Listen();
+        public int TunnelPort => Port(namesake);
+
+        public async Task<ILiveTunnel> HostAsync(TunnelBackend backend, string? protocol, CancellationToken ct)
+        {
+            var host = await backend.OpenAsync(Mapping.Create(true, "blue-tunnel.use2", TunnelPort, Port(Target), protocol), ct);
+            Assert.AreEqual("Connected", host.State);
+            return host;
+        }
+
+        // Each relayed connection reaches the target exactly once.
+        public void AssertOnlyTargetConnected()
+        {
+            Assert.IsFalse(Target.Pending());
+            Assert.IsFalse(namesake.Pending());
+        }
+
+        public void Dispose()
+        {
+            Target.Stop();
+            namesake.Stop();
+        }
+    }
+
+    // Each relay connection is a loopback pair; a subclass serves the relay's side of the protocol it negotiates.
+    private abstract class OfflineRelay : ITunnelRelayStreamFactory, IDisposable
+    {
         private readonly TcpListener listener = Listen();
-        private readonly IKeyPair key = SshAlgorithms.PublicKey.ECDsaSha2Nistp384.GenerateKeyPair();
         public TraceSource Trace { get; } = new("offline relay", SourceLevels.Off);
-        public PortForwardingService Ports { get; }
-        public TaskCompletionSource Authenticated { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal TunnelBackend Backend(HttpStub handler, Action<string>? log = null) =>
             new(() => Task.FromResult("local-test"), handler, this, writeEvent: log);
 
-        public RelayPeer(bool encrypted = false, bool allowForwarding = true)
+        public async Task<(Stream Stream, string SubProtocol)> CreateRelayStreamAsync(Uri uri, string? token, string[] protocols, TraceSource trace, CancellationToken ct)
+        {
+            var peer = new TcpClient();
+            await peer.ConnectAsync(IPAddress.Loopback, Port(listener), ct);
+            var relay = await listener.AcceptTcpClientAsync(ct);
+            var protocol = Serve(uri.AbsolutePath == "/host", relay.GetStream(), ct);
+            Assert.Contains(protocol, protocols);
+            return (peer.GetStream(), protocol);
+        }
+
+        protected abstract string Serve(bool host, Stream stream, CancellationToken ct);
+
+        protected static SshSessionConfiguration Forwarding()
         {
             var config = new SshSessionConfiguration();
             config.AddService(typeof(PortForwardingService));
-            session = new SshServerSession(config, Trace) { Credentials = new SshServerCredentials(key) };
-            session.Authenticating += (_, e) => e.AuthenticationTask = Task.FromResult<ClaimsPrincipal?>(new ClaimsPrincipal());
+            return config;
+        }
+
+        protected static void Trust(object? sender, SshAuthenticatingEventArgs e) =>
+            e.AuthenticationTask = Task.FromResult<ClaimsPrincipal?>(new ClaimsPrincipal());
+
+        public void Dispose()
+        {
+            Dispose(true);
+            GC.SuppressFinalize(this);
+        }
+
+        protected virtual void Dispose(bool disposing)
+        {
+            listener.Stop();
+            Trace.Close();
+        }
+    }
+
+    // Relay protocol v2: the relay is the SSH server for every host and client.
+    private sealed class RelayPeer : OfflineRelay
+    {
+        private readonly SshServerSession session;
+        private readonly IKeyPair key = SshAlgorithms.PublicKey.ECDsaSha2Nistp384.GenerateKeyPair();
+        public PortForwardingService Ports { get; }
+        public TaskCompletionSource Authenticated { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public RelayPeer(bool encrypted = false, bool allowForwarding = true)
+        {
+            session = new SshServerSession(Forwarding(), Trace) { Credentials = new SshServerCredentials(key) };
+            session.Authenticating += Trust;
             // SSH rejects port announcements sent after transport setup but before authentication.
             session.ClientAuthenticated += (_, _) => Authenticated.TrySetResult();
             session.Request += (_, e) => e.IsAuthorized = allowForwarding;
@@ -273,15 +371,10 @@ public sealed class ForwardingTests : IDisposable
             Ports = session.ActivateService<PortForwardingService>();
         }
 
-        public async Task<(Stream Stream, string SubProtocol)> CreateRelayStreamAsync(Uri uri, string? token, string[] protocols, TraceSource trace, CancellationToken ct)
+        protected override string Serve(bool host, Stream stream, CancellationToken ct)
         {
-            var client = new TcpClient();
-            await client.ConnectAsync(IPAddress.Loopback, Port(listener), ct);
-            var server = await listener.AcceptTcpClientAsync(ct);
-            _ = AcceptAsync(server.GetStream(), ct);
-            var protocol = uri.AbsolutePath == "/host" ? TunnelRelayConnection.HostWebSocketSubProtocolV2 : TunnelRelayConnection.ClientWebSocketSubProtocolV2;
-            Assert.Contains(protocol, protocols);
-            return (client.GetStream(), protocol);
+            _ = AcceptAsync(stream, ct);
+            return host ? TunnelRelayConnection.HostWebSocketSubProtocolV2 : TunnelRelayConnection.ClientWebSocketSubProtocolV2;
         }
 
         private async Task AcceptAsync(Stream stream, CancellationToken ct)
@@ -290,6 +383,57 @@ public sealed class ForwardingTests : IDisposable
             catch (Exception ex) { Authenticated.TrySetException(ex); }
         }
 
-        public void Dispose() { session.Dispose(); key.Dispose(); listener.Stop(); Trace.Close(); }
+        protected override void Dispose(bool disposing)
+        {
+            session.Dispose();
+            key.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    // Relay protocol v1, the service default: each client has its own end-to-end SSH session with the host,
+    // carried by a channel of the host's unencrypted relay session.
+    private sealed class PerClientRelay : OfflineRelay
+    {
+        private readonly TaskCompletionSource<MultiChannelStream> hostSession = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource hostClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task HostClosed => hostClosed.Task;
+
+        protected override string Serve(bool host, Stream stream, CancellationToken ct)
+        {
+            Assert.IsTrue(host);
+            _ = AcceptHostAsync(new MultiChannelStream(stream, Trace), ct);
+            return TunnelRelayConnection.HostWebSocketSubProtocol;
+        }
+
+        private async Task AcceptHostAsync(MultiChannelStream relay, CancellationToken ct)
+        {
+            relay.Closed += (_, _) => hostClosed.TrySetResult();
+            try
+            {
+                await relay.ConnectAsync(ct);
+                hostSession.TrySetResult(relay);
+            }
+            catch (Exception ex) { hostSession.TrySetException(ex); }
+        }
+
+        public async Task<SshClientSession> ConnectClientAsync(CancellationToken ct)
+        {
+            var relay = await hostSession.Task.WaitAsync(ct);
+            var client = new SshClientSession(Forwarding(), Trace);
+            client.Authenticating += Trust;
+            client.Request += (_, e) => e.IsAuthorized = true;
+            client.ActivateService<PortForwardingService>().AcceptLocalConnectionsForForwardedPorts = false;
+            await client.ConnectAsync(await relay.OpenStreamAsync(TunnelRelayTunnelHost.ClientStreamChannelType, ct), ct);
+            Assert.IsTrue(await client.AuthenticateAsync(new SshClientCredentials("tunnel", password: null), ct));
+            return client;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (hostSession.Task.IsCompletedSuccessfully)
+                hostSession.Task.Result.Dispose();
+            base.Dispose(disposing);
+        }
     }
 }
