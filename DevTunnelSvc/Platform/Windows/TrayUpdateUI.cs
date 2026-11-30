@@ -47,7 +47,7 @@ internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> ins
     private async Task<int> RunFromCopyAsync(int servicePid, string expected, CancellationToken ct)
     {
         var target = installation();
-        var installed = target.ResolveInstalledPath();
+        using var claim = target.ClaimForWorker();
         var log = target.Log;
         using var service = SafeProcessHandle.Open(servicePid);
         var updater = new ReleaseUpdate(http);
@@ -63,8 +63,8 @@ internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> ins
         }, async (release, t) =>
         {
             await TrayUpdate.WaitForExitAsync(service.WaitForExitAsync);
-            await updater.ApplyAsync(release, installed, () => target.AcquireLease(installed), t);
-        }, () => target.RestartAsync(installed), log.Write);
+            await updater.ApplyAsync(release, claim.Installed, () => target.AcquireLease(claim.Installed), t);
+        }, () => target.RestartAsync(claim.Installed), log.Write);
         var code = await TrayUpdate.WithFeedbackAsync(
             () => log.TraceAsync("Worker", () => UpdateWorker.UntilParentClosesAsync(target.ParentClosed(), t => flow.RunAsync(Program.Version, t), ct)),
             Inform, text => ReportError($"{text}\nApplication log: {log.FilePath}"));

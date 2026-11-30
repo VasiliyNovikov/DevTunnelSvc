@@ -36,7 +36,7 @@ internal sealed class AppLog(string directory, string source, Action<string> war
         StateFile.EnsureDirectory(directory);
         using var writer = AcquireWriter();
         StateFile.RejectLink(FilePath);
-        using var file = Open(FilePath, FileShare.Read | FileShare.Delete);
+        using var file = StateFile.OpenOrCreate(FilePath, FileShare.Read | FileShare.Delete);
         StateFile.RequirePrivateFile(file, "The application log must have mode 0600.");
         var text = message[..Math.Min(message.Length, 1024)].ReplaceLineEndings(" ");
         var bytes = Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{DateTimeOffset.UtcNow:O} [{Environment.ProcessId}] [{source}] {text}\n"));
@@ -55,17 +55,10 @@ internal sealed class AppLog(string directory, string source, Action<string> war
             try
             {
                 StateFile.RejectLink(path);
-                return Open(path, FileShare.None);
+                return StateFile.OpenOrCreate(path, FileShare.None);
             }
             catch (IOException) when (attempt < 20) { Thread.Sleep(10); }
         }
-    }
-
-    private static FileStream Open(string path, FileShare share)
-    {
-        var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = share };
-        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = StateFile.OwnerFile;
-        return new FileStream(path, options);
     }
 
     private void Rotate(FileStream file)

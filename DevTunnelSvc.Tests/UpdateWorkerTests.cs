@@ -107,6 +107,32 @@ public sealed class UpdateWorkerTests
 
     private static HttpClient OfferV2() => HttpStub.ReleaseMetadata(() => """{"tag_name":"v2.0.0","assets":[]}""");
 
+    [TestMethod]
+    public async Task AnUpdateInProgressStopsAForcedUpdateBeforeItChecksGitHubOrStopsTheService()
+    {
+        var root = Directory.CreateTempSubdirectory("devtunnel-concurrent-update-");
+        try
+        {
+            var state = Path.Combine(root.FullName, "state");
+            var installed = Path.Combine(root.FullName, "installed");
+            var copy = WorkerPath(root);
+            File.WriteAllText(installed, "original");
+            File.Copy(installed, copy);
+            using var http = HttpStub.Respond(_ => throw new AssertFailedException("A refused update must not check for releases."));
+            var update = new CliUpdate(http, "1.0.0", () => new(copy, state, "unused",
+                (_, _) => throw new AssertFailedException("A refused update must not start the service."), () => throw new AssertFailedException()));
+            var log = new AppLog(state, "update", Assert.Fail);
+            using (UpdateWorker.LockUpdates(state, log))
+            {
+                var refused = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => update.RunAsync(new(false, true, "v2.0.0"), CancellationToken.None));
+                Assert.Contains("Another DevTunnelSvc update is already running", refused.Message);
+            }
+            Assert.Contains("[update] Another update is already running.", File.ReadAllText(log.FilePath));
+            using var next = UpdateWorker.LockUpdates(state, log); // The lock ends with the update that held it.
+        }
+        finally { root.Delete(true); }
+    }
+
     internal static string WorkerPath(DirectoryInfo installation) =>
         Path.Combine(installation.CreateSubdirectory($".devtunnelsvc-update-{Guid.NewGuid():N}").FullName, "installed");
 
@@ -184,6 +210,8 @@ public sealed class UpdateWorkerTests
             var alias = Path.Combine(root.FullName, $".devtunnelsvc-update-{Guid.NewGuid():N}");
             Directory.CreateSymbolicLink(alias, workerDir.FullName);
             Assert.ThrowsExactly<IOException>(() => UpdateWorker.InstalledPath(Path.Combine(alias, "installed")));
+            File.CreateSymbolicLink(Path.Combine(state, "update.lock"), original);
+            Assert.ThrowsExactly<IOException>(() => UpdateWorker.LockUpdates(state, log));
             Assert.AreEqual("untouched", File.ReadAllText(original));
         }
         finally { root.Delete(true); }

@@ -70,23 +70,28 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
         }
         else if (scenario is Scenario.Tray or Scenario.TrayStartFailure)
         {
-            if (scenario == Scenario.Tray)
-            {
-                cli.Run(["__tray-update", before, "v1.5.0"], 1); // The displayed release was superseded before the worker checked.
-                Expect(File.ReadAllLines(Path.Combine(state, "dialogs")).Single(), "copy|OK|DevTunnelSvc Update Error|The latest release changed");
-                if (cli.Run(["smoke-pid"]) != before) throw new InvalidOperationException("Stopped the service for a superseded release.");
-            }
+            // Each tray scenario first refuses one update: a release superseded before the worker checked, or one blocked by another update.
+            if (scenario == Scenario.Tray) RefuseWithoutStopping(cli, before, ["__tray-update", before, "v1.5.0"]);
+            else WhileAnotherUpdateRuns(state, cli, before, ["__tray-update", before, "v2.0.0"]);
+            Expect(File.ReadAllLines(Path.Combine(state, "dialogs")).Single(), "copy|OK|DevTunnelSvc Update Error|",
+                scenario == Scenario.Tray ? "The latest release changed" : "Another DevTunnelSvc update is already running");
             cli.Run(["__tray-update", before, "v2.0.0"], rejectStart ? 1 : 0);
             var dialogs = File.ReadAllLines(Path.Combine(state, "dialogs"));
-            if (dialogs.Length != (scenario == Scenario.Tray ? 3 : 2)) throw new InvalidDataException("Expected one confirmation and one outcome dialog for the selected version.");
+            if (dialogs.Length != 3) throw new InvalidDataException("Expected one confirmation and one outcome dialog for the selected version.");
             Expect(dialogs[^2], "copy|Install|DevTunnelSvc Update|Install v2.0.0");
             reply = dialogs[^1];
             Expect(reply, rejectStart ? "copy|OK|DevTunnelSvc Update Error|" : "copy|OK|DevTunnelSvc Update|Installed v2.0.0 and restarted");
         }
-        else reply = cli.Run(["update", "--force"], scenario == Scenario.Success ? 0 : 1);
+        else
+        {
+            if (scenario == Scenario.Success)
+                Expect(WhileAnotherUpdateRuns(state, cli, before, ["update", "--force"]), "Another DevTunnelSvc update is already running");
+            reply = cli.Run(["update", "--force"], scenario == Scenario.Success ? 0 : 1);
+        }
         var log = File.ReadAllText(Path.Combine(state, "app.log"));
         Expect(log, $"[{before}] [service] Control pipe ready.", "[update] Launching stable update worker.",
             scenario == Scenario.Automatic ? $"Requesting automatic update of service PID {before}." : $"Stopping service PID {before}.");
+        if (scenario is Scenario.Success or Scenario.TrayStartFailure) Expect(log, "[update] Another update is already running.");
         if (HashFile(exe) != HashFile(scenario == Scenario.BadDigest ? oldImage : newImage))
             throw new InvalidDataException($"Wrong installed executable after {scenario}.");
         if (install.EnumerateDirectories().Any()) throw new InvalidDataException($"Update helper left behind after {scenario}.");
@@ -122,6 +127,21 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
     }
     finally { cli.StopIfRunning(); }
     Console.WriteLine($"Published update: {scenario} passed.");
+}
+
+// A refused update must leave the original service running.
+static string RefuseWithoutStopping(FixtureCli cli, string before, string[] args)
+{
+    var reply = cli.Run(args, 1);
+    if (cli.Run(["smoke-pid"]) != before) throw new InvalidOperationException($"'{string.Join(' ', args)}' stopped the service without updating it.");
+    return reply;
+}
+
+// Hold the per-user update lock as another running update would.
+static string WhileAnotherUpdateRuns(string state, FixtureCli cli, string before, string[] args)
+{
+    using var other = new FileStream(Path.Combine(state, "update.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    return RefuseWithoutStopping(cli, before, args);
 }
 
 static void WaitForAutomaticUpdate(string state, DirectoryInfo installation)

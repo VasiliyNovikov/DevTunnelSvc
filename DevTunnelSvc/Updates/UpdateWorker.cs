@@ -68,6 +68,21 @@ internal static class UpdateWorker
         catch { lease.Dispose(); throw; }
     }
 
+    // One update per user at a time. Otherwise a second worker would wait behind another one's download,
+    // then find the installation already replaced. Stop it before it checks GitHub or stops the service.
+    internal static FileStream LockUpdates(string stateDirectory, AppLog log)
+    {
+        StateFile.EnsureDirectory(stateDirectory);
+        var path = Path.Combine(stateDirectory, "update.lock");
+        StateFile.RejectLink(path);
+        try { return StateFile.OpenOrCreate(path, FileShare.None); }
+        catch (IOException ex)
+        {
+            log.Write("Another update is already running.");
+            throw new InvalidOperationException("Another DevTunnelSvc update is already running. Check for updates again when it finishes.", ex);
+        }
+    }
+
     internal static void RequireTag(string expected, string actual)
     {
         if (expected != actual) throw new InvalidOperationException("The latest release changed. Check for updates again.");

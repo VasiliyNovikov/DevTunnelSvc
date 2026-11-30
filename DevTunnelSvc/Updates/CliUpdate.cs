@@ -10,9 +10,20 @@ internal sealed record UpdateInstallation(string Image, string Directory, string
 {
     internal AppLog Log { get; } = new(Directory, "update", Console.Error.WriteLine);
     internal void Announce(string current, string tag) => Log.Write($"Updating {current} to {tag}.");
-    internal string ResolveInstalledPath() => UpdateWorker.InstalledPath(Image);
+    internal WorkerClaim ClaimForWorker()
+    {
+        var installed = UpdateWorker.InstalledPath(Image);
+        return new(UpdateWorker.LockUpdates(Directory, Log), installed);
+    }
     internal IDisposable AcquireLease(string installed) => UpdateWorker.AcquireLease(Image, installed, Directory);
     internal Task RestartAsync(string installed) => UpdateHandoff.StartInstalledAsync(installed, RunInstalled, Log.Write);
+}
+
+// A private worker copy holds the per-user update lock for its whole run and may replace only the image it was copied from.
+internal sealed class WorkerClaim(IDisposable updating, string installed) : IDisposable
+{
+    internal string Installed => installed;
+    public void Dispose() => updating.Dispose();
 }
 
 internal sealed class CliUpdate(HttpClient http, string version, Func<UpdateInstallation> installation)
@@ -31,14 +42,14 @@ internal sealed class CliUpdate(HttpClient http, string version, Func<UpdateInst
         }, ct);
     }
 
-    private Task<string> ApplyFromCopyAsync(string expectedTag, UpdateOptions options, CancellationToken ct)
+    private async Task<string> ApplyFromCopyAsync(string expectedTag, UpdateOptions options, CancellationToken ct)
     {
         var target = installation();
-        var installed = target.ResolveInstalledPath();
+        using var claim = target.ClaimForWorker();
         var handoff = options.Force ? new UpdateHandoff((r, t) => Control.SendAsync(r, target.Pipe, t),
-            () => target.RestartAsync(installed), target.Log.Write, options.AutoServicePid) : null;
+            () => target.RestartAsync(claim.Installed), target.Log.Write, options.AutoServicePid) : null;
         target.Log.Write("Verifying the selected release before installation.");
-        return target.Log.TraceAsync("Worker", () => UpdateWorker.UntilParentClosesAsync(target.ParentClosed(), t => new ReleaseUpdate(http, handoff)
-            .RunAsync(version, installed, false, () => target.AcquireLease(installed), t, expectedTag), ct));
+        return await target.Log.TraceAsync("Worker", () => UpdateWorker.UntilParentClosesAsync(target.ParentClosed(), t => new ReleaseUpdate(http, handoff)
+            .RunAsync(version, claim.Installed, false, () => target.AcquireLease(claim.Installed), t, expectedTag), ct));
     }
 }
