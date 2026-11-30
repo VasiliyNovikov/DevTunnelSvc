@@ -73,11 +73,11 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
             // Each tray scenario first refuses one update: a release superseded before the worker checked, or one blocked by another update.
             if (scenario == Scenario.Tray) RefuseWithoutStopping(cli, before, ["__tray-update", before, "v1.5.0"]);
             else WhileAnotherUpdateRuns(state, cli, before, ["__tray-update", before, "v2.0.0"]);
-            Expect(File.ReadAllLines(Path.Combine(state, "dialogs")).Single(), "copy|OK|DevTunnelSvc Update Error|",
+            Expect(Dialogs(state, 1)[0], "copy|OK|DevTunnelSvc Update Error|",
                 scenario == Scenario.Tray ? "The latest release changed" : "Another DevTunnelSvc update is already running");
             cli.Run(["__tray-update", before, "v2.0.0"], rejectStart ? 1 : 0);
-            var dialogs = File.ReadAllLines(Path.Combine(state, "dialogs"));
-            if (dialogs.Length != 3) throw new InvalidDataException("Expected one confirmation and one outcome dialog for the selected version.");
+            // One confirmation and one outcome dialog for the selected version.
+            var dialogs = Dialogs(state, 3);
             Expect(dialogs[^2], "copy|Install|DevTunnelSvc Update|Install v2.0.0");
             reply = dialogs[^1];
             Expect(reply, rejectStart ? "copy|OK|DevTunnelSvc Update Error|" : "copy|OK|DevTunnelSvc Update|Installed v2.0.0 and restarted");
@@ -162,6 +162,15 @@ static void Expect(string actual, params string[] fragments)
 {
     foreach (var expected in fragments)
         if (!actual.Contains(expected, StringComparison.Ordinal)) throw new InvalidDataException($"Missing '{expected}' in: {actual}");
+}
+
+// The fixture records every dialog. A mismatch shows them with the log that explains which process showed each one.
+static string[] Dialogs(string state, int expected)
+{
+    var dialogs = File.ReadAllLines(Path.Combine(state, "dialogs"));
+    if (dialogs.Length != expected)
+        throw new InvalidDataException($"Expected {expected} dialogs:\n{string.Join('\n', dialogs)}\nApplication log:\n{File.ReadAllText(Path.Combine(state, "app.log"))}");
+    return dialogs;
 }
 
 internal enum Scenario { Success, BadDigest, StartFailure, Automatic, Tray, TrayStartFailure }
