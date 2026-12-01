@@ -29,20 +29,20 @@ Rerunning the installer reuses a matching binary without interrupting mappings. 
 
 ## Forward an application
 
-**Host:** Start your application on `127.0.0.1:3000`. Create a tunnel, then replace `TUNNEL` with the full `id.cluster` it prints:
+**Host:** Start your application on `127.0.0.1:8080`. Create a tunnel, then replace `TUNNEL` with the full `id.cluster` it prints:
 
 ```shell
 devtunnelsvc create
-devtunnelsvc host TUNNEL:8080:3000
+devtunnelsvc host TUNNEL:8080
 ```
 
 **Client:** Using the same GitHub account and tunnel ID, run:
 
 ```shell
-devtunnelsvc connect TUNNEL:8080:5000
+devtunnelsvc connect TUNNEL:8080
 ```
 
-Point your TCP client at `localhost:5000` to reach host port `3000` through tunnel port `8080`. Both commands take `TUNNEL:PORT[:LOCAL_PORT]`; the local host target or client listener defaults to `PORT`. The client listens only on loopback and maps each tunnel port once; an occupied listen port is an error.
+Connect to `localhost:8080` on the client to reach the host app. Both commands use the tunnel port locally by default. Append `:LOCAL_PORT` to `TUNNEL:PORT` only if the host target or client listener needs a different port. The client listens only on loopback and maps each tunnel port once; an occupied listen port is an error.
 
 `devtunnelsvc list` shows cloud tunnels, connection counts, UTC expiration and registered ports (`-` means unreported). `devtunnelsvc status` shows local mappings, including those still restoring.
 
@@ -50,7 +50,7 @@ Point your TCP client at `localhost:5000` to reach host port `3000` through tunn
 <summary>Choosing a region, setting a protocol, or hosting multiple ports</summary>
 
 - **ID and region:** `create` generates an ID in the recommended region by default. `devtunnelsvc create build-vm --region euw` requests `build-vm.euw` and fails if taken. Give `create` the bare ID; use `id.cluster` with `host`, `connect`, and `delete`. Regions are fixed. `devtunnelsvc regions` ranks them by HTTPS round-trip time from this machine (`-` means unreachable); availability, load and reason cover only regions assessed for your account.
-- **Protocol:** `host` accepts `--protocol auto|http|https`. Use `auto` for raw TCP (including SSH). Omitting the flag keeps an existing port's protocol or uses `auto` for a new port. For example, `devtunnelsvc host TUNNEL:443:8443 --protocol https` sets and saves HTTPS; `unhost` before changing an active mapping.
+- **Protocol:** `host` accepts `--protocol auto|http|https`. Use `auto` for raw TCP (including SSH). Omitting the flag keeps an existing port's protocol or uses `auto` for a new port. For example, `devtunnelsvc host TUNNEL:443 --protocol https` sets and saves HTTPS; `unhost` before changing an active mapping.
 - **Multiple ports:** Run `host` once per tunnel port, each with its own target. Ports share a host connection; removing one leaves the others up. If that connection drops, the next `host` on the tunnel reconnects them all.
 
 </details>
@@ -95,17 +95,6 @@ Updates install only newer stable releases and verify the download's SHA-256 dig
 The Windows tray's **Check for updates** asks before installing; **Update to vX.Y.Z** means a newer release was found. If an update reports **Installed** but didn't restart the service, run `devtunnelsvc start` and check the [application log](#application-log).
 
 **Auto-update is off by default.** Select **Auto-update** in the tray or run `devtunnelsvc auto-update enable` and confirm. The service checks immediately, then every five minutes while running, and installs newer releases without asking again. **Updates interrupt active connections**; mappings return after restart, but applications may need to reconnect. The per-user setting persists. Use `devtunnelsvc auto-update status` or `devtunnelsvc auto-update disable` while the service is running; disabling doesn't stop tunnels.
-
-<details>
-<summary>Upgrading older installations</summary>
-
-- **v0.1.16 or earlier:** Run `devtunnelsvc service stop`, then `devtunnelsvc update`. After installation, run `devtunnelsvc install` to rewrite the startup entry, then `devtunnelsvc start`. Those last two commands also recover a failed restart by the old updater.
-- **v0.1.8:** The outgoing updater writes to `update.log`, not `app.log`. Existing logs are left untouched.
-- **v0.1.6 or earlier:** Reissue `host` and `connect` once; those versions didn't save mappings.
-
-If your old build kept sign-in only in memory, run `devtunnelsvc login` once after upgrading.
-
-</details>
 
 ### Uninstall
 
