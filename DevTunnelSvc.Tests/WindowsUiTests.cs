@@ -1,11 +1,19 @@
 #if WINDOWS
 using System.Diagnostics;
+using DevTunnelSvc.Platform;
 
 namespace DevTunnelSvc.Tests;
 
 [TestClass]
 public sealed class WindowsUiTests
 {
+    [TestMethod]
+    public void NotificationIconKeepsItsExistingExplorerIdentity()
+    {
+        Assert.AreEqual(new Guid("0aeb5ef0-dd37-ced9-919e-610bd2a125aa"),
+            ShellIconData.Identity(@"C:\Apps\DevTunnelSvc\devtunnelsvc.exe", "DevTunnelSvc"));
+    }
+
     [TestMethod]
     public async Task IsolatedTrayExercisesRealWindowsAndNeverControlsTheInstalledService()
     {

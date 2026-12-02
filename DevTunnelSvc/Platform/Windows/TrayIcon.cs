@@ -22,11 +22,12 @@ internal sealed class TrayIcon : IDisposable
         {
             using var windows = new TrayWindows();
             using var actions = new TrayMenu(pipe, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, log);
-            using var icon = new NotificationArea(title, () => Popup(actions, shutdown.Token), shutdown.Token);
+            using var flyout = new TrayFlyout();
+            using var icon = new NotificationArea(flyout, title, () => Popup(actions, shutdown.Token), shutdown.Token);
             initialize(icon, actions, windows);
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var queue = DispatcherQueue.GetForCurrentThread();
-            using var stop = shutdown.Token.Register(() => queue.TryEnqueue(() => { icon.Flyout.Dismiss(); finished.TrySetResult(); }));
+            using var stop = shutdown.Token.Register(() => queue.TryEnqueue(() => { flyout.Dismiss(); finished.TrySetResult(); }));
             ready.SetResult();
             await finished.Task;
             await Task.WhenAll(actions.PendingManage, actions.PendingMappingChange, actions.PendingConfiguration, actions.PendingUpdate);

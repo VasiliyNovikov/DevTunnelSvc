@@ -110,7 +110,7 @@ internal static class DemoUI
 {
     internal static async Task OpenAsync(string[] args, TrayMenu menu, TrayWindows windows, NotificationArea icon, CancellationToken ct)
     {
-        if (args is ["--test"]) await OpenFromTrayMenu(menu, windows, icon.Flyout, ct);
+        if (args is ["--test"]) await OpenFromTrayMenu(menu, windows, icon);
         else await menu.SelectAsync(TrayMenu.Command.Manage, ct);
         var view = windows.Manage ?? throw new InvalidOperationException("No Manage window.");
         view.Title = "DevTunnelSvc Demo - synthetic tunnels";
@@ -130,7 +130,7 @@ internal static class DemoUI
         }
         else
         {
-            await DemoTheme.CheckAsync(view, icon.Flyout, () => DevTunnelSvc.Platform.TrayIcon.Popup(menu, ct));
+            await DemoTheme.CheckAsync(view, icon);
             await CheckMappings(root);
             await CheckMenu(menu, ct);
             Console.WriteLine("Isolated WinUI tray passed.");
@@ -138,9 +138,10 @@ internal static class DemoUI
         await menu.SelectAsync(TrayMenu.Command.Exit, ct);
     }
 
-    private static async Task OpenFromTrayMenu(TrayMenu menu, TrayWindows windows, TrayFlyout flyout, CancellationToken ct)
+    private static async Task OpenFromTrayMenu(TrayMenu menu, TrayWindows windows, NotificationArea icon)
     {
-        flyout.Show(new System.Drawing.Point(100, 100), () => DevTunnelSvc.Platform.TrayIcon.Popup(menu, ct));
+        var flyout = icon.Flyout;
+        DemoCapture.ActivateTray(icon, 100, 100, keyboard: false);
         await DemoCapture.PresenterAsync(flyout);
         var commands = flyout.Current!.Items.OfType<MenuFlyoutItem>().ToArray();
         Require(commands.All(item => item.Icon is not null), "A tray command is missing its icon.");
@@ -213,13 +214,14 @@ internal static partial class DemoTheme
     [LibraryImport("dwmapi.dll")]
     private static partial int DwmGetWindowAttribute(nint hwnd, int attribute, out int value, int size);
 
-    internal static async Task CheckAsync(Window window, TrayFlyout flyout, Func<MenuFlyout> menu)
+    internal static async Task CheckAsync(Window window, NotificationArea icon)
     {
         var root = (FrameworkElement)window.Content;
         var contrast = Microsoft.UI.System.ThemeSettings.CreateForWindowId(window.AppWindow.Id).HighContrast;
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
         var corner = window.AppWindow.Position;
-        flyout.Show(new System.Drawing.Point(corner.X + 100, corner.Y + 100), menu);
+        var flyout = icon.Flyout;
+        DemoCapture.ActivateTray(icon, corner.X + 100, corner.Y + 100, keyboard: true);
         var presenter = await DemoCapture.PresenterAsync(flyout);
         var anchor = flyout.Current!.Target;
         try

@@ -37,8 +37,6 @@
     <!-- The test runner launches our XAML host out of process. Keep its SDK targets private
          but explicitly publish the runtime; PrivateAssets=all alone drops it from the bundle. -->
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" PrivateAssets="all" Publish="true" />
-    <!-- WinUI has no notification-area icon; use only the Shell adapter, not another UI framework. -->
-    <PackageReference Include="H.NotifyIcon" />
     <PackageReference Include="System.Drawing.Common" />
   </ItemGroup>
 

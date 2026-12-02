@@ -44,9 +44,7 @@ internal static partial class DemoCapture
     internal static async Task SaveTrayAsync(NotificationArea tray, Window window, string output)
     {
         var corner = window.AppWindow.Position;
-        var point = (uint)((ushort)(corner.X + 280) | ((ushort)(corner.Y + 350) << 16));
-        if (PostMessage(tray.MessageHandle, H.NotifyIcon.Core.MessageWindow.CallbackMessageId, point, 0x0205) == 0)
-            throw new Win32Exception();
+        ActivateTray(tray, corner.X + 280, corner.Y + 350, keyboard: false);
         try
         {
             var presenter = await PresenterAsync(tray.Flyout);
@@ -56,6 +54,14 @@ internal static partial class DemoCapture
             Console.WriteLine($"Captured notification-area menu: {target}");
         }
         finally { tray.Flyout.Dismiss(); }
+    }
+
+    internal static void ActivateTray(NotificationArea tray, int x, int y, bool keyboard)
+    {
+        const int rightButtonUp = 0x0205, keySelect = 0x0401;
+        var point = (uint)((ushort)x | ((ushort)y << 16));
+        if (PostMessage(tray.Flyout.Handle, tray.CallbackMessage, point, keyboard ? keySelect : rightButtonUp) == 0)
+            throw new Win32Exception();
     }
 
     internal static async Task<MenuFlyoutPresenter> PresenterAsync(TrayFlyout flyout)

@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -7,11 +8,15 @@ using Windows.Graphics;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed class TrayFlyout : IDisposable
+internal sealed partial class TrayFlyout : IDisposable
 {
     private readonly Grid anchor = new();
     private readonly Window window;
     internal MenuFlyout? Current { get; private set; }
+    internal nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(window);
+
+    [LibraryImport("user32.dll")]
+    private static partial int SetForegroundWindow(nint hwnd);
 
     internal TrayFlyout()
     {
@@ -39,9 +44,9 @@ internal sealed class TrayFlyout : IDisposable
             Current = null;
             window.AppWindow.Hide();
         };
-        window.AppWindow.MoveAndResize(new RectInt32(unchecked((short)point.X), unchecked((short)point.Y), 1, 1));
+        window.AppWindow.MoveAndResize(new RectInt32(point.X, point.Y, 1, 1));
         window.Activate();
-        H.NotifyIcon.Core.WindowUtilities.SetForegroundWindow(WinRT.Interop.WindowNative.GetWindowHandle(window));
+        _ = SetForegroundWindow(Handle);
         if (anchor.IsLoaded) ShowAtAnchor();
     }
 
