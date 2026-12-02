@@ -14,12 +14,12 @@ internal static class LoginBrowser
 
         var browser = environment("BROWSER");
         if (!string.IsNullOrWhiteSpace(browser))
-            return new ProcessStartInfo(browser, [page.AbsoluteUri]);
+            return new ProcessStartInfo(browser, (string[])[page.AbsoluteUri]);
 
         if (string.IsNullOrWhiteSpace(environment("DISPLAY")) && string.IsNullOrWhiteSpace(environment("WAYLAND_DISPLAY")))
             return null;
 
-        return new ProcessStartInfo("xdg-open", [page.AbsoluteUri]);
+        return new ProcessStartInfo("xdg-open", (string[])[page.AbsoluteUri]);
     }
 
     internal static async Task LaunchAsync(ProcessStartInfo? launcher, CancellationToken ct)

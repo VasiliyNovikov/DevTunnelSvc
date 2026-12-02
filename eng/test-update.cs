@@ -15,7 +15,7 @@ if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture is no
 }
 
 var rid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64";
-var fixture = Path.Combine((string)AppContext.GetData("EntryPointFileDirectoryPath")!, "update-smoke.cs");
+var fixture = Path.GetFullPath(Path.Combine((string)AppContext.GetData("EntryPointFileDirectoryPath")!, "..", "DevTunnelSvc", "DevTunnelSvc.csproj"));
 var work = Directory.CreateTempSubdirectory("devtunnel-update-smoke-");
 try
 {
@@ -33,12 +33,12 @@ finally { work.Delete(recursive: true); }
 
 static string Publish(string fixture, string rid, DirectoryInfo output, string version, string debugType)
 {
-    var info = new ProcessStartInfo("dotnet", ["publish", fixture, "-c", "Release", "-r", rid,
+    var info = new ProcessStartInfo("dotnet", ["publish", fixture, "-c", "Release", "-r", rid, "-p:WindowsFixture=UpdateSmoke",
         "--self-contained", "true", $"-p:Version={version}", $"-p:DebugType={debugType}", "-o", output.FullName, "--verbosity", "quiet"])
     { WorkingDirectory = Path.GetDirectoryName(fixture)! };
     var publish = Process.Run(info);
     if (publish.ExitCode != 0) throw new InvalidOperationException($"Publishing fixture {version} failed ({publish.ExitCode}).");
-    return Path.Combine(output.FullName, "DevTunnelSvc.UpdateSmoke.exe");
+    return Path.Combine(output.FullName, "devtunnelsvc.exe");
 }
 
 static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, string newImage, string archive, string rid)

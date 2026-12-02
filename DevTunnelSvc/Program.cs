@@ -36,8 +36,10 @@ internal static class Program
 
     // Only the entry point wires the real service pipe and local actions. Shared code has no fallback to them,
     // so neither a test nor a mutant of shared code can reach a developer's running service or credentials.
+#if !WINDOWS_FIXTURE
     private static Task<int> Main(string[] args) => RunAsync(args, Console.In, Console.Out, Console.Error,
         (request, ct) => Control.SendAsync(request, Control.PipeName, ct), LocalActions.Default);
+#endif
 
     internal static async Task<int> RunAsync(string[] args, TextReader input, TextWriter output, TextWriter error,
         Func<Request, CancellationToken, Task<string>> send, LocalActions actions)
@@ -82,10 +84,14 @@ internal static class Program
         ct => new ReleaseUpdate(Http).FindNewerAsync(Version, ct),
         (pid, ct) => AutoUpdateLauncher.LaunchAsync(ServiceLifetime.ApplicationExecutable(), pid, ct), Task.Delay);
 
-    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "An empty Location identifies the supported single-file installation.")]
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Linux bundles load this assembly from memory.")]
     internal static void RequireSingleFileUpdate()
     {
+#if WINDOWS
+        if (!WindowsBundle.IsPublished(ServiceLifetime.ApplicationExecutable()))
+#else
         if (typeof(Program).Assembly.Location.Length != 0)
+#endif
             throw new InvalidOperationException("Only a published single-file executable can self-update.");
     }
 }

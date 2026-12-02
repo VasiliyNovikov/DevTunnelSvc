@@ -3,6 +3,7 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
+    <PackageVersion Include="H.NotifyIcon" Version="2.4.1" />
     <PackageVersion Include="Microsoft.AspNetCore.WebUtilities" Version="8.0.34" />
     <PackageVersion Include="coverlet.msbuild" Version="10.1.1" />
     <PackageVersion Include="Microsoft.CodeAnalysis.AnalyzerUtilities" Version="5.6.0" />
@@ -10,8 +11,10 @@
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.12.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" Version="5.12.0" />
     <PackageVersion Include="Microsoft.DevTunnels.Connections" Version="1.3.60" />
+    <PackageVersion Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
     <PackageVersion Include="MSTest" Version="4.5.3" />
     <PackageVersion Include="System.CommandLine" Version="3.0.0" />
+    <PackageVersion Include="System.Drawing.Common" Version="11.0.0" />
     <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
   </ItemGroup>
 </Project>

@@ -453,7 +453,7 @@ public sealed class HttpTests
                 return InstanceLease.Acquire(directory.FullName);
             }
             var updater = new ReleaseUpdate(http, new(Send, Start));
-            var menu = new TrayUpdate(t => updater.FindNewerAsync("1.0.0", t), Confirm,
+            var menu = new TrayUpdate(t => updater.FindNewerAsync("1.0.0", t), text => Task.FromResult(Confirm(text)),
                 _ => { running = false; return Task.CompletedTask; }, (release, t) => updater.ApplyAsync(release, exe, Lease, t), Start);
             async Task<string?> Update() => tray ? await menu.RunAsync("1.0.0", CancellationToken.None)
                 : await updater.RunAsync("1.0.0", exe, false, Lease, CancellationToken.None);

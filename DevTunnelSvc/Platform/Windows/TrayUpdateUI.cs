@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Windows.Forms;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Updates;
 using Microsoft.Win32.SafeHandles;
@@ -7,7 +6,7 @@ using ControlPipe = DevTunnelSvc.Service.Control;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> installation, Func<TrayDialogContent, string?, DialogResult> prompt)
+internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> installation, Func<TrayDialogContent, string?, Task<bool>> prompt)
 {
     private const string Caption = "DevTunnelSvc Update";
     private const int ErrorDisplayedExitCode = 3;
@@ -15,7 +14,8 @@ internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> ins
     public static async Task<int> FromTrayAsync(int servicePid, string? selectedTag, string? workerTag, CancellationToken ct)
     {
         using var client = GitHubOAuth.CreateClient();
-        return await new TrayUpdateUI(client, Program.GetUpdateInstallation, TrayWindowHost.Prompt).RunAsync(servicePid, selectedTag, workerTag, ct);
+        return await TrayApplication.RunAsync(() => new TrayUpdateUI(client, Program.GetUpdateInstallation,
+            (content, action) => TrayDialog.PromptAsync(content, action, ct)).RunAsync(servicePid, selectedTag, workerTag, ct));
     }
 
     internal async Task<int> RunAsync(int servicePid, string? selectedTag, string? workerTag, CancellationToken ct)
@@ -24,21 +24,21 @@ internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> ins
         {
             return workerTag is null ? await RunFromMenuAsync(servicePid, selectedTag, ct) : await RunFromCopyAsync(servicePid, workerTag, ct);
         }
-        catch (Exception ex) { ReportError(AppLog.Detail(ex)); return workerTag is null ? 1 : ErrorDisplayedExitCode; }
+        catch (Exception ex) { await ReportError(AppLog.Detail(ex)); return workerTag is null ? 1 : ErrorDisplayedExitCode; }
     }
 
-    private void Inform(string text) => prompt(new(Caption, text), null);
-    private void ReportError(string text) => prompt(new("DevTunnelSvc Update Error", text, Scrollable: true), null);
+    private Task Inform(string text) => prompt(new(Caption, text), null);
+    private Task<bool> ReportError(string text) => prompt(new("DevTunnelSvc Update Error", text, Scrollable: true), null);
 
     private async Task<int> RunFromMenuAsync(int servicePid, string? selectedTag, CancellationToken ct)
     {
         using var service = SafeProcessHandle.Open(servicePid); // Pin this instance through confirmation and installation.
         // A current tray already checked before launching us; the private copy rechecks this exact tag before asking.
         var tag = selectedTag ?? (await new ReleaseUpdate(http).FindNewerAsync(Program.Version, ct))?.TagName;
-        if (tag is null || !ReleaseUpdate.IsNewer(Program.Version, tag)) { Inform(ReleaseUpdate.UpToDate(Program.Version)); return 0; }
+        if (tag is null || !ReleaseUpdate.IsNewer(Program.Version, tag)) { await Inform(ReleaseUpdate.UpToDate(Program.Version)); return 0; }
         var target = installation();
         target.Announce(Program.Version, tag);
-        // After replacement this process can't lazy-load WinForms from its original bundle.
+        // Only the private copy displays confirmation and final feedback across replacement.
         var result = await UpdateWorker.RunAsync(target.Image, [TrayMenu.UpdateWorker, servicePid.ToString(CultureInfo.InvariantCulture)],
             tag, target.Log, ErrorDisplayedExitCode, ct);
         return result.ExitCode == 0 ? 0 : 1;
@@ -56,7 +56,7 @@ internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> ins
             var release = await updater.FindNewerAsync(Program.Version, t);
             if (release is not null) UpdateWorker.RequireTag(expected, release.TagName);
             return release;
-        }, text => prompt(new(Caption, text), "Install") == DialogResult.Yes, t =>
+        }, text => prompt(new(Caption, text), "Install"), t =>
         {
             log.Write($"Stopping service PID {servicePid}.");
             return UpdateHandoff.StopAsync(servicePid, (r, token) => ControlPipe.SendAsync(r, target.Pipe, token), t);

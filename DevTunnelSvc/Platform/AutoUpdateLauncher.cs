@@ -23,11 +23,11 @@ internal static class AutoUpdateLauncher
         if (result.ExitCode != 0) throw new InvalidOperationException($"Could not start the auto-update user unit (exit {result.ExitCode}).");
     }
 
-    internal static ProcessStartInfo WindowsWorker(string executable, string pid) => new(executable, [AutoUpdates.Worker, pid]) { StartDetached = true };
+    internal static ProcessStartInfo WindowsWorker(string executable, string pid) => new(executable, (string[])[AutoUpdates.Worker, pid]) { StartDetached = true };
 
     // A child in the service's cgroup would be killed during shutdown. The new unit gets the manager's
     // environment, so pass the service's data and temporary roots to find the same lease and control pipe.
     internal static ProcessStartInfo LinuxWorker(string executable, string pid, string dataHome, string temp) =>
-        new("systemd-run", ["--user", "--quiet", "--collect", "--unit=devtunnelsvc-auto-update",
+        new("systemd-run", (string[])["--user", "--quiet", "--collect", "--unit=devtunnelsvc-auto-update",
             $"--setenv=XDG_DATA_HOME={dataHome}", $"--setenv=TMPDIR={temp}", "--", executable, AutoUpdates.Worker, pid]);
 }

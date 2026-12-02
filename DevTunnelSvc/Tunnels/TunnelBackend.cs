@@ -52,13 +52,13 @@ internal sealed class TunnelBackend : ITunnelBackend, IAsyncDisposable
         var listed = await management.ListTunnelsAsync(clusterId: null, domain: null, options: null, ownedTunnelsOnly: null, cancellation);
         var tunnels = await Task.WhenAll(listed.Select(tunnel =>
             management.GetTunnelAsync(tunnel, new TunnelRequestOptions { IncludePorts = true }, cancellation)));
-        return [.. tunnels.OfType<Tunnel>().Select(Summarize)];
+        return tunnels.OfType<Tunnel>().Select(Summarize).ToArray();
     }
 
     // Keep the service's ID verbatim: older generated IDs are valid tunnels that TunnelKey rejects as new IDs.
     private static TunnelSummary Summarize(Tunnel tunnel) => new($"{tunnel.TunnelId}.{tunnel.ClusterId}",
         tunnel.Status?.HostConnectionCount?.Current, tunnel.Status?.ClientConnectionCount?.Current,
-        tunnel.Expiration, [.. (tunnel.Ports ?? []).Select(port => (int)port.PortNumber)]);
+        tunnel.Expiration, (tunnel.Ports ?? []).Select(port => (int)port.PortNumber).ToArray());
 
     public Task<bool> DeleteAsync(TunnelKey key, CancellationToken cancellation) =>
         management.DeleteTunnelAsync(Identify(key), options: null, cancellation);

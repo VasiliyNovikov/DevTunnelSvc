@@ -41,13 +41,13 @@ internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries
         return PendingUpdate;
     }
 
-    internal Task ConfigureAutoUpdateAsync(bool enable, Func<string, bool> confirm, CancellationToken ct)
+    internal Task ConfigureAutoUpdateAsync(bool enable, Func<string, CancellationToken, Task<bool>> confirm, CancellationToken ct)
     {
         if (ct.IsCancellationRequested || !PendingConfiguration.IsCompleted) return PendingConfiguration;
         return PendingConfiguration = WithFeedbackAsync(async () =>
         {
             writeEvent("Tray menu: Auto-update.");
-            await AutoUpdateConsent.ChangeAsync(enable, (r, t) => Control.SendAsync(r, pipeName, t), (text, _) => Task.FromResult(confirm(text)), ct);
+            await AutoUpdateConsent.ChangeAsync(enable, (r, t) => Control.SendAsync(r, pipeName, t), confirm, ct);
         }, ct);
     }
 
@@ -131,7 +131,7 @@ internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries
 
     internal static Process StartWorker(string executable, int servicePid, string tag, Func<ProcessStartInfo, Process?> start)
     {
-        var info = new ProcessStartInfo(executable, [UpdateWorker, servicePid.ToString(CultureInfo.InvariantCulture), tag]) { CreateNoWindow = true };
+        var info = new ProcessStartInfo(executable, (string[])[UpdateWorker, servicePid.ToString(CultureInfo.InvariantCulture), tag]) { CreateNoWindow = true };
         return start(info) ?? throw new InvalidOperationException("Could not start the update helper.");
     }
 

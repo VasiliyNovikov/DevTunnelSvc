@@ -19,7 +19,7 @@ internal sealed class RegionCatalog(ITunnelManagementClient management, Func<str
         using var probeHttp = new HttpClient();
         var measure = measureLatency ?? new LatencyProbe(probeHttp, TimeProvider.System, TimeSpan.FromSeconds(5)).MeasureAsync;
         var latencies = await Task.WhenAll(clusters.Select(cluster => measure(cluster.Uri, ct)));
-        return [.. clusters.Select((cluster, index) => Describe(cluster, latencies[index], advice))];
+        return clusters.Select((cluster, index) => Describe(cluster, latencies[index], advice)).ToArray();
     }
 
     // The service reports availability and load only for the clusters it considered for this account.

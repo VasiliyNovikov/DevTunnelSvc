@@ -1,0 +1,38 @@
+<Window
+    x:Class="DevTunnelSvc.Platform.TrayManageDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="DevTunnelSvc Manage">
+    <Grid Padding="24,16,24,16" RowSpacing="12" RowDefinitions="Auto,*,Auto,*,Auto"
+          Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="Manage tunnels" Style="{ThemeResource TitleTextBlockStyle}" />
+            <TextBlock Grid.Column="1" x:Name="SignIn" VerticalAlignment="Center"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </Grid>
+        <Grid Grid.Row="1" RowDefinitions="Auto,*" RowSpacing="6">
+            <TextBlock x:Name="CloudHeading" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+            <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                <ListView x:Name="Tunnels" AutomationProperties.Name="Available tunnels and ports" />
+            </Border>
+        </Grid>
+        <StackPanel x:Name="Connection" Grid.Row="2" Orientation="Horizontal" Spacing="12">
+            <ComboBox x:Name="Ports" Header="Tunnel port" AccessKey="T" MinWidth="100" />
+            <TextBox x:Name="Listener" Header="Local listen port" AccessKey="L" Width="140" PlaceholderText="1-65535" />
+            <Button x:Name="ConnectButton" Content="Connect" AccessKey="C" VerticalAlignment="Bottom"
+                    Style="{ThemeResource AccentButtonStyle}" />
+        </StackPanel>
+        <Grid Grid.Row="3" RowDefinitions="Auto,*" RowSpacing="6">
+            <TextBlock x:Name="LocalHeading" Style="{ThemeResource SubtitleTextBlockStyle}" />
+            <Border Grid.Row="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8">
+                <ListView x:Name="Mappings" AutomationProperties.Name="Local hosts and connections" />
+            </Border>
+        </Grid>
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button x:Name="Disconnect" Content="Disconnect" AccessKey="D" IsEnabled="False" />
+            <Button x:Name="Dismiss" Content="Close" MinWidth="84" />
+        </StackPanel>
+    </Grid>
+</Window>

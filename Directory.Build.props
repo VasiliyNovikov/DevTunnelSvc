@@ -11,6 +11,11 @@
   <!-- Build the CLI and its tests for the requested platform, or for the host when no RID is specified. -->
   <PropertyGroup Condition="('$(MSBuildProjectName)' == 'DevTunnelSvc' or '$(MSBuildProjectName)' == 'DevTunnelSvc.Tests') and
                             ($(RuntimeIdentifier.StartsWith('win-')) or ('$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT'))">
-    <TargetFramework>net11.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'DevTunnelSvc' and '$(WindowsFixture)' != ''">
+    <BaseIntermediateOutputPath>obj\fixtures\$(WindowsFixture)\</BaseIntermediateOutputPath>
+    <BaseOutputPath>bin\fixtures\$(WindowsFixture)\</BaseOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj\**;bin\**</DefaultItemExcludes>
   </PropertyGroup>
 </Project>

@@ -19,11 +19,11 @@ internal static class LoginClipboard
             yield break;
         }
         if (!string.IsNullOrWhiteSpace(environment("WAYLAND_DISPLAY")))
-            yield return new("wl-copy", ["--type", "text/plain"]);
+            yield return new("wl-copy", (string[])["--type", "text/plain"]);
         if (!string.IsNullOrWhiteSpace(environment("DISPLAY")))
         {
-            yield return new("xclip", ["-selection", "clipboard", "-in"]);
-            yield return new("xsel", ["--clipboard", "--input"]);
+            yield return new("xclip", (string[])["-selection", "clipboard", "-in"]);
+            yield return new("xsel", (string[])["--clipboard", "--input"]);
         }
     }
 

@@ -31,9 +31,13 @@ if (errors.Length != 0)
     throw new InvalidDataException(string.Join(Environment.NewLine, errors));
 
 var sources = project.Documents.Select(d => d.FilePath).ToHashSet(StringComparer.Ordinal);
+// The XAML compiler adds its generated files as ordinary MSBuildWorkspace documents.
+var obj = Path.Combine(Path.GetDirectoryName(projectFile)!, "obj") + Path.DirectorySeparatorChar;
+bool IsXamlOutput(SyntaxTree tree) => tree.FilePath.StartsWith(obj, StringComparison.OrdinalIgnoreCase) &&
+    (tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) || tree.FilePath.EndsWith(".g.i.cs", StringComparison.Ordinal));
 var tree = await CodeAnalysisMetricData.ComputeAsync(new CodeMetricsAnalysisContext(compilation, CancellationToken.None));
 var symbols = Walk(tree).Where(m => !m.Symbol.IsImplicitlyDeclared && m.Symbol.DeclaringSyntaxReferences.Any(r =>
-    sources.Contains(r.SyntaxTree.FilePath) &&
+    sources.Contains(r.SyntaxTree.FilePath) && !IsXamlOutput(r.SyntaxTree) &&
     compilation.Options.SyntaxTreeOptionsProvider?.IsGenerated(r.SyntaxTree, CancellationToken.None) != GeneratedKind.MarkedGenerated &&
     // A primary constructor's reported source span is the entire type.
     !(m.Symbol is IMethodSymbol && r.GetSyntax() is TypeDeclarationSyntax))).ToArray();

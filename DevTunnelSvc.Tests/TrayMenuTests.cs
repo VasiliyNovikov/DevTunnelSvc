@@ -69,16 +69,16 @@ public sealed class TrayMenuTests
             foreach (var accept in new[] { false, true })
             {
                 var prompted = false;
-                await menu.ConfigureAutoUpdateAsync(true, question =>
+                await menu.ConfigureAutoUpdateAsync(true, (question, _) =>
                 {
                     prompted = true;
                     Assert.AreEqual(AutoUpdateConsent.Question, question);
-                    return accept;
+                    return Task.FromResult(accept);
                 }, pipe.Token);
                 Assert.IsTrue(prompted);
                 Assert.AreEqual(accept ? AutoUpdateConsent.Enabled : AutoUpdateConsent.Disabled, await Status());
             }
-            await menu.ConfigureAutoUpdateAsync(false, _ => throw new AssertFailedException("Unexpected confirmation."), pipe.Token);
+            await menu.ConfigureAutoUpdateAsync(false, (_, _) => throw new AssertFailedException("Unexpected confirmation."), pipe.Token);
             Assert.AreEqual(AutoUpdateConsent.Disabled, await Status());
         }
         finally { await pipe.StopAsync(server); state.Delete(true); }
@@ -288,10 +288,12 @@ public sealed class TrayMenuTests
     public async Task OnlyCompletedUpdatesAndFailuresShowWorkerFeedback()
     {
         List<string> info = [], errors = [];
-        Assert.AreEqual(0, await TrayUpdate.WithFeedbackAsync(() => Task.FromResult<string?>(null), info.Add, errors.Add));
+        Task Inform(string text) { info.Add(text); return Task.CompletedTask; }
+        Task Fail(string text) { errors.Add(text); return Task.CompletedTask; }
+        Assert.AreEqual(0, await TrayUpdate.WithFeedbackAsync(() => Task.FromResult<string?>(null), Inform, Fail));
         Assert.IsEmpty(info);
-        Assert.AreEqual(0, await TrayUpdate.WithFeedbackAsync(() => Task.FromResult<string?>("already current"), info.Add, errors.Add));
-        Assert.AreEqual(1, await TrayUpdate.WithFeedbackAsync(() => throw new IOException("offline"), info.Add, errors.Add));
+        Assert.AreEqual(0, await TrayUpdate.WithFeedbackAsync(() => Task.FromResult<string?>("already current"), Inform, Fail));
+        Assert.AreEqual(1, await TrayUpdate.WithFeedbackAsync(() => throw new IOException("offline"), Inform, Fail));
         Assert.AreEqual("already current", info.Single());
         Assert.AreEqual("offline", errors.Single());
     }
@@ -389,7 +391,7 @@ public sealed class TrayMenuTests
         var release = new ReleaseInfo("v2.3.4", []);
         var events = new List<string>();
         var update = new TrayUpdate(_ => { events.Add("check"); return Task.FromResult<ReleaseInfo?>(release); },
-            text => { Assert.Contains(release.TagName, text); events.Add("confirm"); return true; },
+            text => { Assert.Contains(release.TagName, text); events.Add("confirm"); return Task.FromResult(true); },
             _ => { events.Add("stop"); return Task.CompletedTask; }, (confirmed, ct) =>
             {
                 Assert.AreSame(release, confirmed);
@@ -427,6 +429,6 @@ public sealed class TrayMenuTests
     }
 
     private static TrayUpdate NoInstall(Func<CancellationToken, Task<ReleaseInfo?>> check, Func<string, bool> confirm, Func<CancellationToken, Task>? stop = null) =>
-        new(check, confirm, stop ?? (_ => throw new AssertFailedException("Unexpected stop.")),
+        new(check, text => Task.FromResult(confirm(text)), stop ?? (_ => throw new AssertFailedException("Unexpected stop.")),
             (_, _) => throw new AssertFailedException("Unexpected install."), () => throw new AssertFailedException("Unexpected restart."));
 }

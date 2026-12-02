@@ -83,11 +83,11 @@ internal sealed record UpdateHandoff(Func<Request, CancellationToken, Task<strin
         async Task<(string Command, int Code)> StartAndProbeAsync()
         {
             trace?.Invoke("Launching installed start command.");
-            var start = await run(new(executable, ["start"]) { CreateNoWindow = true, StandardOutputHandle = sink }, limit.Token);
+            var start = await run(new(executable, (string[])["start"]) { CreateNoWindow = true, StandardOutputHandle = sink }, limit.Token);
             trace?.Invoke($"start exit code: {start}.");
             if (start != 0) return ("start", start);
             // Probe after the short-lived starter exits, using the newly installed protocol.
-            var status = new ProcessStartInfo(executable, ["status"]) { CreateNoWindow = true, StandardOutputHandle = sink };
+            var status = new ProcessStartInfo(executable, (string[])["status"]) { CreateNoWindow = true, StandardOutputHandle = sink };
             var code = await run(status, limit.Token);
             trace?.Invoke($"status exit code: {code}.");
             return ("status", code);

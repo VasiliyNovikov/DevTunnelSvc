@@ -27,7 +27,7 @@ internal static class UpdateWorker
             {
                 File.Copy(installed, worker);
                 log.Write("Launching stable update worker.");
-                var result = await RunProcessAsync(new(worker, [.. arguments, TagOption, tag]), handledExitCode, ct);
+                var result = await RunProcessAsync(new(worker, (string[])[.. arguments, TagOption, tag]), handledExitCode, ct);
                 log.Write(result.ExitCode == 0 ? "Update worker completed." : $"Update worker exit code: {result.ExitCode}.");
                 return result;
             }
