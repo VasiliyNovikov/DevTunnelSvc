@@ -62,16 +62,19 @@ internal sealed partial class NotificationArea : IDisposable
     {
         if (message == CallbackMessage)
         {
-            const ushort rightButtonUp = 0x0205, contextMenu = 0x007B, select = 0x0400, keySelect = 0x0401;
-            if (unchecked((ushort)lParam) is rightButtonUp or contextMenu or select or keySelect)
-            {
-                var point = new Point(unchecked((short)wParam), unchecked((short)(wParam >> 16)));
-                Post(() => Flyout.Show(point, menu));
-            }
+            HandleIconNotification(unchecked((ushort)lParam), wParam);
             return 0;
         }
         if (message == taskbarCreated && shown) Post(shell.Register);
         return DefSubclassProc(hwnd, message, wParam, lParam);
+    }
+
+    private void HandleIconNotification(ushort notification, nuint position)
+    {
+        const ushort rightButtonUp = 0x0205, contextMenu = 0x007B, select = 0x0400, keySelect = 0x0401;
+        if (notification is not (rightButtonUp or contextMenu or select or keySelect)) return;
+        var point = new Point(unchecked((short)position), unchecked((short)(position >> 16)));
+        Post(() => Flyout.Show(point, menu));
     }
 
     private void Post(Action action) => thread.Post(_ => { if (!disposed && !shutdown.IsCancellationRequested) action(); }, null);
