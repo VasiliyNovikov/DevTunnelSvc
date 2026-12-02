@@ -142,7 +142,9 @@ internal static class DemoUI
     {
         flyout.Show(new System.Drawing.Point(100, 100), () => DevTunnelSvc.Platform.TrayIcon.Popup(menu, ct));
         await DemoCapture.PresenterAsync(flyout);
-        var manage = flyout.Current!.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Manage");
+        var commands = flyout.Current!.Items.OfType<MenuFlyoutItem>().ToArray();
+        Require(commands.All(item => item.Icon is not null), "A tray command is missing its icon.");
+        var manage = commands.Single(item => item.Text == "Manage");
         var peer = new MenuFlyoutItemAutomationPeer(manage);
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
         await WaitFor(() => windows.Manage is not null && menu.PendingManage.IsCompleted && flyout.Current is null,

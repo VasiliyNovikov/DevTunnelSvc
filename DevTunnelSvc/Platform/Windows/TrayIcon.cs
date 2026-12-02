@@ -47,25 +47,36 @@ internal sealed class TrayIcon : IDisposable
 
     internal static MenuFlyout Popup(TrayMenu actions, CancellationToken token)
     {
-        static MenuFlyoutItem Item(string text, string key, Func<Task> click, bool enabled = true)
+        static MenuFlyoutItem Item(string text, string key, IconElement icon, Func<Task> click, bool enabled = true)
         {
-            var item = new MenuFlyoutItem { Text = text, AccessKey = key, IsEnabled = enabled };
+            var item = new MenuFlyoutItem { Text = text, AccessKey = key, Icon = icon, IsEnabled = enabled };
             item.Click += async (_, _) => await click();
             return item;
         }
+        const string infoGlyph = "\uE946";
         var tag = actions.AvailableTag;
+        var (updateText, updateSymbol) = tag is null ? ("Check for updates", Symbol.Refresh) : ($"Update to {tag}", Symbol.Download);
         var automatic = actions.AutoUpdateEnabled;
-        var optIn = new ToggleMenuFlyoutItem { Text = "Auto-update", AccessKey = "D", IsChecked = automatic, IsEnabled = actions.PendingConfiguration.IsCompleted };
+        var optIn = new ToggleMenuFlyoutItem
+        {
+            Text = "Auto-update",
+            AccessKey = "D",
+            Icon = new SymbolIcon(Symbol.Sync),
+            IsChecked = automatic,
+            IsEnabled = actions.PendingConfiguration.IsCompleted
+        };
         optIn.Click += async (_, _) => await actions.ConfigureAutoUpdateAsync(!automatic,
             (text, ct) => TrayDialog.PromptAsync(new("DevTunnelSvc Auto-update", text), "Enable", ct), token);
         return new MenuFlyout
         {
             Items =
             {
-                Item("Manage", "M", () => actions.SelectAsync(TrayMenu.Command.Manage, token), actions.CanOpenManage),
-                Item(tag is null ? "Check for updates" : $"Update to {tag}", "U", () => actions.SelectUpdateAsync(tag, token), !actions.Updating && actions.PendingUpdate.IsCompleted),
-                optIn, Item("About", "A", () => actions.SelectAsync(TrayMenu.Command.About, token)), new MenuFlyoutSeparator(),
-                Item("Exit", "X", () => actions.SelectAsync(TrayMenu.Command.Exit, token))
+                Item("Manage", "M", new SymbolIcon(Symbol.Setting), () => actions.SelectAsync(TrayMenu.Command.Manage, token), actions.CanOpenManage),
+                Item(updateText, "U", new SymbolIcon(updateSymbol), () => actions.SelectUpdateAsync(tag, token), !actions.Updating && actions.PendingUpdate.IsCompleted),
+                optIn,
+                Item("About", "A", new FontIcon { Glyph = infoGlyph }, () => actions.SelectAsync(TrayMenu.Command.About, token)),
+                new MenuFlyoutSeparator(),
+                Item("Exit", "X", new SymbolIcon(Symbol.Cancel), () => actions.SelectAsync(TrayMenu.Command.Exit, token))
             }
         };
     }
