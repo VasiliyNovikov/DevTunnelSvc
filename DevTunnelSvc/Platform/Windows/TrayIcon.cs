@@ -35,14 +35,14 @@ internal sealed class TrayIcon : IDisposable
         using var owner = TrayWindowHost.CreateOwner();
         _ = owner.Handle; // Marshal service shutdown to the tray thread even when no dialog is open.
         using var icon = TrayDialog.LoadArtwork(SystemInformation.SmallIconSize.Width);
-        using var actions = new TrayMenu(pipeName, shutdown.Cancel, queries, TrayMenu.LaunchUpdater, local => TrayStatusDialog.Open(owner, icon, local),
+        using var actions = new TrayMenu(pipeName, shutdown.Cancel, queries, TrayMenu.LaunchUpdater, (local, change) => TrayManageDialog.Open(owner, icon, local, change),
             content => TrayDialog.ShowOwned(owner, icon, content), writeEvent);
         using var popup = CreatePopup(actions, text => TrayWindowHost.ConfirmAutoUpdate(owner, icon, text, ct), ct);
         using var tray = new NotifyIcon { Icon = icon, Text = "DevTunnelSvc", ContextMenuStrip = popup };
         show(tray);
         using var stop = ct.Register(() => owner.BeginInvoke((Action)(async () =>
         {
-            await Task.WhenAll(actions.PendingStatus, actions.PendingConfiguration, actions.PendingUpdate);
+            await Task.WhenAll(actions.PendingManage, actions.PendingMappingChange, actions.PendingConfiguration, actions.PendingUpdate);
             Application.ExitThread();
         })));
         Pump(ready);
@@ -62,7 +62,7 @@ internal sealed class TrayIcon : IDisposable
     {
         var popup = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true };
         ToolStripItem Add(string text, TrayMenu.Command command) => popup.Items.Add(text, null, async (_, _) => await actions.SelectAsync(command, ct));
-        var status = Add("&Status", TrayMenu.Command.Status);
+        var manage = Add("&Manage", TrayMenu.Command.Manage);
         var selectedTag = actions.AvailableTag;
         static string UpdateText(string? tag) => tag is null ? "Check for &updates" : $"&Update to {tag}";
         var update = popup.Items.Add(UpdateText(selectedTag), null, async (_, _) => await actions.SelectUpdateAsync(selectedTag, ct));
@@ -75,7 +75,7 @@ internal sealed class TrayIcon : IDisposable
         popup.Opening += (_, e) =>
         {
             Application.SetColorMode(SystemColorMode.System);
-            status.Enabled = actions.PendingStatus.IsCompleted;
+            manage.Enabled = actions.CanOpenManage;
             selectedTag = actions.AvailableTag;
             update.Text = UpdateText(selectedTag);
             update.Enabled = !actions.Updating && actions.PendingUpdate.IsCompleted;

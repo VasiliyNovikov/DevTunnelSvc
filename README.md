@@ -80,7 +80,7 @@ Successful mappings are saved separately from credentials in the per-user `DevTu
 
 For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` prefix from `status` is optional.
 
-<img src="DevTunnelSvc/Assets/devtunnelsvc.png" width="32" height="32" alt="Teal tunnel and outbound arrow"> Right-click the Windows tray icon for **Status** (local mappings remain visible if the cloud list is unavailable), **About** (version), or **Exit** (same as `stop`).
+<img src="DevTunnelSvc/Assets/devtunnelsvc.png" width="32" height="32" alt="Teal tunnel and outbound arrow"> On Windows, right-click the tray icon and choose **Manage**. Select a tunnel. The port picker skips ports already mapped by this client and selects the port automatically if only one remains. Keep or change the **Local listen port** and click **Connect**. To close and forget a client mapping, select it under **Local hosts and connections** and click **Disconnect**. This works even if the cloud list is unavailable. **About** shows the version; **Exit** is the same as `stop`.
 
 ### Updates
 

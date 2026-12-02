@@ -15,11 +15,15 @@ public sealed class TrayMenuTests
         _ => throw new AssertFailedException("Unexpected tunnel list."));
 
     private static TrayMenu Menu(string pipe, Action exit, Action<TrayDialogContent> show, Action<string> log, TrayQueries? queries = null,
-        Func<LocalStatus, TrayStatusTarget>? open = null, Func<string, Process>? launch = null) =>
+        Func<LocalStatus, TrayMappingChange, TrayStatusTarget>? open = null, Func<string, Process>? launch = null) =>
         new(pipe, exit, queries ?? NoQueries, launch ?? (_ => throw new AssertFailedException("Unexpected updater.")),
-            open ?? (_ => throw new AssertFailedException("Unexpected Status window.")), show, log);
+            open ?? ((_, _) => throw new AssertFailedException("Unexpected Manage window.")), show, log);
 
-    private static Task ClickStatus(TrayMenu menu, CancellationToken ct) => menu.SelectAsync(TrayMenu.Command.Status, ct);
+    private static Task ClickManage(TrayMenu menu, CancellationToken ct) => menu.SelectAsync(TrayMenu.Command.Manage, ct);
+
+    private TrayMenu ManageMenu(TestPipe pipe, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> list,
+        Func<LocalStatus, TrayMappingChange, TrayStatusTarget> open) =>
+        Menu(pipe.Name, () => Assert.Fail("Unexpected tray exit."), dialogs.Add, _ => { }, NoQueries with { ListTunnels = list }, open);
 
     [TestMethod]
     public async Task StatusProbeDiscardsLargeOutputAndReturnsTheInstalledClisExitCode()
@@ -81,15 +85,14 @@ public sealed class TrayMenuTests
     }
 
     [TestMethod]
-    public async Task StatusShowsAFreshReportOnEachSelectionAndLeavesTheServiceRunningOnFailure()
+    public async Task ManageShowsAFreshReportOnEachSelectionAndLeavesTheServiceRunningOnFailure()
     {
         using var pipe = new TestPipe(10);
         List<LocalStatus> local = [];
         List<string> cloud = [];
         var tunnel = new TunnelSummary("blue.use2", null, 2, null, [8080]);
         var offline = false;
-        var queries = NoQueries with { ListTunnels = _ => offline ? throw new IOException("offline") : Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]) };
-        using var menu = Menu(pipe.Name, () => Assert.Fail(), dialogs.Add, _ => { }, queries, report =>
+        using var menu = ManageMenu(pipe, _ => offline ? throw new IOException("offline") : Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (report, _) =>
         {
             local.Add(report);
             return new((rows, error) => cloud.Add(error ?? rows.Single().Tunnel), CancellationToken.None);
@@ -101,9 +104,9 @@ public sealed class TrayMenuTests
         foreach (var reply in new Reply[] { new(true, signedOut), new(false, "Cannot read status."), new(true, signedIn), new(true, signedIn) })
         {
             offline = cloud.Count != 0;
-            var selection = ClickStatus(menu, pipe.Token);
+            var selection = ClickManage(menu, pipe.Token);
             Assert.AreEqual(new Request(LocalStatus.Command), await pipe.ReadRequestAsync(server));
-            Assert.AreSame(selection, ClickStatus(menu, pipe.Token), "A second Status click must not send another query.");
+            Assert.AreSame(selection, ClickManage(menu, pipe.Token), "A second Manage click must not send another query.");
             await Control.WriteAsync(server, reply, ControlJson.Default.Reply, pipe.Token);
             await selection.WaitAsync(pipe.Token);
             server.Disconnect();
@@ -116,9 +119,62 @@ public sealed class TrayMenuTests
     }
 
     [TestMethod]
+    public async Task ManageConnectRefreshesAfterSuccessAndAllowsRetryAfterAServiceError()
+    {
+        using var pipe = new TestPipe(10);
+        using var server = pipe.Listen();
+        TrayMappingChange? connect = null;
+        var tunnel = new TunnelSummary("sample.euw", 1, 0, null, [443]);
+        using var menu = ManageMenu(pipe, _ => Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (_, submit) =>
+        {
+            connect = submit;
+            return new((rows, _) => Assert.AreSame(tunnel, rows.Single()), CancellationToken.None);
+        });
+        async Task ReplyTo(Request expected, Reply reply)
+        {
+            Assert.AreEqual(expected, await pipe.ReadRequestAsync(server));
+            await Control.WriteAsync(server, reply, ControlJson.Default.Reply, pipe.Token);
+            server.Disconnect();
+        }
+        static Reply Report(params LocalMappingStatus[] mappings) =>
+            new(true, JsonSerializer.Serialize(new LocalStatus(true, mappings), StatusJson.Default.LocalStatus));
+
+        var status = new Request(LocalStatus.Command);
+        var open = ClickManage(menu, pipe.Token);
+        await ReplyTo(status, Report());
+        await open;
+        Assert.IsNotNull(connect);
+        var request = new Request("connect", tunnel.Tunnel, 443, 5443);
+        List<LocalStatus> refreshed = [];
+        Task Submit(CancellationToken closed) => connect(request, refreshed.Add, closed);
+        var attempt = Submit(CancellationToken.None);
+        Assert.AreSame(attempt, Submit(CancellationToken.None));
+        Assert.AreSame(attempt, ClickManage(menu, pipe.Token), "Don't start a competing status query while connecting.");
+        await ReplyTo(request, new(false, "Listen port in use."));
+        await attempt;
+        Assert.IsEmpty(refreshed);
+        Assert.AreEqual("Listen port in use.", dialogs.Single().Text);
+
+        var retry = Submit(CancellationToken.None);
+        var connected = new LocalMappingStatus(false, tunnel.Tunnel, 443, 5443, "Connected");
+        await ReplyTo(request, new(true, "Forwarding."));
+        await ReplyTo(status, Report(connected));
+        await retry;
+        Assert.AreEqual(connected, refreshed.Single().Mappings.Single());
+
+        using var closing = new CancellationTokenSource();
+        var pending = Submit(closing.Token);
+        Assert.AreEqual(request, await pipe.ReadRequestAsync(server));
+        await closing.CancelAsync();
+        await pending.WaitAsync(pipe.Token);
+        Assert.HasCount(1, refreshed);
+        Assert.HasCount(1, dialogs);
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
-    public async Task ClosingStatusOrExitingTheTrayCancelsCloudLookupWithoutUpdatingTheClosedView(bool closeWindow)
+    public async Task ClosingManageOrExitingTheTrayCancelsCloudLookupWithoutUpdatingTheClosedView(bool closeWindow)
     {
         using var pipe = new TestPipe(8);
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(pipe.Token);
@@ -137,12 +193,12 @@ public sealed class TrayMenuTests
         }
         };
         var opened = false;
-        using var menu = Menu(pipe.Name, shutdown.Cancel, dialogs.Add, _ => { }, queries, local =>
+        using var menu = Menu(pipe.Name, shutdown.Cancel, dialogs.Add, _ => { }, queries, (local, _) =>
         {
             opened = local.SignedIn;
-            return new((_, _) => Assert.Fail("Updated a closed Status window."), closed.Token);
+            return new((_, _) => Assert.Fail("Updated a closed Manage window."), closed.Token);
         });
-        var pending = ClickStatus(menu, shutdown.Token);
+        var pending = ClickManage(menu, shutdown.Token);
         await pipe.ReadRequestAsync(server);
         await Control.WriteAsync(server, new Reply(true, JsonSerializer.Serialize(new LocalStatus(true, []), StatusJson.Default.LocalStatus)), ControlJson.Default.Reply, pipe.Token);
         await reading.Task.WaitAsync(pipe.Token);
@@ -195,20 +251,20 @@ public sealed class TrayMenuTests
     }
 
     [TestMethod]
-    public async Task OtherCommandsRemainAvailableAndExitCanCancelPendingStatus()
+    public async Task OtherCommandsRemainAvailableAndExitCanCancelPendingManage()
     {
         using var pipe = new TestPipe(5);
         using var shutdown = new CancellationTokenSource();
         using var menu = Menu(pipe.Name, shutdown.Cancel, dialogs.Add, _ => { });
         using var server = pipe.Listen();
-        var selection = ClickStatus(menu, shutdown.Token);
+        var selection = ClickManage(menu, shutdown.Token);
         await pipe.ReadRequestAsync(server);
         await menu.SelectAsync(TrayMenu.Command.About, shutdown.Token);
         Assert.IsFalse(selection.IsCompleted);
         await menu.SelectAsync(TrayMenu.Command.Exit, shutdown.Token);
         Assert.IsTrue(shutdown.IsCancellationRequested);
         await selection.WaitAsync(pipe.Token);
-        await ClickStatus(menu, shutdown.Token);
+        await ClickManage(menu, shutdown.Token);
         Assert.AreEqual("About DevTunnelSvc", dialogs.Single().Title);
     }
 

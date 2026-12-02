@@ -6,12 +6,18 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using DevTunnelSvc.Auth;
+using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
 
 internal sealed record Request(string Command, string? Tunnel = null, int TunnelPort = 0, int LocalPort = 0,
     GitHubCredential? SignIn = null, int Version = Control.ProtocolVersion, int? ServicePid = null, string? Region = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null)
+{
+    // Older services identified clients by listen port. Never let one disconnect the wrong mapping.
+    internal static Request RemoveMapping(bool host, string reference) =>
+        new(host ? "unhost" : "disconnect-tunnel-port", Mapping.NameOf(host, reference));
+}
 internal sealed record Reply(bool Success, string Message, int Version = Control.ProtocolVersion);
 
 [JsonSerializable(typeof(Request))]

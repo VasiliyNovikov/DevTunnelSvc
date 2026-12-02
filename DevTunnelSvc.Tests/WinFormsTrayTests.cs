@@ -27,7 +27,7 @@ public sealed class WinFormsTrayTests
                 Assert.AreEqual(ApartmentState.STA, Thread.CurrentThread.GetApartmentState());
                 Assert.IsNotNull(icon.Icon);
                 var popup = icon.ContextMenuStrip!;
-                Assert.AreEqual("&Status,Check for &updates,Auto-up&date,&About,,E&xit", string.Join(',', popup.Items.Cast<ToolStripItem>().Select(item => item.Text)));
+                Assert.AreEqual("&Manage,Check for &updates,Auto-up&date,&About,,E&xit", string.Join(',', popup.Items.Cast<ToolStripItem>().Select(item => item.Text)));
                 icon.Disposed += (_, _) => disposedOnOwner = Environment.CurrentManagedThreadId == owner;
                 if (clickExit) SynchronizationContext.Current!.Post(_ => popup.Items[5].PerformClick(), null);
             }))
@@ -54,7 +54,7 @@ public sealed class WinFormsTrayTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task ServiceStopAndTrayExitInterruptAStatusClickWithoutBlockingTheMenu(bool clickExit)
+    public async Task ServiceStopAndTrayExitInterruptAManageClickWithoutBlockingTheMenu(bool clickExit)
     {
         using var pipe = new TestPipe(5);
         using var server = pipe.Listen();
@@ -107,13 +107,15 @@ public sealed class WinFormsTrayTests
     }
 
     [STATestMethod]
-    public void StatusRefreshesBothListsInOneOwnedWindowAndPreservesPortDirection()
+    public void ManageRefreshesBothListsInOneOwnedWindowAndPreservesPortDirection()
     {
         using var icon = TrayDialog.LoadArtwork(16);
-        TrayStatusDialog status;
+        TrayManageDialog status;
+        static Task NoConnection(Request _, Action<LocalStatus> refresh, CancellationToken ct) => throw new AssertFailedException("Unexpected Connect.");
         using (var owner = TrayWindowHost.CreateOwner())
         {
-            status = TrayStatusDialog.GetOrCreate(owner, icon, new(true, [new(true, "blue.use2", 8080, 3000, "Connected"), new(false, "blue.use2", 8080, 5000, "Restoring")]));
+            status = TrayManageDialog.GetOrCreate(owner, icon, new(true, [new(true, "blue.use2", 8080, 3000, "Connected"), new(false, "blue.use2", 8080, 5000, "Restoring")]), NoConnection);
+            Assert.AreEqual("DevTunnelSvc Manage", status.Text);
             status.SetTunnels([new("zulu.euw", null, 2, null, [8080, 80]), new("alpha.use2", 1, null, null, [])], null);
             var layout = (TableLayoutPanel)status.Controls[0];
             var lists = layout.Controls.OfType<ListView>().ToArray();
@@ -127,12 +129,160 @@ public sealed class WinFormsTrayTests
             status.SetTunnels([], "Network unavailable");
             Assert.HasCount(2, lists[1].Items);
             Assert.Contains("Network unavailable", layout.GetControlFromPosition(0, 1)!.Text);
-            Assert.AreSame(status, TrayStatusDialog.GetOrCreate(owner, icon, new(false, [])));
+            Assert.AreSame(status, TrayManageDialog.GetOrCreate(owner, icon, new(false, []), NoConnection));
             Assert.IsTrue(lists.All(list => list.Items.Count == 0));
             Assert.Contains("signed out", layout.GetControlFromPosition(0, 0)!.Text);
             Assert.Contains("sign in", layout.GetControlFromPosition(0, 1)!.Text);
         }
         Assert.IsTrue(status.IsDisposed);
+    }
+
+    [STATestMethod]
+    [DataRow(9f)]
+    [DataRow(14f)]
+    public void ConnectButtonLinesUpWithBothPortFieldsAtDifferentFontSizes(float fontSize)
+    {
+        using var font = new Font("Segoe UI", fontSize);
+        using var panel = new TrayConnectPanel(_ => throw new AssertFailedException()) { Width = 1000 };
+        panel.CreateControl();
+        panel.Font = font;
+        panel.SelectTunnel(new("web-demo.euw", 1, 0, null, [8080]));
+        panel.PerformLayout();
+        var button = panel.ConnectButton;
+        foreach (var field in panel.Controls.Cast<System.Windows.Forms.Control>().Where(c => c is ComboBox or TextBox))
+        {
+            Assert.IsLessThanOrEqualTo(1, Math.Abs(field.Top - button.Top), $"Top edge: {field.Bounds} vs {button.Bounds}");
+            Assert.IsLessThanOrEqualTo(1, Math.Abs(field.Bottom - button.Bottom), $"Bottom edge: {field.Bounds} vs {button.Bounds}");
+        }
+    }
+
+    [STATestMethod]
+    public void SelectingATunnelOffersItsPortsAndSendsTheChosenLocalListener()
+    {
+        using var owner = TrayWindowHost.CreateOwner();
+        using var icon = TrayDialog.LoadArtwork(16);
+        List<Request> sent = [];
+        var dialog = TrayManageDialog.GetOrCreate(owner, icon, new(true, []), (request, refresh, _) =>
+        {
+            sent.Add(request);
+            Assert.IsNotNull(request.Tunnel);
+            refresh(new(true, [new(false, request.Tunnel, request.TunnelPort, request.LocalPort, "Connected")]));
+            return Task.CompletedTask;
+        });
+        dialog.SetTunnels([new("multi.euw", 1, 0, null, [8080, 22]), new("solo.euw", 1, 0, null, [443]), new("empty.euw", 0, 0, null, [])], null);
+        using var layout = DetachLayout(dialog);
+        var list = (ListView)layout.GetControlFromPosition(0, 2)!;
+        var panel = layout.Controls.OfType<TrayConnectPanel>().Single();
+        var (ports, local) = PortFields(panel);
+        var submit = panel.Controls.OfType<Button>().Single();
+        _ = list.Handle;
+        void Select(string name) => list.Items.Cast<ListViewItem>().Single(row => row.Text == name).Selected = true;
+
+        Assert.IsFalse(submit.Enabled);
+        Select("solo.euw");
+        Assert.AreEqual(443, ports.SelectedItem);
+        Assert.AreEqual("443", local.Text);
+        Assert.IsTrue(submit.Enabled);
+        submit.PerformClick();
+        Assert.IsEmpty(ports.Items);
+        Assert.IsFalse(ports.Enabled || local.Enabled || submit.Enabled);
+        Select("multi.euw");
+        Assert.AreEqual("22,8080", string.Join(',', ports.Items.Cast<int>()));
+        Assert.AreEqual(-1, ports.SelectedIndex);
+        Assert.IsFalse(local.Enabled);
+        ports.SelectedItem = 8080;
+        Assert.AreEqual("8080", local.Text);
+        foreach (var invalid in new[] { "", "0", "65536", "abc" })
+        {
+            local.Text = invalid;
+            Assert.IsFalse(submit.Enabled);
+            submit.PerformClick();
+        }
+        local.Text = "5000";
+        submit.PerformClick();
+        Assert.AreEqual(22, ports.SelectedItem);
+        Assert.AreEqual("22", local.Text);
+        var mappings = (ListView)layout.GetControlFromPosition(0, 5)!;
+        Assert.AreEqual("localhost:5000", mappings.Items[0].SubItems[4].Text);
+        Select("empty.euw");
+        Assert.IsFalse(ports.Enabled || local.Enabled || submit.Enabled);
+        CollectionAssert.AreEqual(new Request[] { new("connect", "solo.euw", 443, 443), new("connect", "multi.euw", 8080, 5000) }, sent);
+    }
+
+    [STATestMethod]
+    public void MappedClientPortIsUnavailableUntilDisconnectedWithoutLosingAnEditedListener()
+    {
+        var client = new LocalMappingStatus(false, "tools-demo.use2", 22, 443, "Restoring");
+        LocalMappingStatus[] remaining = [client with { Host = true, TunnelPort = 443 }, client with { Tunnel = "tools-demo.euw", TunnelPort = 443, LocalPort = 4443 }];
+        using var owner = TrayWindowHost.CreateOwner();
+        using var icon = TrayDialog.LoadArtwork(16);
+        var dialog = TrayManageDialog.GetOrCreate(owner, icon, new(true, [client, .. remaining]), (request, refresh, _) =>
+        {
+            Assert.AreEqual(new Request("disconnect-tunnel-port", "connect:tools-demo.use2:22"), request);
+            refresh(new(true, remaining));
+            return Task.CompletedTask;
+        });
+        dialog.SetTunnels([new(client.Tunnel, 1, 2, null, [22, 443])], null);
+        using var layout = DetachLayout(dialog);
+        layout.CreateControl();
+        var lists = layout.Controls.OfType<ListView>().ToArray();
+        lists[0].Items[0].Selected = true;
+        var (ports, listener) = PortFields(layout.Controls.OfType<TrayConnectPanel>().Single());
+        Assert.HasCount(1, ports.Items);
+        Assert.AreEqual(443, ports.SelectedItem);
+        listener.Text = "8443";
+
+        lists[1].Items[0].Selected = true;
+        DisconnectButton(layout).PerformClick();
+        Assert.AreEqual("22,443", string.Join(',', ports.Items.Cast<int>()));
+        Assert.AreEqual(443, ports.SelectedItem);
+        Assert.AreEqual("8443", listener.Text);
+    }
+
+    [STATestMethod]
+    public void DisconnectTargetsOnlyTheSelectedClientByTunnelPortWithoutACloudList()
+    {
+        var host = new LocalMappingStatus(true, "blue.use2", 8080, 3000, "Connected");
+        var client = new LocalMappingStatus(false, host.Tunnel, 8080, 5000, "Restoring");
+        var other = client with { TunnelPort = 5000, LocalPort = 5050 };
+        var requests = new List<Request>();
+        using var icon = TrayDialog.LoadArtwork(16);
+        using var owner = TrayWindowHost.CreateOwner();
+        var dialog = TrayManageDialog.GetOrCreate(owner, icon, new(true, [host, client, other]), (request, refresh, _) =>
+        {
+            requests.Add(request);
+            refresh(new(true, [host, other]));
+            return Task.CompletedTask;
+        });
+        dialog.SetTunnels([], "Offline");
+        using var layout = DetachLayout(dialog);
+        var mappings = (ListView)layout.GetControlFromPosition(0, 5)!;
+        var disconnect = DisconnectButton(layout);
+        _ = mappings.Handle;
+        Assert.IsFalse(disconnect.Enabled);
+        mappings.Items[0].Selected = true;
+        Assert.IsFalse(disconnect.Enabled);
+        disconnect.PerformClick();
+        mappings.Items[1].Selected = true;
+        Assert.IsTrue(disconnect.Enabled);
+        disconnect.PerformClick();
+        Assert.AreEqual(new Request("disconnect-tunnel-port", "connect:blue.use2:8080"), requests.Single());
+        CollectionAssert.AreEqual(new[] { host, other }, mappings.Items.Cast<ListViewItem>().Select(row => row.Tag).ToArray());
+        Assert.IsFalse(disconnect.Enabled);
+    }
+
+    private static (ComboBox Ports, TextBox Listener) PortFields(TrayConnectPanel panel) =>
+        (panel.Controls.OfType<ComboBox>().Single(), panel.Controls.OfType<TextBox>().Single());
+
+    private static Button DisconnectButton(TableLayoutPanel layout) =>
+        ((FlowLayoutPanel)layout.GetControlFromPosition(0, 6)!).Controls.OfType<Button>().Single(b => b.Text == "&Disconnect");
+
+    private static TableLayoutPanel DetachLayout(Form dialog)
+    {
+        // PerformClick ignores buttons parented to a hidden form. Exercise the wired controls without showing a window.
+        var layout = (TableLayoutPanel)dialog.Controls[0];
+        dialog.Controls.Remove(layout);
+        return layout;
     }
 
     [STATestMethod]
@@ -144,7 +294,7 @@ public sealed class WinFormsTrayTests
         Updates.ReleaseInfo? found = new("v2.0.0", []);
         var checks = 0;
         var queries = TrayMenuTests.NoQueries with { AutoUpdateEnabled = () => autoUpdate, Releases = new(_ => { checks++; return Task.FromResult<Updates.ReleaseInfo?>(found); }) };
-        using var actions = new TrayMenu("unused", () => { }, queries, _ => throw new AssertFailedException(), _ => throw new AssertFailedException(),
+        using var actions = new TrayMenu("unused", () => { }, queries, _ => throw new AssertFailedException(), (_, _) => throw new AssertFailedException(),
             content => TrayDialog.GetOrCreate(owner, icon, content), _ => { });
         using var menu = TrayIcon.CreatePopup(actions, _ => throw new AssertFailedException(), CancellationToken.None);
         menu.Opening += (_, e) => { Assert.IsFalse(e.Cancel); e.Cancel = true; };

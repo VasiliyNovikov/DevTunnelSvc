@@ -150,11 +150,8 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command RemoveMapping(bool host)
     {
         var command = host ? "unhost" : "disconnect";
-        // Before v0.1.23, the service named a client mapping by its listen port. A distinct request keeps an older service
-        // from removing a mapping whose listen port matches the tunnel port.
-        var request = host ? "unhost" : "disconnect-tunnel-port";
         var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT, the tunnel and the mapping's tunnel port, for example blue-tunnel.use2:8080." };
-        var result = Action(command, (r, ct) => send(new(request, Mapping.NameOf(host, r.GetRequiredValue(mapping))), ct));
+        var result = Action(command, (r, ct) => send(Request.RemoveMapping(host, r.GetRequiredValue(mapping)), ct));
         result.Arguments.Add(mapping);
         return result;
     }

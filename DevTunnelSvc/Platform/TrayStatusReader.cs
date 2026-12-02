@@ -10,7 +10,7 @@ internal sealed class TrayStatusReader(string pipeName, Func<CancellationToken, 
 {
     internal async Task ShowAsync(Func<LocalStatus, TrayStatusTarget> open, CancellationToken ct)
     {
-        var local = await ReadLocalAsync(ct);
+        var local = await ReadLocalAsync(pipeName, ct);
         ct.ThrowIfCancellationRequested();
         var view = open(local);
         if (!local.SignedIn) return;
@@ -35,7 +35,7 @@ internal sealed class TrayStatusReader(string pipeName, Func<CancellationToken, 
         if (!lifetime.IsCancellationRequested) view.SetTunnels(tunnels, null);
     }
 
-    private async Task<LocalStatus> ReadLocalAsync(CancellationToken ct)
+    internal static async Task<LocalStatus> ReadLocalAsync(string pipeName, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(2));

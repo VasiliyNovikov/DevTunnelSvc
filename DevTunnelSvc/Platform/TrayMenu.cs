@@ -8,26 +8,30 @@ using DevTunnelSvc.Updates;
 namespace DevTunnelSvc.Platform;
 
 internal sealed record TrayDialogContent(string Title, string Text, bool Scrollable = false);
+internal delegate Task TrayMappingChange(Request request, Action<LocalStatus> refresh, CancellationToken closed);
 
 internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries, Func<string, Process> launchUpdate,
-    Func<LocalStatus, TrayStatusTarget> openStatus, Action<TrayDialogContent> show, Action<string> writeEvent) : IDisposable
+    Func<LocalStatus, TrayMappingChange, TrayStatusTarget> openManage, Action<TrayDialogContent> show, Action<string> writeEvent) : IDisposable
 {
     internal const string UpdateWorker = "__tray-update";
-    internal enum Command { Status, About, Exit }
+    internal enum Command { Manage, About, Exit }
     private Process? updater;
     internal bool Updating => updater is { HasExited: false };
     internal string? AvailableTag => queries.Releases.AvailableTag;
     internal bool AutoUpdateEnabled => queries.AutoUpdateEnabled();
-    internal Task PendingStatus { get; private set; } = Task.CompletedTask;
+    internal Task PendingManage { get; private set; } = Task.CompletedTask;
+    internal Task PendingMappingChange { get; private set; } = Task.CompletedTask;
+    internal bool CanOpenManage => PendingManage.IsCompleted && PendingMappingChange.IsCompleted;
     internal Task PendingConfiguration { get; private set; } = Task.CompletedTask;
     internal Task PendingUpdate { get; private set; } = Task.CompletedTask;
 
     internal Task SelectAsync(Command command, CancellationToken ct)
     {
         if (ct.IsCancellationRequested) return Task.CompletedTask;
-        if (command != Command.Status) return ExecuteAsync(command, ct);
-        if (PendingStatus.IsCompleted) PendingStatus = ExecuteAsync(command, ct);
-        return PendingStatus;
+        if (command != Command.Manage) return ExecuteAsync(command, ct);
+        if (!PendingMappingChange.IsCompleted) return PendingMappingChange;
+        if (PendingManage.IsCompleted) PendingManage = ExecuteAsync(command, ct);
+        return PendingManage;
     }
 
     internal Task SelectUpdateAsync(string? selectedTag, CancellationToken ct)
@@ -52,8 +56,9 @@ internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries
         writeEvent($"Tray menu: {command}.");
         switch (command)
         {
-            case Command.Status:
-                await new TrayStatusReader(pipeName, queries.ListTunnels, writeEvent).ShowAsync(openStatus, ct);
+            case Command.Manage:
+                await new TrayStatusReader(pipeName, queries.ListTunnels, writeEvent).ShowAsync(
+                    local => openManage(local, (request, refresh, closed) => SubmitMappingChange(request, refresh, closed, ct)), ct);
                 break;
             case Command.About:
                 show(new("About DevTunnelSvc", $"DevTunnelSvc {Program.Version}\r\n\r\nHosts and forwards Microsoft Dev Tunnels for your Windows user."));
@@ -63,6 +68,26 @@ internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries
                 break;
         }
     }, ct);
+
+    private Task SubmitMappingChange(Request request, Action<LocalStatus> refresh, CancellationToken closed, CancellationToken ct)
+    {
+        if (PendingMappingChange.IsCompleted) PendingMappingChange = ChangeMappingAsync(request, refresh, closed, ct);
+        return PendingMappingChange;
+    }
+
+    private async Task ChangeMappingAsync(Request request, Action<LocalStatus> refresh, CancellationToken closed, CancellationToken ct)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(closed, ct);
+        var token = lifetime.Token;
+        await WithFeedbackAsync(async () =>
+        {
+            token.ThrowIfCancellationRequested();
+            await Control.SendAsync(request, pipeName, token);
+            var local = await TrayStatusReader.ReadLocalAsync(pipeName, token);
+            token.ThrowIfCancellationRequested();
+            refresh(local);
+        }, token);
+    }
 
     private async Task WithFeedbackAsync(Func<Task> action, CancellationToken ct)
     {
