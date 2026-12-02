@@ -72,15 +72,18 @@ internal sealed class TrayManageDialog : ThemedTrayForm
     private void SetLocal(LocalStatus local, bool reloadTunnels)
     {
         signIn.Text = local.SignedIn ? "Service running; signed in." : "Service running; signed out.";
-        if (reloadTunnels || !local.SignedIn)
-        {
-            SetTunnels([], null);
-            cloudHeading.Text = local.SignedIn ? $"{Cloud} (loading...)" : $"{Cloud} (sign in to view)";
-        }
+        RefreshCloudStatus(local.SignedIn, reloadTunnels);
         connection.SetLocalMappings(local.Mappings);
         localHeading.Text = local.Mappings.Length == 0 ? $"{Local} (none)" : Local;
         Fill(mappings, local.Mappings.Select(m => new ListViewItem(MappingCells(m)) { Tag = m }));
         UpdateActions();
+    }
+
+    private void RefreshCloudStatus(bool signedIn, bool reloadTunnels)
+    {
+        if (signedIn && !reloadTunnels) return;
+        SetTunnels([], null);
+        cloudHeading.Text = signedIn ? $"{Cloud} (loading...)" : $"{Cloud} (sign in to view)";
     }
 
     private static object? SelectedRow(ListView list) => list.SelectedItems.Count == 1 ? list.SelectedItems[0].Tag : null;

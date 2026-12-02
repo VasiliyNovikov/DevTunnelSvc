@@ -57,10 +57,20 @@ internal sealed class TrayConnectPanel : FlowLayoutPanel
         if (selected is not null)
             foreach (var port in AvailablePorts(selected)) tunnelPorts.Items.Add(port);
         tunnelPorts.Enabled = tunnelPorts.Items.Count != 0;
-        var previousIndex = previousPort is int previous ? tunnelPorts.Items.IndexOf(previous) : -1;
-        tunnelPorts.SelectedIndex = previousIndex >= 0 ? previousIndex : tunnelPorts.Items.Count == 1 ? 0 : -1;
+        RestorePortSelection(previousPort, previousListener);
+    }
+
+    private void RestorePortSelection(int? previousPort, string previousListener)
+    {
+        if (previousPort is int port && tunnelPorts.Items.Contains(port))
+        {
+            tunnelPorts.SelectedItem = port;
+            listenPort.Text = previousListener;
+            return;
+        }
+
+        tunnelPorts.SelectedIndex = tunnelPorts.Items.Count == 1 ? 0 : -1;
         SetDefaultListener();
-        if (previousIndex >= 0) listenPort.Text = previousListener;
     }
 
     private void SetDefaultListener()
@@ -71,7 +81,9 @@ internal sealed class TrayConnectPanel : FlowLayoutPanel
         ConnectButton.Enabled = Selection is not null;
     }
 
-    private Request? Selection => selected is not null && tunnelPorts.SelectedItem is int port &&
-        ushort.TryParse(listenPort.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var local) && local != 0
+    private bool TryGetListenPort(out ushort port) =>
+        ushort.TryParse(listenPort.Text, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port != 0;
+
+    private Request? Selection => selected is not null && tunnelPorts.SelectedItem is int port && TryGetListenPort(out var local)
         ? new("connect", selected.Tunnel, port, local) : null;
 }
