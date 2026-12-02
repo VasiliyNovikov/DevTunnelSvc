@@ -35,22 +35,24 @@ public sealed partial class TrayManageDialog : Window
         var key = new KeyboardAccelerator { Key = VirtualKey.Escape };
         key.Invoked += (_, e) => { e.Handled = true; Close(); };
         ((FrameworkElement)Content).KeyboardAccelerators.Add(key);
-        ((FrameworkElement)Content).KeyDown += OnKeyDown;
+        Listener.KeyDown += OnListenerKeyDown;
+        Mappings.KeyDown += OnMappingKeyDown;
     }
 
-    private async void OnKeyDown(object sender, KeyRoutedEventArgs e)
+    private bool CanSubmit(KeyRoutedEventArgs e) => !busy && e.Key == VirtualKey.Enter;
+
+    private async void OnListenerKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key != VirtualKey.Enter || busy) return;
-        if (ReferenceEquals(e.OriginalSource, Listener) && picker.Selection is { } request)
-        {
-            e.Handled = true;
-            await ApplyAsync(request, ConnectButton, "Connecting...");
-        }
-        else if (e.OriginalSource is ListViewItem item && ReferenceEquals(item, Mappings.SelectedItem))
-        {
-            e.Handled = true;
-            await DisconnectAsync();
-        }
+        if (!CanSubmit(e) || picker.Selection is not { } request) return;
+        e.Handled = true;
+        await ApplyAsync(request, ConnectButton, "Connecting...");
+    }
+
+    private async void OnMappingKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (!CanSubmit(e) || !ReferenceEquals(e.OriginalSource, Mappings.SelectedItem)) return;
+        e.Handled = true;
+        await DisconnectAsync();
     }
 
     internal TrayStatusTarget Refresh(LocalStatus local)
@@ -62,15 +64,18 @@ public sealed partial class TrayManageDialog : Window
     private void SetLocal(LocalStatus local, bool reload)
     {
         SignIn.Text = local.SignedIn ? "Service running; signed in." : "Service running; signed out.";
-        if (reload || !local.SignedIn)
-        {
-            SetTunnels([], null);
-            CloudHeading.Text = local.SignedIn ? $"{Cloud} (loading...)" : $"{Cloud} (sign in to view)";
-        }
+        RefreshCloudStatus(local.SignedIn, reload);
         picker.SetLocalMappings(local.Mappings);
         LocalHeading.Text = local.Mappings.Length == 0 ? $"{Local} (none)" : Local;
         localTable.Fill(local.Mappings, MappingCells);
         UpdateActions();
+    }
+
+    private void RefreshCloudStatus(bool signedIn, bool reload)
+    {
+        if (signedIn && !reload) return;
+        SetTunnels([], null);
+        CloudHeading.Text = signedIn ? $"{Cloud} (loading...)" : $"{Cloud} (sign in to view)";
     }
 
     internal void SetTunnels(IReadOnlyList<TunnelSummary> rows, string? error)

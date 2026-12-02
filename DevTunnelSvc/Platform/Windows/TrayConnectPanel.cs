@@ -57,7 +57,9 @@ internal sealed class TrayConnectPanel
         connect.IsEnabled = Selection is not null;
     }
 
-    internal Request? Selection => selected is not null && ports.SelectedItem is int port &&
-        ushort.TryParse(listener.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var local) && local != 0
+    private bool TryGetListenPort(out ushort port) =>
+        ushort.TryParse(listener.Text, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port != 0;
+
+    internal Request? Selection => selected is not null && ports.SelectedItem is int port && TryGetListenPort(out var local)
         ? new("connect", selected.Tunnel, port, local) : null;
 }

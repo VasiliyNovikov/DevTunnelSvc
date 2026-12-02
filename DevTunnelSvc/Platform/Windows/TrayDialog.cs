@@ -14,7 +14,8 @@ public sealed partial class TrayDialog : Window
         InitializeComponent();
         Title = content.Title;
         Body.Text = content.Text;
-        TrayWindowHost.Prepare(this, action is not null || content.Scrollable ? 600 : 440, action is not null || content.Scrollable ? 320 : 210, false);
+        var (width, height) = action is not null || content.Scrollable ? (600, 320) : (440, 210);
+        TrayWindowHost.Prepare(this, width, height, false);
         if (action is not null)
         {
             Accept.Content = action;
