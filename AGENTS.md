@@ -46,7 +46,9 @@ Run installation and restart from a private copy of the current single-file exec
 
 The service, tray, and updater share the per-user `app.log`. Append across starts and updates, serialize rotation across processes, and log only known operations, states, and error codes; never log raw requests, replies, or exception messages.
 
-To publish, tag the intended commit (for example `git tag -a v1.2.3 -m "Release v1.2.3"`) and push **that tag** (`git push origin v1.2.3`). CI stamps the version without `v` into each executable. Only a tag push can create a GitHub Release, and only after the Windows/Linux x64 and Arm64 packages, tests, and quality gates pass. CI uploads the already smoke-tested assets without rebuilding and generates release notes. A tag such as `v1.2.3-rc.1` creates a prerelease, not the latest stable release.
+**Push the branch first, without a release tag.** Wait for the branch's `CI` workflow to succeed on the exact commit SHA being released. Only then create an annotated tag at that SHA (for example `git tag -a -m "Release v1.2.3" v1.2.3 <verified-sha>`) and push only that tag (`git push origin v1.2.3`). Never push the branch and release tag together.
+
+CI stamps the version without `v` into each executable. Only a tag push can create a GitHub Release, and only after the Windows/Linux x64 and Arm64 packages, tests, and quality gates pass. CI uploads the already smoke-tested assets without rebuilding and generates release notes. A tag such as `v1.2.3-rc.1` creates a prerelease, not the latest stable release.
 
 ## Build and test
 
@@ -79,6 +81,8 @@ For local Linux testing on Windows, use a disposable WSLC container (`wslc run -
 - Use LF for text files. Split methods by responsibility rather than removing whitespace or comments to pass a gate.
 
 ## Quality gates
+
+**Before pushing, run `dotnet eng/quality.cs coverage` on the commit being pushed in a clean Linux x64 checkout.** Do not push unless it passes, even for Windows-only changes. On Windows, use `wslc run --rm` to run the check in the [disposable .NET 11 SDK container](#build-and-test). The CRAP gate scores WinUI methods against Linux coverage; passing Windows tests or Roslyn metrics is not a substitute.
 
 Edit [code-metrics-baseline.props](code-metrics-baseline.props) to change a numeric quality threshold. MSBuild and the engineering scripts read the same literal integers; CI never rewrites them. The production build generates the Roslyn analyzers' `CodeMetricsConfig.txt` under `obj/`. Review baseline changes explicitly.
 
