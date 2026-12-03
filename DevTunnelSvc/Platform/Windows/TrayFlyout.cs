@@ -22,7 +22,7 @@ internal sealed partial class TrayFlyout : IDisposable
     {
         // A notification icon has no XamlRoot. A borderless anchor lets WinUI place its
         // windowed flyout at the Shell's screen coordinates even when Manage is closed.
-        window = new Window { Content = anchor };
+        window = new Window { Content = anchor, Title = TrayUpdateToast.WindowTitle(Environment.ProcessId) };
         var presenter = OverlappedPresenter.CreateForContextMenu();
         presenter.SetBorderAndTitleBar(false, false);
         window.AppWindow.SetPresenter(presenter);

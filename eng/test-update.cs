@@ -118,7 +118,11 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
                 if (scenario == Scenario.Tray)
                 {
                     cli.Run(["__tray-update", after]);
-                    Expect(File.ReadAllLines(Path.Combine(state, "dialogs"))[^1], "installed|OK|DevTunnelSvc Update|Already up to date (2.0.0).");
+                    cli.Run(["__tray-update", after, "v3.0.0"]); // The selected release disappeared before the private copy checked.
+                    var toast = $"{after}|DevTunnelSvc Update|Already up to date (2.0.0).";
+                    var notices = File.ReadAllLines(Path.Combine(state, "toasts"));
+                    if (!notices.SequenceEqual([toast, toast])) throw new InvalidDataException($"Unexpected tray notifications: {string.Join('\n', notices)}");
+                    _ = Dialogs(state, 3);
                 }
                 else Expect(cli.Run(["update", "--force"]), "Already up to date");
                 if (cli.Run(["smoke-pid"]) != after) throw new InvalidOperationException("Restarted an up-to-date service.");

@@ -12,18 +12,20 @@ internal sealed class TrayIcon : IDisposable
     private int disposed;
 
     internal TrayIcon(string pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped)
-        : this(pipe, log, queries, stopped, "DevTunnelSvc", TrayMenu.LaunchUpdater, (icon, _, _) => icon.Show()) { }
+        : this(pipe, log, queries, stopped, "DevTunnelSvc", TrayMenu.LaunchUpdater, ShellIconData.TryShowToast, (icon, _, _) => icon.Show()) { }
 
     internal TrayIcon(string pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
-        string title, Func<string, Process> launchUpdate, Action<NotificationArea, TrayMenu, TrayWindows> initialize)
+        string title, Func<string, Process> launchUpdate, Func<ShellIconData, string, string, bool> tryShowToast,
+        Action<NotificationArea, TrayMenu, TrayWindows> initialize)
     {
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pump = TrayApplication.RunAsync(async () =>
         {
             using var windows = new TrayWindows();
-            using var actions = new TrayMenu(pipe, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, log);
             using var flyout = new TrayFlyout();
-            using var icon = new NotificationArea(flyout, title, () => Popup(actions, shutdown.Token), shutdown.Token);
+            using var icon = new NotificationArea(flyout, title, tryShowToast, shutdown.Token);
+            using var actions = new TrayMenu(pipe, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, icon.NotifyUpToDate, log);
+            icon.MenuRequested += point => flyout.Show(point, () => Popup(actions, shutdown.Token));
             initialize(icon, actions, windows);
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var queue = DispatcherQueue.GetForCurrentThread();

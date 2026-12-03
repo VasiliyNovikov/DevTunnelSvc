@@ -5,11 +5,12 @@ namespace DevTunnelSvc.Platform;
 internal sealed class TrayUpdate(Func<CancellationToken, Task<ReleaseInfo?>> find, Func<string, Task<bool>> confirm,
     Func<CancellationToken, Task> stop, Func<ReleaseInfo, CancellationToken, Task> install, Func<Task> restart, Action<string>? trace = null)
 {
+    internal const string Caption = "DevTunnelSvc Update";
+
     internal async Task<string?> RunAsync(string current, CancellationToken ct)
     {
         var release = await find(ct);
-        if (release is null) return $"DevTunnelSvc is up to date ({current}).";
-        if (!await confirm(UpdateHandoff.Question(current, release.TagName)))
+        if (release is null || !await confirm(UpdateHandoff.Question(current, release.TagName)))
             return null;
 
         ct.ThrowIfCancellationRequested();

@@ -96,7 +96,7 @@ Updates install only newer stable releases and verify the download's SHA-256 dig
 | `update` | Never stops a running service. For manual downtime: `stop`, `update`, then `start`. |
 | `update --force` | Without prompting, stop the service if running, install, then start and check readiness even if it was stopped beforehand or the install failed. |
 
-The Windows tray's **Check for updates** asks before installing; **Update to vX.Y.Z** means a newer release was found. If an update reports **Installed** but didn't restart the service, run `devtunnelsvc start` and check the [application log](#application-log).
+The Windows tray's **Check for updates** shows a notification if you're already up to date and asks before installing a newer release. **Update to vX.Y.Z** means a newer release was found. If an update reports **Installed** but didn't restart the service, run `devtunnelsvc start` and check the [application log](#application-log).
 
 **Auto-update is off by default.** Select **Auto-update** in the tray or run `devtunnelsvc auto-update enable` and confirm. The service checks immediately, then every five minutes while running, and installs newer releases without asking again. **Updates interrupt active connections**; mappings return after restart, but applications may need to reconnect. The per-user setting persists. Use `devtunnelsvc auto-update status` or `devtunnelsvc auto-update disable` while the service is running; disabling doesn't stop tunnels.
 

@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Drawing;
 using System.Runtime.InteropServices;
-using Microsoft.UI.Xaml.Controls;
+using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Platform;
 
@@ -13,12 +13,13 @@ internal sealed partial class NotificationArea : IDisposable
     private readonly ShellIconData shell;
     private readonly Icon artwork;
     private readonly SynchronizationContext thread;
-    private readonly Func<MenuFlyout> menu;
+    private readonly Func<ShellIconData, string, string, bool> tryShowToast;
     private readonly CancellationToken shutdown;
     private readonly uint taskbarCreated = RegisterMessage("TaskbarCreated");
     private bool shown, disposed;
     internal uint CallbackMessage { get; } = RegisterMessage("DevTunnelSvc.NotificationArea");
     internal TrayFlyout Flyout { get; }
+    internal event Action<Point>? MenuRequested;
 
     [LibraryImport("user32.dll")]
     private static partial int GetSystemMetrics(int index);
@@ -35,10 +36,10 @@ internal sealed partial class NotificationArea : IDisposable
     [LibraryImport("comctl32.dll")]
     private static partial nint DefSubclassProc(nint hwnd, uint message, nuint wParam, nint lParam);
 
-    internal NotificationArea(TrayFlyout flyout, string name, Func<MenuFlyout> menu, CancellationToken ct)
+    internal NotificationArea(TrayFlyout flyout, string name, Func<ShellIconData, string, string, bool> tryShowToast, CancellationToken ct)
     {
         Flyout = flyout;
-        this.menu = menu;
+        this.tryShowToast = tryShowToast;
         shutdown = ct;
         thread = SynchronizationContext.Current ?? throw new InvalidOperationException("The tray requires a UI dispatcher.");
         procedure = ReceiveMessage;
@@ -52,7 +53,7 @@ internal sealed partial class NotificationArea : IDisposable
         catch { artwork.Dispose(); throw; }
     }
 
-    private static uint RegisterMessage(string name)
+    internal static uint RegisterMessage(string name)
     {
         var message = RegisterWindowMessage(name);
         return message != 0 ? message : throw new Win32Exception(Marshal.GetLastPInvokeError());
@@ -60,6 +61,8 @@ internal sealed partial class NotificationArea : IDisposable
 
     private nint ReceiveMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
     {
+        if (message == TrayUpdateToast.Message)
+            return !disposed && !shutdown.IsCancellationRequested && TryNotifyUpToDate() ? 1 : 0;
         if (message == CallbackMessage)
         {
             HandleIconNotification(unchecked((ushort)lParam), wParam);
@@ -74,10 +77,17 @@ internal sealed partial class NotificationArea : IDisposable
         const ushort rightButtonUp = 0x0205, contextMenu = 0x007B, select = 0x0400, keySelect = 0x0401;
         if (notification is not (rightButtonUp or contextMenu or select or keySelect)) return;
         var point = new Point(unchecked((short)position), unchecked((short)(position >> 16)));
-        Post(() => Flyout.Show(point, menu));
+        Post(() => MenuRequested?.Invoke(point));
     }
 
     private void Post(Action action) => thread.Post(_ => { if (!disposed && !shutdown.IsCancellationRequested) action(); }, null);
+
+    private bool TryNotifyUpToDate() => tryShowToast(shell, TrayUpdate.Caption, ReleaseUpdate.UpToDate(Program.Version));
+
+    internal void NotifyUpToDate()
+    {
+        if (!TryNotifyUpToDate()) throw new InvalidOperationException("Could not show the tray update notification.");
+    }
 
     internal void Show()
     {

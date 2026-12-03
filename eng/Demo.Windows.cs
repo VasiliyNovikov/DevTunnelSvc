@@ -41,7 +41,7 @@ internal sealed class DemoState(string scenario)
         try
         {
             using var tray = new DevTunnelSvc.Platform.TrayIcon(pipe, Console.WriteLine, queries, stopped.SetResult,
-                "DevTunnelSvc Demo", StartUpdate, (icon, actions, windows) =>
+                "DevTunnelSvc Demo", StartUpdate, ShellIconData.TryShowToast, (icon, actions, windows) =>
                 {
                     if (args is not ["--test"]) icon.Show();
                     DispatcherQueue.GetForCurrentThread().TryEnqueue(async () =>

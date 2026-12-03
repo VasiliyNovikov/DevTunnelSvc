@@ -15,9 +15,11 @@ public sealed class TrayMenuTests
         _ => throw new AssertFailedException("Unexpected tunnel list."));
 
     private static TrayMenu Menu(string pipe, Action exit, Action<TrayDialogContent> show, Action<string> log, TrayQueries? queries = null,
-        Func<LocalStatus, TrayMappingChange, TrayStatusTarget>? open = null, Func<string, Process>? launch = null) =>
+        Func<LocalStatus, TrayMappingChange, TrayStatusTarget>? open = null, Func<string, Process>? launch = null, Action? notify = null) =>
         new(pipe, exit, queries ?? NoQueries, launch ?? (_ => throw new AssertFailedException("Unexpected updater.")),
-            open ?? ((_, _) => throw new AssertFailedException("Unexpected Manage window.")), show, log);
+            open ?? ((_, _) => throw new AssertFailedException("Unexpected Manage window.")), show, notify ?? UnexpectedToast, log);
+
+    private static void UnexpectedToast() => Assert.Fail("Unexpected up-to-date toast.");
 
     private static Task ClickManage(TrayMenu menu, CancellationToken ct) => menu.SelectAsync(TrayMenu.Command.Manage, ct);
 
@@ -220,17 +222,20 @@ public sealed class TrayMenuTests
         var calls = 0;
         var queries = NoQueries with { Releases = new(_ => { calls++; return check.Task; }) };
         string? launched = null;
+        var toasts = 0;
         using var menu = Menu("unused", () => Assert.Fail(), dialogs.Add, _ => { }, queries, launch: version =>
         {
             launched = version;
             return ++launches == 1 ? throw new InvalidOperationException("Cannot launch updater.") : Process.GetCurrentProcess();
-        });
+        }, notify: () => toasts++);
         var first = menu.SelectUpdateAsync(null, CancellationToken.None);
         Assert.AreSame(first, menu.SelectUpdateAsync(null, CancellationToken.None));
         check.SetResult(null);
         await first;
         Assert.AreEqual(1, calls);
-        Assert.Contains("Already up to date", dialogs.Single().Text);
+        Assert.AreEqual(1, toasts);
+        Assert.IsEmpty(dialogs);
+        Assert.AreEqual(0, launches);
         Assert.IsNull(menu.AvailableTag);
         check = new();
         check.SetResult(new("v2.0.0", []));
@@ -248,6 +253,7 @@ public sealed class TrayMenuTests
         Assert.IsTrue(menu.Updating);
         Assert.AreEqual("v3.0.0", launched);
         Assert.AreEqual(2, launches);
+        Assert.AreEqual(1, toasts);
     }
 
     [TestMethod]
@@ -292,9 +298,9 @@ public sealed class TrayMenuTests
         Task Fail(string text) { errors.Add(text); return Task.CompletedTask; }
         Assert.AreEqual(0, await TrayUpdate.WithFeedbackAsync(() => Task.FromResult<string?>(null), Inform, Fail));
         Assert.IsEmpty(info);
-        Assert.AreEqual(0, await TrayUpdate.WithFeedbackAsync(() => Task.FromResult<string?>("already current"), Inform, Fail));
+        Assert.AreEqual(0, await TrayUpdate.WithFeedbackAsync(() => Task.FromResult<string?>("Installed v2.0.0."), Inform, Fail));
         Assert.AreEqual(1, await TrayUpdate.WithFeedbackAsync(() => throw new IOException("offline"), Inform, Fail));
-        Assert.AreEqual("already current", info.Single());
+        Assert.AreEqual("Installed v2.0.0.", info.Single());
         Assert.AreEqual("offline", errors.Single());
     }
 
@@ -369,16 +375,8 @@ public sealed class TrayMenuTests
             return false;
         });
         var message = await update.RunAsync("1.0.0", CancellationToken.None);
-        if (available)
-        {
-            Assert.IsNull(message);
-            Assert.AreEqual("check,confirm", string.Join(',', events));
-        }
-        else
-        {
-            Assert.Contains("up to date (1.0.0)", message!);
-            Assert.AreEqual("check", events.Single());
-        }
+        Assert.IsNull(message);
+        Assert.AreEqual(available ? "check,confirm" : "check", string.Join(',', events));
     }
 
     [TestMethod]

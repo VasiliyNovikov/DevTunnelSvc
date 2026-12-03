@@ -49,8 +49,14 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
         var background = new AutoUpdateActions(DevTunnelSvc.Program.RequireSingleFileUpdate,
             t => new ReleaseUpdate(http).FindNewerAsync(DevTunnelSvc.Program.Version, t), (pid, t) => AutoUpdateLauncher.LaunchAsync(image, pid, t), Task.Delay);
         await ServiceLifetime.RunAsync(log, pipe, state, background, lifetime.Token,
-            static (name, writeEvent, queries, stopped) => new TrayIcon(name, writeEvent, queries, stopped,
-                "DevTunnelSvc update test", _ => throw new InvalidOperationException("Unexpected launch."), (_, _, _) => { }));
+            (name, writeEvent, queries, stopped) => new TrayIcon(name, writeEvent, queries, stopped,
+                "DevTunnelSvc update test", _ => throw new InvalidOperationException("Unexpected launch."), RecordToast, (_, _, _) => { }));
+    }
+
+    private bool RecordToast(ShellIconData _, string title, string text)
+    {
+        File.AppendAllText(Path.Combine(state, "toasts"), $"{Environment.ProcessId}|{title}|{text}\n");
+        return true;
     }
 }
 

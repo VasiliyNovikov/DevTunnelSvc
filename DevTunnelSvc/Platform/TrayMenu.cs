@@ -11,7 +11,7 @@ internal sealed record TrayDialogContent(string Title, string Text, bool Scrolla
 internal delegate Task TrayMappingChange(Request request, Action<LocalStatus> refresh, CancellationToken closed);
 
 internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries, Func<string, Process> launchUpdate,
-    Func<LocalStatus, TrayMappingChange, TrayStatusTarget> openManage, Action<TrayDialogContent> show, Action<string> writeEvent) : IDisposable
+    Func<LocalStatus, TrayMappingChange, TrayStatusTarget> openManage, Action<TrayDialogContent> show, Action notifyUpToDate, Action<string> writeEvent) : IDisposable
 {
     internal const string UpdateWorker = "__tray-update";
     internal enum Command { Manage, About, Exit }
@@ -110,12 +110,12 @@ internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries
         ct.ThrowIfCancellationRequested();
         if (latest is null)
         {
-            show(new("DevTunnelSvc Update", ReleaseUpdate.UpToDate(Program.Version)));
+            notifyUpToDate();
             return;
         }
         if (selectedTag is not null && selectedTag != latest)
         {
-            show(new("DevTunnelSvc Update", $"The latest release changed. Select 'Update to {latest}' to install it."));
+            show(new(TrayUpdate.Caption, $"The latest release changed. Select 'Update to {latest}' to install it."));
             return;
         }
         updater?.Dispose();

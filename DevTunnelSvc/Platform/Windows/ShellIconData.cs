@@ -4,11 +4,11 @@ using System.Text;
 
 namespace DevTunnelSvc.Platform;
 
-// NOTIFYICONDATAW, including the unused balloon fields so cbSize and the GUID offset match the Shell ABI.
+// NOTIFYICONDATAW: keep the field order and fixed buffer sizes in sync with the Shell ABI.
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe partial struct ShellIconData
 {
-    private enum Operation : uint { Add = 0, Delete = 2, SetVersion = 4 }
+    private enum Operation : uint { Add = 0, Modify = 1, Delete = 2, SetVersion = 4 }
 
     private uint size;
     private nint window;
@@ -45,6 +45,22 @@ internal unsafe partial struct ShellIconData
     // Explorer stores the user's visibility preference against this path-and-title GUID.
     internal static Guid Identity(string executable, string title) =>
         new(SHA256.HashData(Encoding.UTF8.GetBytes($"{executable}_{title}")).AsSpan(0, 16));
+
+    internal static bool TryShowToast(ShellIconData registered, string title, string text)
+    {
+        var notice = new ShellIconData
+        {
+            size = registered.size,
+            window = registered.window,
+            guid = registered.guid,
+            balloonIcon = registered.icon,
+            flags = 0x10 | 0x20, // NIF_INFO | NIF_GUID
+            infoFlags = 0x04 | 0x10 | 0x80 // NIIF_USER | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME
+        };
+        title.AsSpan(0, Math.Min(title.Length, 63)).CopyTo(new Span<char>(notice.infoTitle, 63));
+        text.AsSpan(0, Math.Min(text.Length, 255)).CopyTo(new Span<char>(notice.info, 255));
+        return notice.Send(Operation.Modify);
+    }
 
     internal readonly void Register()
     {

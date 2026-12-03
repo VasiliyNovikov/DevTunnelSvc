@@ -8,7 +8,6 @@ namespace DevTunnelSvc.Platform;
 
 internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> installation, Func<TrayDialogContent, string?, Task<bool>> prompt)
 {
-    private const string Caption = "DevTunnelSvc Update";
     private const int ErrorDisplayedExitCode = 3;
 
     public static async Task<int> FromTrayAsync(int servicePid, string? selectedTag, string? workerTag, CancellationToken ct)
@@ -27,7 +26,7 @@ internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> ins
         catch (Exception ex) { await ReportError(AppLog.Detail(ex)); return workerTag is null ? 1 : ErrorDisplayedExitCode; }
     }
 
-    private Task Inform(string text) => prompt(new(Caption, text), null);
+    private Task Inform(string text) => prompt(new(TrayUpdate.Caption, text), null);
     private Task<bool> ReportError(string text) => prompt(new("DevTunnelSvc Update Error", text, Scrollable: true), null);
 
     private async Task<int> RunFromMenuAsync(int servicePid, string? selectedTag, CancellationToken ct)
@@ -35,7 +34,11 @@ internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> ins
         using var service = SafeProcessHandle.Open(servicePid); // Pin this instance through confirmation and installation.
         // A current tray already checked before launching us; the private copy rechecks this exact tag before asking.
         var tag = selectedTag ?? (await new ReleaseUpdate(http).FindNewerAsync(Program.Version, ct))?.TagName;
-        if (tag is null || !ReleaseUpdate.IsNewer(Program.Version, tag)) { await Inform(ReleaseUpdate.UpToDate(Program.Version)); return 0; }
+        if (tag is null || !ReleaseUpdate.IsNewer(Program.Version, tag))
+        {
+            TrayUpdateToast.Request(servicePid);
+            return 0;
+        }
         var target = installation();
         target.Announce(Program.Version, tag);
         // Only the private copy displays confirmation and final feedback across replacement.
@@ -54,9 +57,10 @@ internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> ins
         var flow = new TrayUpdate(async t =>
         {
             var release = await updater.FindNewerAsync(Program.Version, t);
-            if (release is not null) UpdateWorker.RequireTag(expected, release.TagName);
+            if (release is null) TrayUpdateToast.Request(servicePid);
+            else UpdateWorker.RequireTag(expected, release.TagName);
             return release;
-        }, text => prompt(new(Caption, text), "Install"), t =>
+        }, text => prompt(new(TrayUpdate.Caption, text), "Install"), t =>
         {
             log.Write($"Stopping service PID {servicePid}.");
             return UpdateHandoff.StopAsync(servicePid, (r, token) => ControlPipe.SendAsync(r, target.Pipe, token), t);
