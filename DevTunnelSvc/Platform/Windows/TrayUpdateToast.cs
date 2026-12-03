@@ -19,11 +19,17 @@ internal static partial class TrayUpdateToast
     // The updater may run from a private copy. Only the pinned service owns the registered tray icon.
     internal static void Request(int servicePid)
     {
-        var hwnd = FindWindow(0, WindowTitle(servicePid));
-        if (hwnd == 0 || GetWindowThreadProcessId(hwnd, out var pid) == 0 || pid != servicePid)
-            throw new InvalidOperationException("The selected service's tray is no longer available.");
+        var hwnd = RequireServiceWindow(servicePid);
         const uint abortIfHung = 2;
         if (SendMessageTimeout(hwnd, Message, 0, 0, abortIfHung, 5000, out var delivered) == 0 || delivered == 0)
             throw new InvalidOperationException("Could not send the tray update notification.");
+    }
+
+    private static nint RequireServiceWindow(int servicePid)
+    {
+        var hwnd = FindWindow(0, WindowTitle(servicePid));
+        if (hwnd == 0 || GetWindowThreadProcessId(hwnd, out var pid) == 0 || pid != servicePid)
+            throw new InvalidOperationException("The selected service's tray is no longer available.");
+        return hwnd;
     }
 }

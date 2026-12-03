@@ -62,12 +62,17 @@ internal sealed partial class NotificationArea : IDisposable
     private nint ReceiveMessage(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
     {
         if (message == TrayUpdateToast.Message)
-            return !disposed && !shutdown.IsCancellationRequested && TryNotifyUpToDate() ? 1 : 0;
+            return TryNotifyUpToDate() ? 1 : 0;
         if (message == CallbackMessage)
         {
             HandleIconNotification(unchecked((ushort)lParam), wParam);
             return 0;
         }
+        return ForwardWindowMessage(hwnd, message, wParam, lParam);
+    }
+
+    private nint ForwardWindowMessage(nint hwnd, uint message, nuint wParam, nint lParam)
+    {
         if (message == taskbarCreated && shown) Post(shell.Register);
         return DefSubclassProc(hwnd, message, wParam, lParam);
     }
@@ -80,9 +85,11 @@ internal sealed partial class NotificationArea : IDisposable
         Post(() => MenuRequested?.Invoke(point));
     }
 
-    private void Post(Action action) => thread.Post(_ => { if (!disposed && !shutdown.IsCancellationRequested) action(); }, null);
+    private bool IsActive => !disposed && !shutdown.IsCancellationRequested;
 
-    private bool TryNotifyUpToDate() => tryShowToast(shell, TrayUpdate.Caption, ReleaseUpdate.UpToDate(Program.Version));
+    private void Post(Action action) => thread.Post(_ => { if (IsActive) action(); }, null);
+
+    private bool TryNotifyUpToDate() => IsActive && tryShowToast(shell, TrayUpdate.Caption, ReleaseUpdate.UpToDate(Program.Version));
 
     internal void NotifyUpToDate()
     {
