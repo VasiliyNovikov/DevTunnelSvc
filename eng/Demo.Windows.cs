@@ -143,7 +143,10 @@ internal static class DemoUI
         var flyout = icon.Flyout;
         DemoCapture.ActivateTray(icon, 100, 100, keyboard: false);
         await DemoCapture.PresenterAsync(flyout);
-        var commands = flyout.Current!.Items.OfType<MenuFlyoutItem>().ToArray();
+        var popup = flyout.Current!;
+        Require(popup.ReadLocalValue(MenuFlyout.MenuFlyoutPresenterStyleProperty) == DependencyProperty.UnsetValue,
+            "The tray menu overrides WinUI's default presenter style.");
+        var commands = popup.Items.OfType<MenuFlyoutItem>().ToArray();
         Require(commands.All(item => item.Icon is not null), "A tray command is missing its icon.");
         var manage = commands.Single(item => item.Text == "Manage");
         var peer = new MenuFlyoutItemAutomationPeer(manage);
@@ -243,13 +246,9 @@ internal static partial class DemoTheme
         {
             var supported = TrayWindowHost.CheckCaptionResult(DwmGetWindowAttribute(hwnd, 20, out dark, sizeof(int)));
             if ((!supported || (dark != 0) == (!contrast && theme == ElementTheme.Dark)) &&
-                (contrast || (root.ActualTheme == theme && MatchesPalette(presenter, theme)))) return;
+                (contrast || (root.ActualTheme == theme && presenter.ActualTheme == theme))) return;
             await Task.Delay(20);
         } while (!limit.IsCancellationRequested);
         throw new InvalidOperationException($"Expected {theme}: window={root.ActualTheme}, DWM dark={dark}, menu={presenter.ActualTheme}, high contrast={contrast}.");
     }
-
-    private static bool MatchesPalette(MenuFlyoutPresenter presenter, ElementTheme theme) => presenter.ActualTheme == theme &&
-        presenter.Background is Microsoft.UI.Xaml.Media.SolidColorBrush { Color: { A: 255 } color } &&
-        (color.R + color.G + color.B < 3 * 128) == (theme == ElementTheme.Dark);
 }

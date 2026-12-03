@@ -37,7 +37,6 @@ internal sealed partial class TrayFlyout : IDisposable
         var menu = create();
         Current = menu;
         menu.ShouldConstrainToRootBounds = false;
-        menu.MenuFlyoutPresenterStyle = (Style)Application.Current.Resources["TrayMenuPresenterStyle"];
         menu.Closed += (_, _) =>
         {
             if (Current != menu) return;
