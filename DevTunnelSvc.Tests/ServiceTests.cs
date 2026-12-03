@@ -25,7 +25,7 @@ public sealed class ServiceTests : IDisposable
     {
         stateDirectory = Directory.CreateTempSubdirectory("devtunnel-service-tests-");
         mappings = new(stateDirectory.FullName);
-        credential = new(new CredentialFile(stateDirectory.FullName), (_, _) => throw new AssertFailedException("Unexpected refresh."), TimeProvider.System);
+        credential = new(new CredentialFile(stateDirectory.FullName, Cli.Credentials), (_, _) => throw new AssertFailedException("Unexpected refresh."), TimeProvider.System);
     }
 
     public void Dispose() { credential?.Dispose(); stateDirectory?.Delete(true); }
@@ -577,15 +577,6 @@ public sealed class ServiceTests : IDisposable
         Assert.Contains("Control request failed: ArgumentException", history);
         foreach (var privateText in new[] { "synthetic-secret", "blue-tunnel", "5000", "8080", "untrusted", "signed in", "status", "service-pid" })
             Assert.DoesNotContain(privateText, history);
-    }
-
-    [TestMethod]
-    public void SystemdUnitQuotesExecutablePathsWithoutShellExpansion()
-    {
-        var unit = ServiceLifetime.UnitFile("/home/me/$path/100% ready/\"tunnel\"");
-        Assert.Contains("ExecStart=\"/home/me/$$path/100%% ready/\\\"tunnel\\\"\" run", unit);
-        Assert.Contains("WantedBy=default.target", unit);
-        Assert.ThrowsExactly<ArgumentException>(() => ServiceLifetime.UnitFile("/tmp/path\nExecStart=bad"));
     }
 
     private sealed class TestBackend : ITunnelBackend

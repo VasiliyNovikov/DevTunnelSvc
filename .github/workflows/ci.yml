@@ -96,7 +96,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: mutation
-          path: artifacts/mutation/reports/
+          path: artifacts/mutation/*/reports/
           if-no-files-found: error
 
   release:

@@ -1,4 +1,7 @@
-﻿using System.Reflection;
+﻿using System.CommandLine;
+using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
@@ -6,7 +9,19 @@ using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc;
 
-internal static class Program
+internal interface IHostPlatform
+{
+    CredentialProtection Credentials { get; }
+    LoginDesktop Desktop { get; }
+    bool ProbeBeforeLaunch { get; }
+    Task LaunchServiceAsync(CancellationToken ct);
+    Task InstallAsync(string executable, CancellationToken ct);
+    ProcessStartInfo AutoUpdateProcess(string executable, string pid);
+    bool IsPublished(string executable);
+    IDisposable? RegisterShutdown(CancellationTokenSource lifetime) => null;
+}
+
+internal sealed class CliApplication(IHostPlatform platform)
 {
     private const string Usage = """
         Usage: devtunnelsvc <command> [options]
@@ -31,15 +46,19 @@ internal static class Program
           --version                       Print the embedded release version
         """;
 
-    internal static string Version => typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+    internal static string Version => typeof(CliApplication).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
     private static readonly HttpClient Http = GitHubOAuth.CreateClient();
 
-    // Only the entry point wires the real service pipe and local actions. Shared code has no fallback to them,
-    // so neither a test nor a mutant of shared code can reach a developer's running service or credentials.
-#if !WINDOWS_FIXTURE
-    private static Task<int> Main(string[] args) => RunAsync(args, Console.In, Console.Out, Console.Error,
-        (request, ct) => Control.SendAsync(request, Control.PipeName, ct), LocalActions.Default);
-#endif
+    // Only the native entry points call this overload. Test callers supply their own pipe and actions.
+    public Task<int> RunAsync(string[] args, TrayLifetime.Factory? createTray = null, Command? platformCommand = null)
+    {
+        static Task<string> Send(Request request, CancellationToken ct) => Control.SendAsync(request, Control.PipeName, ct);
+        var actions = new LocalActions(LoginAsync, UpdateAsync,
+            ct => ServiceLifetime.StartAsync(platform.ProbeBeforeLaunch, t => Send(new("status"), t), platform.LaunchServiceAsync, ct), InstallAsync,
+            (log, ct) => ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory, BackgroundUpdates, platform.Credentials,
+                ct, createTray, platform.RegisterShutdown), platformCommand);
+        return RunAsync(args, Console.In, Console.Out, Console.Error, Send, actions);
+    }
 
     internal static async Task<int> RunAsync(string[] args, TextReader input, TextWriter output, TextWriter error,
         Func<Request, CancellationToken, Task<string>> send, LocalActions actions)
@@ -67,31 +86,32 @@ internal static class Program
         catch (Exception ex) { error.WriteLine(AppLog.Detail(ex)); return 1; }
     }
 
-    internal static Task<GitHubCredential> LoginAsync(TextWriter output, LoginOptions options, CancellationToken ct) =>
-        new DeviceLogin(Http, Task.Delay, options.OpenBrowser ? LoginBrowser.OpenAsync : null,
-            options.CopyToClipboard ? LoginClipboard.TryCopyAsync : null).SignInAsync(output, ct);
+    private Task<GitHubCredential> LoginAsync(TextWriter output, LoginOptions options, CancellationToken ct) =>
+        new DeviceLogin(Http, Task.Delay, options.OpenBrowser ? platform.Desktop.OpenAsync : null,
+            options.CopyToClipboard ? platform.Desktop.CopyUserCodeAsync : null).SignInAsync(output, ct);
 
-    internal static Task<string> UpdateAsync(UpdateOptions options, CancellationToken ct) =>
+    private Task<string> UpdateAsync(UpdateOptions options, CancellationToken ct) =>
         new CliUpdate(Http, Version, GetUpdateInstallation).RunAsync(options, ct);
 
-    internal static UpdateInstallation GetUpdateInstallation()
+    private async Task<string> InstallAsync(CancellationToken ct)
+    {
+        await platform.InstallAsync(ServiceLifetime.ApplicationExecutable(), ct);
+        return "Installed for the current user. Run 'devtunnelsvc start'.";
+    }
+
+    internal UpdateInstallation GetUpdateInstallation()
     {
         RequireSingleFileUpdate();
         return new(ServiceLifetime.ApplicationExecutable(), InstanceLease.DefaultDirectory, Control.PipeName, ServiceLifetime.ExitCodeAsync, UpdateWorker.ParentClosed);
     }
 
-    internal static AutoUpdateActions BackgroundUpdates { get; } = new(RequireSingleFileUpdate,
+    private AutoUpdateActions BackgroundUpdates => new(RequireSingleFileUpdate,
         ct => new ReleaseUpdate(Http).FindNewerAsync(Version, ct),
-        (pid, ct) => AutoUpdateLauncher.LaunchAsync(ServiceLifetime.ApplicationExecutable(), pid, ct), Task.Delay);
+        (pid, ct) => AutoUpdateLauncher.LaunchAsync(platform.AutoUpdateProcess(ServiceLifetime.ApplicationExecutable(), pid.ToString(CultureInfo.InvariantCulture)), ct), Task.Delay);
 
-    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Linux bundles load this assembly from memory.")]
-    internal static void RequireSingleFileUpdate()
+    internal void RequireSingleFileUpdate()
     {
-#if WINDOWS
-        if (!WindowsBundle.IsPublished(ServiceLifetime.ApplicationExecutable()))
-#else
-        if (typeof(Program).Assembly.Location.Length != 0)
-#endif
+        if (!platform.IsPublished(ServiceLifetime.ApplicationExecutable()))
             throw new InvalidOperationException("Only a published single-file executable can self-update.");
     }
 }

@@ -11,7 +11,7 @@ if (!OperatingSystem.IsWindows() || !DemoOptions.Valid(args))
     return 2;
 }
 
-var project = Path.Combine(Repository.Root, "DevTunnelSvc", "DevTunnelSvc.csproj");
+var project = Repository.Project("Windows");
 var rid = RuntimeInformation.RuntimeIdentifier;
 var output = Path.Combine(Repository.Root, "artifacts", "winui-demo", rid);
 var test = args is ["--test"];

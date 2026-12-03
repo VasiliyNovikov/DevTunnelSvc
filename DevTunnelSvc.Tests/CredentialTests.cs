@@ -21,7 +21,7 @@ public sealed class CredentialTests
     public void SetUp()
     {
         directory = Directory.CreateTempSubdirectory("devtunnel-credential-tests-");
-        file = new(directory.FullName);
+        file = new(directory.FullName, Cli.Credentials);
     }
 
     [TestCleanup]
@@ -34,22 +34,22 @@ public sealed class CredentialTests
         var sibling = Path.Combine(directory.FullName, "other-application");
         File.WriteAllText(sibling, "unchanged");
         file.Write(Initial);
-        Assert.AreEqual(Initial, new CredentialFile(directory.FullName).Read());
+        Assert.AreEqual(Initial, new CredentialFile(directory.FullName, Cli.Credentials).Read());
         var bytes = File.ReadAllBytes(file.FilePath);
-        if (OperatingSystem.IsWindows())
-        {
-            Assert.AreEqual("github.dpapi", Path.GetFileName(file.FilePath));
-            Assert.DoesNotContain("synthetic", Encoding.UTF8.GetString(bytes));
-            var clear = ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser);
-            Assert.AreEqual(Initial, JsonSerializer.Deserialize(clear, LoginJson.Default.GitHubCredential));
-        }
-        else
+#if WINDOWS
+        Assert.AreEqual("github.dpapi", Path.GetFileName(file.FilePath));
+        Assert.DoesNotContain("synthetic", Encoding.UTF8.GetString(bytes));
+        var clear = ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser);
+        Assert.AreEqual(Initial, JsonSerializer.Deserialize(clear, LoginJson.Default.GitHubCredential));
+#else
+        if (!OperatingSystem.IsWindows())
         {
             Assert.AreEqual("github.json", Path.GetFileName(file.FilePath));
             Assert.AreEqual((UnixFileMode)0x180, File.GetUnixFileMode(file.FilePath));
             Assert.AreEqual((UnixFileMode)0x1c0, File.GetUnixFileMode(Path.GetDirectoryName(file.FilePath)!));
             Assert.AreEqual(Initial, JsonSerializer.Deserialize(bytes, LoginJson.Default.GitHubCredential));
         }
+#endif
 
         file.Write(Rotated);
         Assert.AreEqual(Rotated, file.Read());
@@ -128,7 +128,7 @@ public sealed class CredentialTests
         proceed.SetResult();
         CollectionAssert.AreEqual(new[] { Rotated.AccessToken, Rotated.AccessToken }, await Task.WhenAll(first, second));
         AssertRotatedOnce(count);
-        using var restarted = WithoutRefresh(new(directory.FullName));
+        using var restarted = WithoutRefresh(new(directory.FullName, Cli.Credentials));
         Assert.AreEqual(Rotated.AccessToken, await restarted.RequireTokenAsync(limit.Token));
     }
 

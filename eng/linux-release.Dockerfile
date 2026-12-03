@@ -3,7 +3,9 @@ FROM registry.access.redhat.com/ubi8/ubi:8.10 AS build
 RUN dnf install -y dotnet-sdk-11.0 && dnf clean all
 WORKDIR /src
 COPY Directory.Build.props Directory.Packages.props code-metrics-baseline.props ./
-COPY DevTunnelSvc/ DevTunnelSvc/
+COPY DevTunnelSvc/.globalconfig DevTunnelSvc/Directory.Build.props DevTunnelSvc/Directory.Build.targets DevTunnelSvc/
+COPY DevTunnelSvc/Core/ DevTunnelSvc/Core/
+COPY DevTunnelSvc/Linux/ DevTunnelSvc/Linux/
 COPY eng/release.cs eng/Repository.cs eng/
 ARG VERSION
 # Do not leave a compiler server attached to the container's build step.

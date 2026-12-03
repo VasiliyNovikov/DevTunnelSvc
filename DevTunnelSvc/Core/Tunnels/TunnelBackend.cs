@@ -28,7 +28,7 @@ internal sealed class TunnelBackend : ITunnelBackend, IAsyncDisposable
     public TunnelBackend(Func<Task<string>> userToken, HttpMessageHandler? handler = null, ITunnelRelayStreamFactory? transport = null,
         Func<string?, CancellationToken, Task<TimeSpan?>>? measureLatency = null, Action<string>? writeEvent = null)
     {
-        management = new(new ProductInfoHeaderValue("DevTunnelSvc", Program.Version),
+        management = new(new ProductInfoHeaderValue("DevTunnelSvc", CliApplication.Version),
             async () => new AuthenticationHeaderValue(TunnelAuthenticationSchemes.GitHub, await userToken()),
             tunnelServiceUri: null, httpHandler: handler);
         regions = new(management, measureLatency);

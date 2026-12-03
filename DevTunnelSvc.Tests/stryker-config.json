@@ -1,6 +1,6 @@
 {
   "stryker-config": {
-    "project": "DevTunnelSvc.csproj",
+    "project": "DevTunnelSvc.Core.csproj",
     "test-runner": "vstest",
     "reporters": ["progress", "html", "json"],
     "concurrency": 8

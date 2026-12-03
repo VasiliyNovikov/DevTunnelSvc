@@ -1,7 +1,12 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- IDEs can build the selected project configurations without invoking the solution metaproject. -->
+  <Import Project="..\Directory.Solution.props" Condition="'$(Platform)' == 'Windows' or '$(Platform)' == 'Linux'" />
   <PropertyGroup>
     <IsPackable>false</IsPackable>
+    <Platforms>Windows;Linux</Platforms>
+    <TargetFramework Condition="'$(Platform)' == 'Windows' or ('$(Platform)' != 'Linux' and
+      ($(RuntimeIdentifier.StartsWith('win-')) or ('$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT')))">net11.0-windows10.0.19041.0</TargetFramework>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(TargetFramework)' == 'net11.0-windows10.0.19041.0'">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>
   </PropertyGroup>
 
@@ -10,7 +15,15 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\DevTunnelSvc\DevTunnelSvc.csproj" />
+    <ProjectReference Include="..\DevTunnelSvc\Core\DevTunnelSvc.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="$(TargetFramework.Contains('-windows'))">
+    <ProjectReference Include="..\DevTunnelSvc\Windows\DevTunnelSvc.Windows.csproj" />
+    <Compile Remove="LinuxPlatformTests.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="!$(TargetFramework.Contains('-windows'))">
+    <ProjectReference Include="..\DevTunnelSvc\Linux\DevTunnelSvc.Linux.csproj" />
+    <Compile Remove="WindowsUiTests.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -19,12 +32,13 @@
   </ItemGroup>
 
   <PropertyGroup Condition="'$(CollectCoverage)' == 'true'">
-    <Include>[devtunnelsvc]*</Include>
+    <Include>[DevTunnelSvc.Core]*,[devtunnelsvc]*</Include>
     <ExcludeByFile>**/System.Text.Json.SourceGeneration.JsonSourceGenerator/*.g.cs,**/Microsoft.Interop.LibraryImportGenerator/LibraryImports.g.cs</ExcludeByFile>
     <CoverletOutput>$(MSBuildProjectDirectory)/../artifacts/coverage/</CoverletOutput>
     <CoverletOutputFormat>cobertura</CoverletOutputFormat>
     <Threshold>$(minLineCoverage),$(minBranchCoverage)</Threshold>
     <ThresholdType>line,branch</ThresholdType>
+    <ThresholdStat>total</ThresholdStat>
   </PropertyGroup>
 
   <Target Name="ValidateCoverageBaseline" BeforeTargets="PrepareForBuild;GenerateCoverageResult" Condition="'$(CollectCoverage)' == 'true'">

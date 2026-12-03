@@ -1,4 +1,8 @@
 <Solution>
+  <Configurations>
+    <Platform Name="Windows" />
+    <Platform Name="Linux" />
+  </Configurations>
   <Folder Name="/.github/" />
   <Folder Name="/.github/workflows/">
     <File Path=".github/workflows/ci.yml" />
@@ -12,6 +16,7 @@
     <File Path="code-metrics-baseline.props" />
     <File Path="Directory.Build.props" />
     <File Path="Directory.Packages.props" />
+    <File Path="Directory.Solution.props" />
     <File Path="dotnet-tools.json" />
     <File Path="install.ps1" />
     <File Path="install.sh" />
@@ -28,6 +33,19 @@
     <File Path="eng/test-update.cs" />
     <File Path="eng/update-smoke.cs" />
   </Folder>
-  <Project Path="DevTunnelSvc/DevTunnelSvc.csproj" />
-  <Project Path="DevTunnelSvc.Tests/DevTunnelSvc.Tests.csproj" />
+  <Project Path="DevTunnelSvc/Core/DevTunnelSvc.Core.csproj">
+    <Platform Project="Any CPU" />
+  </Project>
+  <Project Path="DevTunnelSvc/Linux/DevTunnelSvc.Linux.csproj">
+    <Platform Project="Any CPU" />
+    <Build Solution="*|Windows" Project="false" />
+  </Project>
+  <Project Path="DevTunnelSvc/Windows/DevTunnelSvc.Windows.csproj">
+    <Platform Project="Any CPU" />
+    <Build Solution="*|Linux" Project="false" />
+  </Project>
+  <Project Path="DevTunnelSvc.Tests/DevTunnelSvc.Tests.csproj">
+    <Platform Solution="*|Windows" Project="Windows" />
+    <Platform Solution="*|Linux" Project="Linux" />
+  </Project>
 </Solution>

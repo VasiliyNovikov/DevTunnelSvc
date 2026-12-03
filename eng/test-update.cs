@@ -1,6 +1,7 @@
 #!/usr/bin/env dotnet
 #:property PublishAot=false
 #:include FixtureFiles.cs
+#:include Repository.cs
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
@@ -15,7 +16,7 @@ if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture is no
 }
 
 var rid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64";
-var fixture = Path.GetFullPath(Path.Combine((string)AppContext.GetData("EntryPointFileDirectoryPath")!, "..", "DevTunnelSvc", "DevTunnelSvc.csproj"));
+var fixture = Repository.Project("Windows");
 var work = Directory.CreateTempSubdirectory("devtunnel-update-smoke-");
 try
 {

@@ -89,7 +89,7 @@ internal sealed partial class NotificationArea : IDisposable
 
     private void Post(Action action) => thread.Post(_ => { if (IsActive) action(); }, null);
 
-    private bool TryNotifyUpToDate() => IsActive && tryShowToast(shell, TrayUpdate.Caption, ReleaseUpdate.UpToDate(Program.Version));
+    private bool TryNotifyUpToDate() => IsActive && tryShowToast(shell, TrayUpdate.Caption, ReleaseUpdate.UpToDate(CliApplication.Version));
 
     internal void NotifyUpToDate()
     {

@@ -8,25 +8,6 @@ internal static class LoginClipboard
 {
     private static readonly UTF8Encoding Utf8WithoutBom = new(false);
 
-    public static Task<bool> TryCopyAsync(string userCode, CancellationToken ct) =>
-        TryCopyAsync(userCode, SelectWriters(OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable), TimeSpan.FromSeconds(2), ct);
-
-    internal static IEnumerable<ProcessStartInfo> SelectWriters(bool windows, Func<string, string?> environment)
-    {
-        if (windows)
-        {
-            yield return new(Path.Combine(Environment.SystemDirectory, "clip.exe"));
-            yield break;
-        }
-        if (!string.IsNullOrWhiteSpace(environment("WAYLAND_DISPLAY")))
-            yield return new("wl-copy", (string[])["--type", "text/plain"]);
-        if (!string.IsNullOrWhiteSpace(environment("DISPLAY")))
-        {
-            yield return new("xclip", (string[])["-selection", "clipboard", "-in"]);
-            yield return new("xsel", (string[])["--clipboard", "--input"]);
-        }
-    }
-
     internal static async Task<bool> TryCopyAsync(string userCode, IEnumerable<ProcessStartInfo> writers, TimeSpan timeout, CancellationToken ct)
     {
         foreach (var writer in writers)

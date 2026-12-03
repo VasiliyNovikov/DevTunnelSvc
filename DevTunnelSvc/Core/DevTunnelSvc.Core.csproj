@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <!-- Both native hosts ship as devtunnelsvc; the core is an implementation library, not a public SDK. -->
+    <InternalsVisibleTo Include="devtunnelsvc" />
+    <!-- The SDK's minimum WebUtilities version has a published security advisory. -->
+    <PackageReference Include="Microsoft.AspNetCore.WebUtilities" />
+    <PackageReference Include="Microsoft.DevTunnels.Connections" />
+    <PackageReference Include="System.CommandLine" />
+  </ItemGroup>
+</Project>

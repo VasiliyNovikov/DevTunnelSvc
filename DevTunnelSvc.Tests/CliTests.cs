@@ -1,4 +1,6 @@
 ﻿using System.Reflection;
+using DevTunnelSvc.Auth;
+using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 
@@ -29,7 +31,7 @@ public sealed class CliTests
     {
         var result = await Cli.CaptureAsync(["--version"]);
 
-        var expected = typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+        var expected = typeof(CliApplication).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
         Assert.AreEqual(0, result.Code);
         Assert.AreEqual(expected + Environment.NewLine, result.Output);
         Assert.IsEmpty(result.Error);
@@ -294,6 +296,11 @@ public sealed class CliTests
 // Tests reach the CLI only through these defaults, which never touch the developer's real service or desktop.
 internal static class Cli
 {
+#if WINDOWS
+    internal static readonly CredentialProtection Credentials = new WindowsPlatform().Credentials;
+#else
+    internal static readonly CredentialProtection Credentials = new LinuxPlatform("unused", (_, _) => throw new AssertFailedException("Unexpected systemctl.")).Credentials;
+#endif
     internal static readonly AutoUpdateActions NoBackgroundUpdates = new(() => throw new AssertFailedException("Unexpected auto-update opt-in."),
         _ => throw new AssertFailedException("Unexpected release poll."), (_, _) => throw new AssertFailedException("Unexpected updater."), Task.Delay);
     internal static readonly LocalActions NoLocalActions = new(
@@ -305,7 +312,7 @@ internal static class Cli
 
     internal static Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
         Func<Request, CancellationToken, Task<string>>? send = null, LocalActions? actions = null, TextReader? input = null) =>
-        Program.RunAsync(args, input ?? TextReader.Null, output, error, send ?? ((_, _) => throw new AssertFailedException("Unexpected service request.")),
+        CliApplication.RunAsync(args, input ?? TextReader.Null, output, error, send ?? ((_, _) => throw new AssertFailedException("Unexpected service request.")),
             actions ?? NoLocalActions);
 
     internal static async Task<(int Code, string Output, string Error)> CaptureAsync(string[] args, Func<Request, CancellationToken, Task<string>>? send = null)

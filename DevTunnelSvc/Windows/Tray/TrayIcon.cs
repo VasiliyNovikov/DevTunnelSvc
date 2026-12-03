@@ -11,8 +11,13 @@ internal sealed class TrayIcon : IDisposable
     private readonly Task<int> pump;
     private int disposed;
 
-    internal TrayIcon(string pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped)
-        : this(pipe, log, queries, stopped, "DevTunnelSvc", TrayMenu.LaunchUpdater, ShellIconData.TryShowToast, (icon, _, _) => icon.Show()) { }
+    internal TrayIcon(string pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped, Action requirePublished)
+        : this(pipe, log, queries, stopped, "DevTunnelSvc", tag =>
+        {
+            requirePublished();
+            return TrayMenu.StartWorker(ServiceLifetime.ApplicationExecutable(), Environment.ProcessId, tag, Process.Start);
+        }, ShellIconData.TryShowToast, (icon, _, _) => icon.Show())
+    { }
 
     internal TrayIcon(string pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
         string title, Func<string, Process> launchUpdate, Func<ShellIconData, string, string, bool> tryShowToast,

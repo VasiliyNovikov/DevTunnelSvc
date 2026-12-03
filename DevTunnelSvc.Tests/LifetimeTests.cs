@@ -42,17 +42,17 @@ public sealed class LifetimeTests : IDisposable
         using var pipe = new TestPipe(10);
         using var log = new StringWriter();
         using var owner = new MemoryStream();
-        var run = ServiceLifetime.RunAsync(log, pipe.Name, directory.FullName, Cli.NoBackgroundUpdates, pipe.Token, (name, _, _, _) => { Assert.AreEqual(pipe.Name, name); return owner; });
+        var run = RunService(pipe, (name, _, _, _) => { Assert.AreEqual(pipe.Name, name); return owner; }, log);
         try
         {
             Assert.Contains("signed out", await pipe.SendAsync(new("status")));
-            await Assert.ThrowsExactlyAsync<IOException>(() => ServiceLifetime.RunAsync(log, pipe.Name, directory.FullName, Cli.NoBackgroundUpdates, pipe.Token));
+            await Assert.ThrowsExactlyAsync<IOException>(() => RunService(pipe, log: log));
             Assert.IsTrue(owner.CanWrite);
             Assert.Contains("stopping", await pipe.SendAsync(new("shutdown")));
             await run;
             Assert.IsFalse(owner.CanWrite);
             var history = File.ReadAllText(Path.Combine(directory.FullName, "app.log"));
-            Assert.Contains($"[service] Starting DevTunnelSvc {Program.Version}.", history);
+            Assert.Contains($"[service] Starting DevTunnelSvc {CliApplication.Version}.", history);
             Assert.Contains("Control pipe ready.", history);
             Assert.Contains("Service failed: IOException", history);
             Assert.Contains("Service stopped.", history);
@@ -70,8 +70,8 @@ public sealed class LifetimeTests : IDisposable
         await pipe.StopAsync(run).WaitAsync(TimeSpan.FromSeconds(3));
     }
 
-    private Task RunService(TestPipe pipe, TrayLifetime.Factory? tray = null) =>
-        ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, directory.FullName, Cli.NoBackgroundUpdates, pipe.Token, tray);
+    private Task RunService(TestPipe pipe, TrayLifetime.Factory? tray = null, TextWriter? log = null) =>
+        ServiceLifetime.RunAsync(log ?? TextWriter.Null, pipe.Name, directory.FullName, Cli.NoBackgroundUpdates, Cli.Credentials, pipe.Token, tray);
 
     [TestMethod]
     [DataRow(false)]
@@ -82,7 +82,7 @@ public sealed class LifetimeTests : IDisposable
         async Task RunOnce(Func<Task> commands, bool cancel = false)
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(pipe.Token);
-            var service = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, directory.FullName, Cli.NoBackgroundUpdates, stop.Token);
+            var service = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, directory.FullName, Cli.NoBackgroundUpdates, Cli.Credentials, stop.Token);
             try
             {
                 await commands();
@@ -125,28 +125,6 @@ public sealed class LifetimeTests : IDisposable
         }
         else await service.WaitAsync(pipe.Token);
         Assert.IsFalse(owner.CanWrite);
-    }
-
-    [TestMethod]
-    public async Task LinuxInstallRegistersTheQuotedExecutableInTheUserManager()
-    {
-        var config = Directory.CreateTempSubdirectory("devtunnel-userunit-");
-        try
-        {
-            List<string> calls = [];
-            await ServiceLifetime.InstallAsync("/home/me/apps/dev tunnel", config.FullName, null, (args, _) =>
-            {
-                calls.Add(string.Join(' ', args));
-                return Task.CompletedTask;
-            }, CancellationToken.None);
-            var unit = await File.ReadAllTextAsync(Path.Combine(config.FullName, "systemd", "user", "devtunnelsvc.service"));
-            Assert.Contains("ExecStart=\"/home/me/apps/dev tunnel\" run", unit);
-            Assert.Contains("Restart=on-failure", unit);
-            Assert.AreEqual("daemon-reload;enable devtunnelsvc.service", string.Join(';', calls));
-            await Assert.ThrowsExactlyAsync<IOException>(() => ServiceLifetime.InstallLinuxAsync("/bin/new", config.FullName,
-                (_, _) => throw new IOException("systemd not available"), CancellationToken.None));
-        }
-        finally { config.Delete(true); }
     }
 
     [TestMethod]

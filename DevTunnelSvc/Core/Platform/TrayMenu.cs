@@ -61,7 +61,7 @@ internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries
                     local => openManage(local, (request, refresh, closed) => SubmitMappingChange(request, refresh, closed, ct)), ct);
                 break;
             case Command.About:
-                show(new("About DevTunnelSvc", $"DevTunnelSvc {Program.Version}\r\n\r\nHosts and forwards Microsoft Dev Tunnels for your Windows user."));
+                show(new("About DevTunnelSvc", $"DevTunnelSvc {CliApplication.Version}\r\n\r\nHosts and forwards Microsoft Dev Tunnels for your Windows user."));
                 break;
             case Command.Exit:
                 exit();
@@ -121,12 +121,6 @@ internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries
         updater?.Dispose();
         updater = null;
         updater = launchUpdate(latest);
-    }
-
-    internal static Process LaunchUpdater(string tag)
-    {
-        Program.RequireSingleFileUpdate();
-        return StartWorker(ServiceLifetime.ApplicationExecutable(), Environment.ProcessId, tag, Process.Start);
     }
 
     internal static Process StartWorker(string executable, int servicePid, string tag, Func<ProcessStartInfo, Process?> start)

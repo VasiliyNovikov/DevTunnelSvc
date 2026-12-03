@@ -49,7 +49,7 @@ public sealed class TrayMenuTests
         await menu.SelectAsync(TrayMenu.Command.About, CancellationToken.None);
         var about = dialogs.Single();
         Assert.AreEqual("About DevTunnelSvc", about.Title);
-        Assert.Contains(Program.Version, about.Text);
+        Assert.Contains(CliApplication.Version, about.Text);
         Assert.Contains("Microsoft Dev Tunnels", about.Text);
         Assert.IsFalse(about.Scrollable);
         await menu.SelectAsync(TrayMenu.Command.Exit, CancellationToken.None);
@@ -63,7 +63,7 @@ public sealed class TrayMenuTests
         var state = Directory.CreateTempSubdirectory("devtunnel-tray-consent-");
         using var pipe = new TestPipe(8);
         var actions = Cli.NoBackgroundUpdates with { RequireSupported = () => { }, FindNewer = _ => Task.FromResult<ReleaseInfo?>(null) };
-        var server = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, state.FullName, actions, pipe.Token);
+        var server = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, state.FullName, actions, Cli.Credentials, pipe.Token);
         try
         {
             using var menu = Menu(pipe.Name, () => Assert.Fail(), _ => Assert.Fail(), _ => { });

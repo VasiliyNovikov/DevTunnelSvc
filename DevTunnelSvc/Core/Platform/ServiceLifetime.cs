@@ -1,0 +1,62 @@
+using System.Diagnostics;
+using DevTunnelSvc.Auth;
+using DevTunnelSvc.Service;
+using DevTunnelSvc.Updates;
+using Microsoft.Win32.SafeHandles;
+
+namespace DevTunnelSvc.Platform;
+
+internal static class ServiceLifetime
+{
+    internal static async Task RunAsync(TextWriter log, string name, string stateDirectory, AutoUpdateActions backgroundUpdates,
+        CredentialProtection credentials, CancellationToken ct, TrayLifetime.Factory? createTray = null,
+        Func<CancellationTokenSource, IDisposable?>? registerShutdown = null)
+    {
+        var events = new AppLog(stateDirectory, "service", log.WriteLine);
+        events.Write($"Starting DevTunnelSvc {CliApplication.Version}.");
+        try
+        {
+            using var instance = InstanceLease.Acquire(stateDirectory);
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var term = registerShutdown?.Invoke(lifetime);
+            await ServiceHost.RunAsync(name, stateDirectory, log, events.Write, backgroundUpdates, credentials, createTray, lifetime);
+        }
+        catch (Exception ex) { events.Write($"Service failed: {AppLog.ErrorCode(ex)}"); throw; }
+        events.Write("Service stopped.");
+    }
+
+    internal static async Task<string> StartAsync(bool checkExisting, Func<CancellationToken, Task<string>> status,
+        Func<CancellationToken, Task> launch, CancellationToken ct)
+    {
+        if (checkExisting)
+        {
+            try { return await status(ct); }
+            catch (IOException ex) when (ex.InnerException is TimeoutException) { /* Launch if the service is not listening. */ }
+        }
+        await launch(ct);
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return await status(ct); }
+            catch (IOException ex) when (ex.InnerException is TimeoutException && attempt < 4)
+            {
+                await Task.Delay(150, ct);
+            }
+        }
+    }
+
+    internal static string ApplicationExecutable() => RequireExecutable(Environment.ProcessPath);
+
+    internal static string RequireExecutable(string? executable)
+    {
+        var path = executable ?? throw new InvalidOperationException("Executable path unavailable.");
+        if (string.Equals(Path.GetFileNameWithoutExtension(path), "dotnet", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Use the published devtunnelsvc executable for this command.");
+        return path;
+    }
+
+    internal static async Task<int> ExitCodeAsync(ProcessStartInfo info, CancellationToken ct)
+    {
+        using var process = SafeProcessHandle.Start(info);
+        return (await process.WaitForExitAsync(ct)).ExitCode;
+    }
+}

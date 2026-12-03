@@ -125,7 +125,7 @@ public sealed class AutoUpdateTests : IDisposable
         }
         var pipe = $"devtunnel-auto-{Guid.NewGuid():N}";
         var actions = new AutoUpdateActions(() => { }, LateRelease, (_, _) => { launched = true; return Task.CompletedTask; }, Task.Delay);
-        var service = ServiceLifetime.RunAsync(TextWriter.Null, pipe, state.FullName, actions, limit.Token);
+        var service = ServiceLifetime.RunAsync(TextWriter.Null, pipe, state.FullName, actions, Cli.Credentials, limit.Token);
         Task<string> Request(Request request, CancellationToken ct) => Control.SendAsync(request, pipe, ct);
         Task<string> Apply(int pid) => new UpdateHandoff(Request, () => throw new AssertFailedException("Unexpected service start."), AutoServicePid: pid)
             .ApplyAsync(NewRelease.TagName, _ => throw new AssertFailedException("Unexpected install."), limit.Token);

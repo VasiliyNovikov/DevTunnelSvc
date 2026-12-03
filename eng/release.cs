@@ -24,7 +24,7 @@ var staging = Directory.CreateTempSubdirectory("devtunnelsvc-release-");
 try
 {
     var publishDir = Path.Combine(staging.FullName, "publish");
-    string[] publishArgs = ["publish", Path.Combine(root, "DevTunnelSvc", "DevTunnelSvc.csproj"),
+    string[] publishArgs = ["publish", Repository.Project(Repository.NativeHost),
         "-c", "Release", "-r", rid, "--self-contained", "true", $"-p:Version={version}", "-o", publishDir];
     var publish = Process.Run(new ProcessStartInfo("dotnet", publishArgs) { WorkingDirectory = root });
     if (publish.ExitCode != 0)

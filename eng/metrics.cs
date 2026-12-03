@@ -11,7 +11,7 @@ using Microsoft.CodeAnalysis.CodeMetrics;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.MSBuild;
 
-var projectFile = Path.Combine(Repository.Root, "DevTunnelSvc", "DevTunnelSvc.csproj");
+var projectFile = Repository.Project(Repository.NativeHost);
 var report = Repository.ReportPath("metrics");
 File.Delete(report);
 var maxSourceLines = Repository.Threshold("maxMethodSourceLines");
@@ -23,24 +23,11 @@ if (build.ExitCode != 0)
     return build.ExitCode;
 
 using var workspace = MSBuildWorkspace.Create(new Dictionary<string, string> { ["Configuration"] = "Release" });
-var project = await workspace.OpenProjectAsync(projectFile);
-var compilation = await project.GetCompilationAsync() ?? throw new InvalidDataException("No production compilation.");
-var errors = workspace.Diagnostics.Where(d => d.Kind == WorkspaceDiagnosticKind.Failure).Select(d => d.Message)
-    .Concat(compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.ToString())).ToArray();
-if (errors.Length != 0)
-    throw new InvalidDataException(string.Join(Environment.NewLine, errors));
-
-var sources = project.Documents.Select(d => d.FilePath).ToHashSet(StringComparer.Ordinal);
-// The XAML compiler adds its generated files as ordinary MSBuildWorkspace documents.
-var obj = Path.Combine(Path.GetDirectoryName(projectFile)!, "obj") + Path.DirectorySeparatorChar;
-bool IsXamlOutput(SyntaxTree tree) => tree.FilePath.StartsWith(obj, StringComparison.OrdinalIgnoreCase) &&
-    (tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) || tree.FilePath.EndsWith(".g.i.cs", StringComparison.Ordinal));
-var tree = await CodeAnalysisMetricData.ComputeAsync(new CodeMetricsAnalysisContext(compilation, CancellationToken.None));
-var symbols = Walk(tree).Where(m => !m.Symbol.IsImplicitlyDeclared && m.Symbol.DeclaringSyntaxReferences.Any(r =>
-    sources.Contains(r.SyntaxTree.FilePath) && !IsXamlOutput(r.SyntaxTree) &&
-    compilation.Options.SyntaxTreeOptionsProvider?.IsGenerated(r.SyntaxTree, CancellationToken.None) != GeneratedKind.MarkedGenerated &&
-    // A primary constructor's reported source span is the entire type.
-    !(m.Symbol is IMethodSymbol && r.GetSyntax() is TypeDeclarationSyntax))).ToArray();
+var host = await workspace.OpenProjectAsync(projectFile);
+var core = host.Solution.Projects.Single(p => p.FilePath == Repository.Project("Core"));
+var symbols = (await MeasureAsync(core)).Concat(await MeasureAsync(host)).ToArray();
+var failuresToLoad = workspace.Diagnostics.Where(d => d.Kind == WorkspaceDiagnosticKind.Failure).Select(d => d.Message).ToArray();
+if (failuresToLoad.Length != 0) throw new InvalidDataException(string.Join(Environment.NewLine, failuresToLoad));
 var types = symbols.Where(m => m.Symbol is INamedTypeSymbol)
     .Select(m => new { Name = m.Symbol.ToDisplayString(), Coupling = m.CoupledNamedTypes.Count, m.DepthOfInheritance }).ToArray();
 var methods = symbols.Where(m => m.Symbol is IMethodSymbol)
@@ -54,6 +41,24 @@ var failures = methods.Where(m => m.SourceLines > maxSourceLines || m.Executable
 foreach (var method in failures)
     Console.Error.WriteLine($"{method.Name}: {method.SourceLines}/{maxSourceLines} source lines, {method.ExecutableLines}/{maxExecutableLines} executable lines.");
 return failures.Length == 0 ? 0 : 1;
+
+static async Task<CodeAnalysisMetricData[]> MeasureAsync(Project project)
+{
+    var compilation = await project.GetCompilationAsync() ?? throw new InvalidDataException($"No compilation for {project.Name}.");
+    var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+    if (errors.Length != 0) throw new InvalidDataException(string.Join(Environment.NewLine, errors.Select(d => d.ToString())));
+    var sources = project.Documents.Select(d => d.FilePath).ToHashSet(StringComparer.Ordinal);
+    // The XAML compiler adds its generated files as ordinary MSBuildWorkspace documents.
+    var obj = Path.Combine(Path.GetDirectoryName(project.FilePath!)!, "obj") + Path.DirectorySeparatorChar;
+    bool IsXamlOutput(SyntaxTree tree) => tree.FilePath.StartsWith(obj, StringComparison.OrdinalIgnoreCase) &&
+        (tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) || tree.FilePath.EndsWith(".g.i.cs", StringComparison.Ordinal));
+    var tree = await CodeAnalysisMetricData.ComputeAsync(new CodeMetricsAnalysisContext(compilation, CancellationToken.None));
+    return Walk(tree).Where(m => !m.Symbol.IsImplicitlyDeclared && m.Symbol.DeclaringSyntaxReferences.Any(r =>
+        sources.Contains(r.SyntaxTree.FilePath) && !IsXamlOutput(r.SyntaxTree) &&
+        compilation.Options.SyntaxTreeOptionsProvider?.IsGenerated(r.SyntaxTree, CancellationToken.None) != GeneratedKind.MarkedGenerated &&
+        // A primary constructor's reported source span is the entire type.
+        !(m.Symbol is IMethodSymbol && r.GetSyntax() is TypeDeclarationSyntax))).ToArray();
+}
 
 static IEnumerable<CodeAnalysisMetricData> Walk(CodeAnalysisMetricData node)
 {

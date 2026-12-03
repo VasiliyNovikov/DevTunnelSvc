@@ -7,58 +7,6 @@ namespace DevTunnelSvc.Tests;
 public sealed class PlatformTests
 {
     [TestMethod]
-    public void WindowsBrowserUsesTheRegisteredHttpsHandler()
-    {
-        var page = new Uri("https://github.com/login/device");
-        var launcher = LoginBrowser.SelectLauncher(page, true, _ => throw new AssertFailedException());
-        Assert.IsNotNull(launcher);
-        Assert.IsTrue(launcher.UseShellExecute);
-        Assert.AreEqual(page.AbsoluteUri, launcher.FileName);
-        Assert.IsEmpty(launcher.ArgumentList);
-    }
-
-    [TestMethod]
-    [DataRow(":0", null, null, "xdg-open")]
-    [DataRow(null, "wayland-0", null, "xdg-open")]
-    [DataRow(null, null, "/opt/browser bridge/open", "/opt/browser bridge/open")]
-    [DataRow(":0", null, "/opt/browser", "/opt/browser")]
-    [DataRow(null, null, null, null)]
-    public void LinuxBrowserUsesAnAvailableHandlerOrLeavesHeadlessLoginManual(string? x11, string? wayland, string? browser, string? expected)
-    {
-        var page = new Uri("https://github.com/login/device");
-        var launcher = LoginBrowser.SelectLauncher(page, false, key => key switch
-        {
-            "DISPLAY" => x11,
-            "WAYLAND_DISPLAY" => wayland,
-            "BROWSER" => browser,
-            _ => null
-        });
-        if (expected is null) { Assert.IsNull(launcher); return; }
-        Assert.IsNotNull(launcher);
-        Assert.AreEqual(expected, launcher.FileName);
-        Assert.AreEqual(page.AbsoluteUri, launcher.ArgumentList.Single());
-        Assert.IsFalse(launcher.UseShellExecute);
-    }
-
-    [TestMethod]
-    [DataRow(true, null, null, "clip.exe")]
-    [DataRow(false, null, "wayland-0", "wl-copy --type text/plain")]
-    [DataRow(false, ":0", null, "xclip -selection clipboard -in;xsel --clipboard --input")]
-    [DataRow(false, ":0", "wayland-0", "wl-copy --type text/plain;xclip -selection clipboard -in;xsel --clipboard --input")]
-    [DataRow(false, null, null, "")]
-    public void ClipboardTargetsTheDesktopClipboardOrSkipsHeadlessSessions(bool windows, string? x11, string? wayland, string expected)
-    {
-        var writers = LoginClipboard.SelectWriters(windows, key => key switch
-        {
-            "DISPLAY" => x11,
-            "WAYLAND_DISPLAY" => wayland,
-            _ => null
-        });
-        var commands = writers.Select(w => string.Join(' ', w.ArgumentList.Prepend(Path.GetFileName(w.FileName))));
-        Assert.AreEqual(expected, string.Join(';', commands));
-    }
-
-    [TestMethod]
     public async Task ClipboardFallsBackAndSendsOnlyTheUserCodeEvenToANoisyWriter()
     {
         var dir = Directory.CreateTempSubdirectory("devtunnel-clipboard-");
@@ -92,67 +40,14 @@ public sealed class PlatformTests
     }
 
     [TestMethod]
-    public async Task WindowsStartupUsesTheSignedInSessionAndLinuxUsesTheUserUnit()
-    {
-        const string exe = @"C:\User Programs\devtunnelsvc.exe";
-        var ct = CancellationToken.None;
-        var registration = "";
-        var result = await ServiceLifetime.InstallAsync(exe, "unused", (name, value) => registration = $"{name}={value}",
-            (_, _) => throw new AssertFailedException(), ct);
-        Assert.AreEqual($"DevTunnelSvc=\"{exe}\" start", registration);
-        Assert.Contains("devtunnelsvc start", result);
-        ProcessStartInfo? launched = null;
-        await ServiceLifetime.LaunchAsync(exe, i => launched = i, (_, _) => throw new AssertFailedException(), ct);
-        Assert.IsNotNull(launched);
-        Assert.AreEqual(exe, launched.FileName);
-        Assert.AreEqual("run", launched.ArgumentList.Single());
-        Assert.IsTrue(launched.UseShellExecute);
-        Assert.AreEqual(ProcessWindowStyle.Hidden, launched.WindowStyle);
-        var unit = "";
-        await ServiceLifetime.LaunchAsync(null, _ => throw new AssertFailedException(), (args, _) =>
-        {
-            unit = string.Join(' ', args);
-            return Task.CompletedTask;
-        }, ct);
-        Assert.AreEqual("start devtunnelsvc.service", unit);
-    }
-
-    [TestMethod]
-    public async Task SystemctlFailureIsReportedWithItsOperationAndExitCode()
-    {
-        var exit = 0;
-        Task<int> Run(ProcessStartInfo i, CancellationToken _)
-        {
-            Assert.AreEqual("systemctl", i.FileName);
-            Assert.AreEqual("--user enable devtunnelsvc.service", string.Join(' ', i.ArgumentList));
-            return Task.FromResult(exit);
-        }
-        await ServiceLifetime.SystemctlAsync(["enable", "devtunnelsvc.service"], Run, CancellationToken.None);
-        exit = 17;
-        var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => ServiceLifetime.SystemctlAsync(["enable", "devtunnelsvc.service"], Run, CancellationToken.None));
-        Assert.Contains("enable", failure.Message);
-        Assert.Contains("17", failure.Message);
-    }
-
-    [TestMethod]
     public async Task AutomaticWorkerEscapesTheServiceLifetimeAndReportsLaunchFailure()
     {
-        const string exe = "/home/a $user/dev tunnel";
-        var linux = AutoUpdateLauncher.LinuxWorker(exe, "42", "/custom data", "/custom tmp");
-        Assert.AreEqual("systemd-run", linux.FileName);
-        CollectionAssert.AreEqual(new[] { "--user", "--quiet", "--collect", "--unit=devtunnelsvc-auto-update", "--setenv=XDG_DATA_HOME=/custom data",
-            "--setenv=TMPDIR=/custom tmp", "--", exe, "__auto-update", "42" }, linux.ArgumentList.ToArray());
-        var windows = AutoUpdateLauncher.WindowsWorker(exe, "42");
-        Assert.AreEqual(exe, windows.FileName);
-        Assert.IsTrue(windows.StartDetached);
-        Assert.AreEqual("__auto-update,42", string.Join(',', windows.ArgumentList));
-
         var rejected = ExitWithSeven();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => AutoUpdateLauncher.LaunchAsync(rejected, limit.Token));
         Assert.Contains("exit 7", error.Message);
         await limit.CancelAsync();
-        await Assert.ThrowsAsync<OperationCanceledException>(() => AutoUpdateLauncher.LaunchAsync(windows, limit.Token));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => AutoUpdateLauncher.LaunchAsync(rejected, limit.Token));
     }
 
     internal static ProcessStartInfo ExitWithSeven() => OperatingSystem.IsWindows()

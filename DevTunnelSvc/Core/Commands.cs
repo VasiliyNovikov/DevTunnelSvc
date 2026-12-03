@@ -15,11 +15,8 @@ internal sealed record LocalActions(
     Func<UpdateOptions, CancellationToken, Task<string>> Update,
     Func<CancellationToken, Task<string>> Start,
     Func<CancellationToken, Task<string>> Install,
-    Func<TextWriter, CancellationToken, Task> Run)
-{
-    public static LocalActions Default { get; } = new(Program.LoginAsync, Program.UpdateAsync,
-        ServiceLifetime.StartAsync, ServiceLifetime.InstallAsync, ServiceLifetime.RunAsync);
-}
+    Func<TextWriter, CancellationToken, Task> Run,
+    Command? PlatformCommand = null);
 
 internal sealed class Commands(TextReader input, TextWriter output, TextWriter error, Func<Request, CancellationToken, Task<string>> send, LocalActions localActions)
 {
@@ -39,9 +36,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         root.Subcommands.Add(Update());
         root.Subcommands.Add(AutoUpdate());
         root.Subcommands.Add(AutoUpdateWorker());
-#if WINDOWS
-        root.Subcommands.Add(TrayUpdateCommand());
-#endif
+        if (localActions.PlatformCommand is { } command) root.Subcommands.Add(command);
         var parsed = root.Parse(args);
         if (parsed.Errors.Count != 0)
         {
@@ -56,21 +51,6 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
             ProcessTerminationTimeout = TimeSpan.FromSeconds(30)
         });
     }
-
-#if WINDOWS
-    private static Command TrayUpdateCommand()
-    {
-        var pid = new Argument<int>("service-pid");
-        var selected = new Argument<string?>("selected-version") { Arity = ArgumentArity.ZeroOrOne };
-        var command = new Command(TrayMenu.UpdateWorker) { Hidden = true };
-        var tag = WorkerTagOption();
-        command.Arguments.Add(pid);
-        command.Arguments.Add(selected);
-        command.Options.Add(tag);
-        command.SetAction((r, ct) => TrayUpdateUI.FromTrayAsync(r.GetRequiredValue(pid), r.GetValue(selected), r.GetValue(tag), ct));
-        return command;
-    }
-#endif
 
     private Command AutoUpdate()
     {
@@ -105,7 +85,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         return command;
     }
 
-    private static Option<string?> WorkerTagOption() => new(UpdateWorker.TagOption) { Hidden = true };
+    internal static Option<string?> WorkerTagOption() => new(UpdateWorker.TagOption) { Hidden = true };
 
     private Command Create()
     {

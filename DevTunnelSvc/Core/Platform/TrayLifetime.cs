@@ -11,11 +11,6 @@ internal sealed class TrayLifetime : IDisposable
     private readonly IDisposable? tray;
 
     internal delegate IDisposable Factory(string pipeName, Action<string> writeEvent, TrayQueries queries, Action<Exception?> stopped);
-#if WINDOWS
-    internal static Factory ForCurrentPlatform => static (pipe, log, queries, stopped) => new TrayIcon(pipe, log, queries, stopped);
-#else
-    internal static Factory? ForCurrentPlatform => null;
-#endif
 
     internal TrayLifetime(string pipeName, Action<string> writeEvent, TrayQueries queries, Factory? create) =>
         tray = create?.Invoke(pipeName, writeEvent, queries, e => stopped.TrySetResult(e));

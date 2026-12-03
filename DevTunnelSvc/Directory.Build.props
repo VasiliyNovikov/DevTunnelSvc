@@ -1,0 +1,27 @@
+<Project>
+  <Import Project="..\Directory.Build.props" />
+  <PropertyGroup>
+    <RootNamespace>DevTunnelSvc</RootNamespace>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(MSBuildProjectName)' != 'DevTunnelSvc.Core'">
+    <OutputType>Exe</OutputType>
+    <AssemblyName>devtunnelsvc</AssemblyName>
+    <PackageId>$(MSBuildProjectName)</PackageId>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(OutputType)' == 'Exe' and '$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(WindowsFixture)' != ''">
+    <BaseIntermediateOutputPath>obj\fixtures\$(WindowsFixture)\</BaseIntermediateOutputPath>
+    <BaseOutputPath>bin\fixtures\$(WindowsFixture)\</BaseOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj\**;bin\**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DevTunnelSvc.Tests" />
+  </ItemGroup>
+</Project>

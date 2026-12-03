@@ -4,11 +4,13 @@ using DevTunnelSvc.Service;
 
 namespace DevTunnelSvc.Auth;
 
-internal sealed class CredentialFile(string stateDirectory)
+internal sealed record CredentialProtection(string FileName, Func<byte[], byte[]> Protect, Func<byte[], byte[]> Unprotect);
+
+internal sealed class CredentialFile(string stateDirectory, CredentialProtection protection)
 {
     private const int MaxSize = 64 * 1024;
     private readonly string directory = Path.Combine(stateDirectory, "auth");
-    internal string FilePath => Path.Combine(directory, OperatingSystem.IsWindows() ? "github.dpapi" : "github.json");
+    internal string FilePath => Path.Combine(directory, protection.FileName);
 
     internal GitHubCredential? Read()
     {
@@ -36,7 +38,7 @@ internal sealed class CredentialFile(string stateDirectory)
         var json = JsonSerializer.SerializeToUtf8Bytes(credential, LoginJson.Default.GitHubCredential);
         try
         {
-            var bytes = OperatingSystem.IsWindows() ? ProtectedData.Protect(json, null, DataProtectionScope.CurrentUser) : json;
+            var bytes = protection.Protect(json);
             if (bytes.Length > MaxSize) throw new InvalidDataException("Credential exceeds the storage limit.");
             StateFile.WriteAtomically(FilePath, bytes);
         }
@@ -51,11 +53,11 @@ internal sealed class CredentialFile(string stateDirectory)
         finally { File.Delete(FilePath + ".pending"); }
     }
 
-    private static GitHubCredential Decode(byte[] stored)
+    private GitHubCredential Decode(byte[] stored)
     {
         try
         {
-            var json = OperatingSystem.IsWindows() ? ProtectedData.Unprotect(stored, null, DataProtectionScope.CurrentUser) : stored;
+            var json = protection.Unprotect(stored);
             try
             {
                 var result = JsonSerializer.Deserialize(json, LoginJson.Default.GitHubCredential) ?? throw new JsonException();

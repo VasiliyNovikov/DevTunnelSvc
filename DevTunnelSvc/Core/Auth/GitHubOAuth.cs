@@ -28,7 +28,7 @@ internal sealed class SignInExpiredException() : InvalidOperationException("Save
 internal static class GitHubOAuth
 {
     private static readonly Uri TokenEndpoint = new("https://github.com/login/oauth/access_token");
-    internal static HttpClient CreateClient() => new() { DefaultRequestHeaders = { UserAgent = { new("DevTunnelSvc", Program.Version) } } };
+    internal static HttpClient CreateClient() => new() { DefaultRequestHeaders = { UserAgent = { new("DevTunnelSvc", CliApplication.Version) } } };
 
     internal static async Task<GitHubCredential> RefreshAsync(HttpClient http, string refreshToken, CancellationToken ct)
     {

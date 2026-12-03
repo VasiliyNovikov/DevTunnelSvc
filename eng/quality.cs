@@ -33,12 +33,13 @@ static int Coverage(string root)
         return tests;
 
     var coverage = XDocument.Load(cobertura).Root!;
-    if (!coverage.Descendants("package").Any(p => (string?)p.Attribute("name") == "devtunnelsvc" &&
-        p.Descendants("line").Any(line => (int)line.Attribute("hits")! > 0)))
-        throw new InvalidDataException("Cobertura did not measure the production assembly.");
+    foreach (var assembly in new[] { "devtunnelsvc", "DevTunnelSvc.Core" })
+        if (!coverage.Descendants("package").Any(p => (string?)p.Attribute("name") == assembly &&
+            p.Descendants("line").Any(line => (int)line.Attribute("hits")! > 0)))
+            throw new InvalidDataException($"Cobertura did not measure {assembly}.");
 
     var result = Dotnet(root, "tool", "run", "dotnet-crap", "--", "analyze",
-        Path.Combine("DevTunnelSvc", "DevTunnelSvc.csproj"), "--coverage", cobertura,
+        Repository.Source, "--coverage", cobertura,
         "--threshold", methodThreshold, "--output", crap);
     if (result != 0)
         return result;
@@ -52,29 +53,41 @@ static int Coverage(string root)
 static int Mutation(string root)
 {
     var output = Path.Combine(root, "artifacts", "mutation");
-    var json = Path.Combine(output, "reports", "mutation-report.json");
-    var html = Path.Combine(output, "reports", "mutation-report.html");
-    Directory.CreateDirectory(Path.GetDirectoryName(json)!);
-    File.Delete(json);
-    File.Delete(html);
-
     var baselineValid = Repository.Threshold("validMutants");
     var baselineDetected = Repository.Threshold("detectedMutants", baselineValid);
     // Stryker accepts only whole percentages and requires high >= low >= break.
     var percent = 100L * baselineDetected / baselineValid;
     var floor = percent.ToString(CultureInfo.InvariantCulture);
     var high = Math.Max(percent, Repository.Threshold("mutationReportHigh", 100)).ToString(CultureInfo.InvariantCulture);
-    var tests = Dotnet(Path.Combine(root, "DevTunnelSvc.Tests"), "tool", "run", "dotnet-stryker", "--",
-        "--skip-version-check", "--output", output, "--break-at", floor, "--threshold-low", floor, "--threshold-high", high);
-    if (tests != 0)
-        return tests;
-
-    if (new FileInfo(html).Length == 0)
-        throw new InvalidDataException("Stryker produced an empty HTML report.");
-    return CheckMutationScore(json, baselineDetected, baselineValid);
+    int detected = 0, valid = 0;
+    foreach (var component in new[] { "Core", Repository.NativeHost })
+    {
+        var directory = Path.Combine(output, component);
+        var json = Path.Combine(directory, "reports", "mutation-report.json");
+        var html = Path.ChangeExtension(json, "html");
+        Directory.CreateDirectory(Path.GetDirectoryName(json)!);
+        File.Delete(json);
+        File.Delete(html);
+        // The baseline applies to the combined production code, not to two independently rounded scores.
+        var tests = Dotnet(Path.Combine(root, "DevTunnelSvc.Tests"), "tool", "run", "dotnet-stryker", "--",
+            "--skip-version-check", "--project", Path.GetFileName(Repository.Project(component)), "--output", directory,
+            "--break-at", "0", "--threshold-low", floor, "--threshold-high", high);
+        if (tests != 0) return tests;
+        if (new FileInfo(html).Length == 0) throw new InvalidDataException($"Empty mutation report for {component}.");
+        var counts = CountMutants(json);
+        detected += counts.Detected;
+        valid += counts.Valid;
+    }
+    if ((long)detected * baselineValid < (long)baselineDetected * valid)
+    {
+        Console.Error.WriteLine($"Detected {detected}/{valid} valid mutants, below the {baselineDetected}/{baselineValid} baseline.");
+        return 1;
+    }
+    Console.WriteLine($"Detected {detected}/{valid} valid mutants (baseline {baselineDetected}/{baselineValid}).");
+    return 0;
 }
 
-static int CheckMutationScore(string json, int baselineDetected, int baselineValid)
+static (int Detected, int Valid) CountMutants(string json)
 {
     using var report = JsonDocument.Parse(File.ReadAllBytes(json));
     int totalKilled = 0, detected = 0, valid = 0;
@@ -95,14 +108,8 @@ static int CheckMutationScore(string json, int baselineDetected, int baselineVal
     }
 
     if (totalKilled == 0)
-        throw new InvalidDataException("No production mutant was killed; check mutation scope and test discovery.");
-    if ((long)detected * baselineValid < (long)baselineDetected * valid)
-    {
-        Console.Error.WriteLine($"Detected {detected}/{valid} valid mutants, below the {baselineDetected}/{baselineValid} baseline.");
-        return 1;
-    }
-    Console.WriteLine($"Detected {detected}/{valid} valid mutants (baseline {baselineDetected}/{baselineValid}).");
-    return 0;
+        throw new InvalidDataException($"No production mutant was killed in {json}; check mutation scope and test discovery.");
+    return (detected, valid);
 }
 
 static int Dotnet(string directory, params string[] arguments) =>

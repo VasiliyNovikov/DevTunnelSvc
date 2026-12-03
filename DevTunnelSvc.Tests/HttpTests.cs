@@ -101,11 +101,12 @@ public sealed class HttpTests
         using var output = new StringWriter();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var oauth = new DeviceLogin(http, (_, ct) => attempted.Task.WaitAsync(ct), async (_, ct) =>
+        var oauth = new DeviceLogin(http, (_, ct) => attempted.Task.WaitAsync(ct), async (page, ct) =>
         {
             var launcher = missingLauncher ? new ProcessStartInfo(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")))
                 : PlatformTests.ExitWithSeven();
-            try { await LoginBrowser.LaunchAsync(launcher, ct); }
+            var desktop = new LoginDesktop(_ => launcher, () => throw new AssertFailedException("Unexpected clipboard access."));
+            try { await desktop.OpenAsync(page, ct); }
             finally { attempted.SetResult(); }
         });
         Assert.AreEqual(new GitHubCredential("private-token"), await oauth.SignInAsync(output, limit.Token));
@@ -530,7 +531,7 @@ public sealed class HttpTests
         var asset = Package(replacement);
         var digest = validDigest ? Digest(asset) : "sha256:invalid";
         using var http = ReleaseClient(() => Metadata("v2.0.0", asset, digest), _ => Download(asset));
-        var server = force ? ServiceLifetime.RunAsync(TextWriter.Null, pipe, state, Cli.NoBackgroundUpdates, limit.Token) : Task.CompletedTask;
+        var server = force ? ServiceLifetime.RunAsync(TextWriter.Null, pipe, state, Cli.NoBackgroundUpdates, Cli.Credentials, limit.Token) : Task.CompletedTask;
         try
         {
             File.WriteAllText(installed, "original");

@@ -1,0 +1,11 @@
+<Project InitialTargets="RequireNativeSolutionPlatform">
+  <!-- WinUI's XAML compiler and systemd packaging run on their native platforms. -->
+  <PropertyGroup Condition="'$(Platform)' == ''">
+    <Platform Condition="'$(OS)' == 'Windows_NT'">Windows</Platform>
+    <Platform Condition="'$(OS)' != 'Windows_NT'">Linux</Platform>
+  </PropertyGroup>
+  <Target Name="RequireNativeSolutionPlatform" Condition="'$(Platform)' == 'Windows' or '$(Platform)' == 'Linux'">
+    <Error Condition="!$([MSBuild]::IsOSPlatform('$(Platform)'))"
+           Text="The $(Platform) solution configuration requires a $(Platform) host. Select the native configuration." />
+  </Target>
+</Project>

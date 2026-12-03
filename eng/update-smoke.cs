@@ -1,3 +1,4 @@
+using System.CommandLine;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -15,6 +16,7 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
 {
     private readonly string pipe = "DevTunnelSvc-smoke-" + Path.GetFileName(state);
     private readonly string image = Environment.ProcessPath!;
+    private readonly WindowsPlatform platform = new();
 
     internal async Task<int> RunAsync(string[] args)
     {
@@ -24,56 +26,46 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
             catch (IOException ex) when (ex.InnerException is TimeoutException) { return 1; }
         }
         if (args is ["start"] && File.Exists(Path.Combine(state, "reject-start"))) return 37;
-        if (args is [TrayMenu.UpdateWorker, var servicePid, ..])
-            return await SmokeTray.RunAsync(args, servicePid, http, Installation, state, token);
-        var update = new CliUpdate(http, DevTunnelSvc.Program.Version, Installation);
+        var update = new CliUpdate(http, CliApplication.Version, Installation);
         var actions = new LocalActions((_, _, _) => throw new NotSupportedException(), update.RunAsync, StartAsync,
-            _ => throw new NotSupportedException(), RunService);
-        return await DevTunnelSvc.Program.RunAsync(args, Console.In, Console.Out, Console.Error, Send, actions);
+            _ => throw new NotSupportedException(), RunService, SmokeTray.Command(http, Installation, state));
+        return await CliApplication.RunAsync(args, Console.In, Console.Out, Console.Error, Send, actions);
     }
 
     private Task<string> Send(Request request, CancellationToken ct) => Control.SendAsync(request, pipe, ct);
 
     private Task<string> StartAsync(CancellationToken ct) => ServiceLifetime.StartAsync(true, t => Send(new("status"), t),
-        t => ServiceLifetime.LaunchAsync(image, i => Process.Start(i)!.Dispose(), (_, _) => throw new NotSupportedException(), t), ct);
+        _ => WindowsPlatform.LaunchAsync(image, i => Process.Start(i)!.Dispose()), ct);
 
     private UpdateInstallation Installation()
     {
-        DevTunnelSvc.Program.RequireSingleFileUpdate();
+        new CliApplication(platform).RequireSingleFileUpdate();
         return new(image, state, pipe, ServiceLifetime.ExitCodeAsync, UpdateWorker.ParentClosed);
     }
 
     private async Task RunService(TextWriter log, CancellationToken ct)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, ct);
-        var background = new AutoUpdateActions(DevTunnelSvc.Program.RequireSingleFileUpdate,
-            t => new ReleaseUpdate(http).FindNewerAsync(DevTunnelSvc.Program.Version, t), (pid, t) => AutoUpdateLauncher.LaunchAsync(image, pid, t), Task.Delay);
-        await ServiceLifetime.RunAsync(log, pipe, state, background, lifetime.Token,
-            (name, writeEvent, queries, stopped) => new TrayIcon(name, writeEvent, queries, stopped,
-                "DevTunnelSvc update test", _ => throw new InvalidOperationException("Unexpected launch."), RecordToast, (_, _, _) => { }));
-    }
-
-    private bool RecordToast(ShellIconData _, string title, string text)
-    {
-        File.AppendAllText(Path.Combine(state, "toasts"), $"{Environment.ProcessId}|{title}|{text}\n");
-        return true;
+        var background = new AutoUpdateActions(new CliApplication(platform).RequireSingleFileUpdate,
+            t => new ReleaseUpdate(http).FindNewerAsync(CliApplication.Version, t),
+            (pid, t) => AutoUpdateLauncher.LaunchAsync(platform.AutoUpdateProcess(image, pid.ToString(CultureInfo.InvariantCulture)), t), Task.Delay);
+        await ServiceLifetime.RunAsync(log, pipe, state, background, platform.Credentials, lifetime.Token, SmokeTray.RecordNotifications(state));
     }
 }
 
 internal static class SmokeTray
 {
-    internal static Task<int> RunAsync(string[] args, string pid, HttpClient http, Func<UpdateInstallation> installation, string state, CancellationToken ct)
-    {
-        (string? Selected, string? Worker) versions = args switch
-        {
-            [_, _] => (null, null),
-            [_, _, var version] => (version, null),
-            [_, _, UpdateWorker.TagOption, var tag] => (null, tag),
-            _ => throw new ArgumentException("Invalid tray worker arguments.")
-        };
-        return TrayApplication.RunAsync(() => new TrayUpdateUI(http, installation, (content, action) => Inspect(state, content, action))
-            .RunAsync(int.Parse(pid, CultureInfo.InvariantCulture), versions.Selected, versions.Worker, ct));
-    }
+    internal static TrayLifetime.Factory RecordNotifications(string state) => (name, writeEvent, queries, stopped) =>
+        new TrayIcon(name, writeEvent, queries, stopped, "DevTunnelSvc update test", _ => throw new InvalidOperationException("Unexpected launch."),
+            (_, title, text) =>
+            {
+                File.AppendAllText(Path.Combine(state, "toasts"), $"{Environment.ProcessId}|{title}|{text}\n");
+                return true;
+            }, (_, _, _) => { });
+
+    internal static Command Command(HttpClient http, Func<UpdateInstallation> installation, string state) =>
+        TrayUpdateUI.Command((pid, selected, worker, ct) => TrayApplication.RunAsync(() =>
+            new TrayUpdateUI(http, installation, (content, action) => Inspect(state, content, action)).RunAsync(pid, selected, worker, ct)));
 
     private static Task<bool> Inspect(string state, TrayDialogContent content, string? action)
     {
