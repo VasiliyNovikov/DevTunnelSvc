@@ -23,20 +23,40 @@ internal static class UpdateWorker
         try
         {
             StateFile.EnsureDirectory(directory);
+            var succeeded = false;
             try
             {
                 File.Copy(installed, worker);
                 log.Write("Launching stable update worker.");
                 var result = await RunProcessAsync(new(worker, (string[])[.. arguments, TagOption, tag]), handledExitCode, ct);
-                log.Write(result.ExitCode == 0 ? "Update worker completed." : $"Update worker exit code: {result.ExitCode}.");
+                succeeded = result.ExitCode == 0;
+                log.Write(succeeded ? "Update worker completed." : $"Update worker exit code: {result.ExitCode}.");
                 return result;
             }
-            finally { File.Delete(worker); Directory.Delete(directory); }
+            finally { CleanUp(worker, succeeded, log, Thread.Sleep); }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             log.Write($"Update failed: {AppLog.ErrorCode(ex)}");
             throw new InvalidOperationException($"{AppLog.Detail(ex)}\nApplication log: {log.FilePath}", ex);
+        }
+    }
+
+    internal static void CleanUp(string worker, bool succeeded, AppLog log, Action<TimeSpan> wait)
+    {
+        try
+        {
+            for (var retry = 0; ; retry++)
+            {
+                try { File.Delete(worker); Directory.Delete(Path.GetDirectoryName(worker)!); return; }
+                // Windows can briefly retain a handle to the image even after the worker has exited.
+                catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020) && retry < 30) { wait(TimeSpan.FromMilliseconds(100)); }
+            }
+        }
+        catch (Exception ex) when (!succeeded && ex is IOException or UnauthorizedAccessException)
+        {
+            // Report the worker's original failure to the caller, not a secondary cleanup error.
+            log.Write($"Update worker cleanup failed: {AppLog.ErrorCode(ex)}");
         }
     }
 

@@ -137,6 +137,24 @@ public sealed class UpdateWorkerTests
         Path.Combine(installation.CreateSubdirectory($".devtunnelsvc-update-{Guid.NewGuid():N}").FullName, "installed");
 
     [TestMethod]
+    public void CleanupReportsPersistentErrorsWithoutMaskingAnExistingWorkerFailure()
+    {
+        var root = Directory.CreateTempSubdirectory("devtunnel-worker-cleanup-");
+        try
+        {
+            var worker = WorkerPath(root);
+            File.WriteAllText(worker + ".unrelated", "do not remove");
+            var log = new AppLog(root.FullName, "update", Assert.Fail);
+            void Clean(bool succeeded) => UpdateWorker.CleanUp(worker, succeeded, log, _ => Assert.Fail("Only retry sharing violations."));
+            Clean(false);
+            Assert.Contains("Update worker cleanup failed: IOException", File.ReadAllText(log.FilePath));
+            Assert.ThrowsExactly<IOException>(() => Clean(true));
+            Assert.IsTrue(File.Exists(worker + ".unrelated"));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task LosingTheCallerCancelsWorkButWaitsForRestartBeforeReturning()
     {
         var parent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

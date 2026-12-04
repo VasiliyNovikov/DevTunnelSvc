@@ -1,11 +1,26 @@
 using System.Diagnostics;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Tests;
 
 [TestClass]
 public sealed class WindowsUiTests
 {
+    [TestMethod]
+    public void CleanupWaitsForThePrivateWindowsImageToBeReleased()
+    {
+        var root = Directory.CreateTempSubdirectory("devtunnel-worker-image-");
+        try
+        {
+            var worker = UpdateWorkerTests.WorkerPath(root);
+            using var held = new FileStream(worker, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read);
+            UpdateWorker.CleanUp(worker, true, new AppLog(root.FullName, "update", Assert.Fail), _ => held.Dispose());
+            Assert.IsEmpty(root.GetDirectories());
+        }
+        finally { root.Delete(true); }
+    }
+
     [TestMethod]
     public void LoginUsesTheRegisteredHttpsHandlerAndSystemClipboard()
     {
