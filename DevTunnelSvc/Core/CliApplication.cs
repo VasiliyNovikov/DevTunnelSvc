@@ -50,13 +50,13 @@ internal sealed class CliApplication(IHostPlatform platform)
     private static readonly HttpClient Http = GitHubOAuth.CreateClient();
 
     // Only the native entry points call this overload. Test callers supply their own pipe and actions.
-    public Task<int> RunAsync(string[] args, TrayLifetime.Factory? createTray = null, Command? platformCommand = null)
+    public Task<int> RunAsync(string[] args, TrayLifetime.Factory? createTray = null, params Command[] platformCommands)
     {
         static Task<string> Send(Request request, CancellationToken ct) => Control.SendAsync(request, Control.PipeName, ct);
         var actions = new LocalActions(LoginAsync, UpdateAsync,
             ct => ServiceLifetime.StartAsync(platform.ProbeBeforeLaunch, t => Send(new("status"), t), platform.LaunchServiceAsync, ct), InstallAsync,
             (log, ct) => ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory, BackgroundUpdates, platform.Credentials,
-                ct, createTray, platform.RegisterShutdown), platformCommand);
+                ct, createTray, platform.RegisterShutdown), platformCommands);
         return RunAsync(args, Console.In, Console.Out, Console.Error, Send, actions);
     }
 
@@ -66,6 +66,8 @@ internal sealed class CliApplication(IHostPlatform platform)
         if (args is [] or ["-h"] or ["--help"])
         {
             output.WriteLine(Usage);
+            foreach (var command in actions.PlatformCommands.Where(c => !c.Hidden))
+                output.WriteLine($"  {command.Name,-32}{command.Description}");
             return 0;
         }
 

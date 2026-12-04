@@ -27,6 +27,26 @@ The installer adds `%LOCALAPPDATA%\Programs\DevTunnelSvc` to the current and per
 
 Rerunning the installer reuses a matching binary without interrupting mappings. For a newer version, use the [updater](#updates). Other install options: [coding agent](#install-with-a-coding-agent) or [manual download](#manual-download).
 
+### Windows PowerShell tab completion
+
+On Windows, `devtunnelsvc install` and every applied update install the `DevTunnelSvc.Completion` module for both **Windows PowerShell 5.1** and **PowerShell 7**. To enable it in the current shell, run:
+
+```powershell
+Import-Module DevTunnelSvc.Completion
+```
+
+Add that line to the edition's `$PROFILE` to enable it in future sessions. Try `devtunnelsvc auto-update en<Tab>`. Completion works with `devtunnelsvc` or `devtunnelsvc.exe` on `PATH` and doesn't need a running service. `devtunnelsvc completion powershell` (alias `pwsh`) prints the registration script. The installer does not change profiles or execution policy; policies that require signing also require an approved signature for the generated module.
+
+### Linux tab completion
+
+`devtunnelsvc install` and every applied update install or replace three completion files for the current user. No shell profiles are edited. With the default XDG data and config directories, the files are:
+
+- **Bash:** `~/.local/share/bash-completion/completions/devtunnelsvc.bash`, loaded on demand when `bash-completion` is enabled. Without it, use `source <(devtunnelsvc completion bash)` in `~/.bashrc`.
+- **Zsh:** `~/.local/share/zsh/site-functions/_devtunnelsvc`. If the directory is not already on `fpath`, put `fpath=("${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions" $fpath)` in `~/.zshrc` **before** `compinit`.
+- **Fish:** `~/.config/fish/completions/devtunnelsvc.fish`, loaded on demand.
+
+Open a new shell and try `devtunnelsvc auto-update en<Tab>`. Suggestions come from the installed CLI; they don't need a running service or sign-in. `devtunnelsvc completion bash|zsh|fish` still prints the script for manual setup.
+
 ## Forward an application
 
 **Host:** Start your application on `127.0.0.1:8080`. Create a tunnel, then replace `TUNNEL` with the full `id.cluster` it prints:
@@ -90,7 +110,7 @@ Use `--scenario signed-out`, `offline`, `current`, or `update-error` to explore 
 
 Updates install only newer stable releases and verify the download's SHA-256 digest. If already current, no mode stops, starts, or reinstalls anything.
 
-After replacing the executable, the updater runs `devtunnelsvc install --refresh` **from the new installation**. This refreshes the arguments in an existing Windows sign-in entry or systemd `ExecStart` for that executable, without enabling startup, creating a missing entry, or taking over another installation. You can also run it manually after upgrading with an older updater.
+After replacing the executable, the updater runs `devtunnelsvc install --refresh` **from the new installation**. This refreshes the arguments in an existing Windows sign-in entry or systemd `ExecStart` for that executable, without enabling startup, creating a missing entry, or taking over another installation. It also installs the [Windows PowerShell module](#windows-powershell-tab-completion) or [Linux completion files](#linux-tab-completion), even without a startup registration. You can run it manually after upgrading with an older updater.
 
 | `devtunnelsvc` command | Behavior |
 | --- | --- |
@@ -106,8 +126,8 @@ The Windows tray's **Check for updates** shows a notification if you're already 
 
 Run `devtunnelsvc logout`, then `devtunnelsvc stop`. Remove the startup registration below, then delete the executable.
 
-- **Windows:** Remove the `DevTunnelSvc` value from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
-- **Linux:** Run `systemctl --user disable devtunnelsvc.service`, delete the unit from your systemd user configuration directory, then run `systemctl --user daemon-reload`. If no other user services need lingering, run `loginctl disable-linger "$(id -u)"`.
+- **Windows:** Remove the `DevTunnelSvc` value from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. Under your Documents folder, remove `DevTunnelSvc.Completion` from both `WindowsPowerShell\Modules` and `PowerShell\Modules`, and remove its `Import-Module` line if you added it to `$PROFILE`.
+- **Linux:** Run `systemctl --user disable devtunnelsvc.service`, delete the unit from your systemd user configuration directory, then run `systemctl --user daemon-reload`. Remove the three [completion files](#linux-tab-completion). If no other user services need lingering, run `loginctl disable-linger "$(id -u)"`.
 
 ## Application log
 

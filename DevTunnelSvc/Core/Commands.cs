@@ -16,7 +16,7 @@ internal sealed record LocalActions(
     Func<CancellationToken, Task<string>> Start,
     Func<bool, CancellationToken, Task<string>> Install,
     Func<TextWriter, CancellationToken, Task> Run,
-    Command? PlatformCommand = null);
+    params Command[] PlatformCommands);
 
 internal sealed class Commands(TextReader input, TextWriter output, TextWriter error, Func<Request, CancellationToken, Task<string>> send, LocalActions localActions)
 {
@@ -36,7 +36,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         root.Subcommands.Add(Update());
         root.Subcommands.Add(AutoUpdate());
         root.Subcommands.Add(AutoUpdateWorker());
-        if (localActions.PlatformCommand is { } command) root.Subcommands.Add(command);
+        foreach (var command in localActions.PlatformCommands) root.Subcommands.Add(command);
         var parsed = root.Parse(args);
         if (parsed.Errors.Count != 0)
         {
@@ -146,6 +146,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
                 : "TUNNEL:PORT[:LISTEN_PORT], the tunnel port to connect and the local port to listen on, which defaults to PORT."
         };
         var protocol = new Option<string>("--protocol") { Description = "Tunnel port protocol: auto, http, or https. Defaults to auto for new ports; omit to keep an existing port's protocol." };
+        protocol.CompletionSources.Add(Mapping.SupportedProtocols);
         var command = Action(name, (r, ct) =>
         {
             var map = Mapping.Parse(host, r.GetRequiredValue(mapping), host ? r.GetValue(protocol) : null);

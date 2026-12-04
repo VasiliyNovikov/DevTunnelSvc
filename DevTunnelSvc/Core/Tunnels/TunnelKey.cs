@@ -21,6 +21,7 @@ internal sealed record TunnelKey(string Id, string Cluster)
 
 internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int LocalPort, string? PortProtocol)
 {
+    internal static readonly string[] SupportedProtocols = [TunnelProtocol.Auto, TunnelProtocol.Http, TunnelProtocol.Https];
     private const string HostPrefix = "host:";
     private const string ClientPrefix = "connect:";
     internal string Role => Host ? "host" : "client";
@@ -66,7 +67,7 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
         if (value is null) return null;
         if (!host) throw new ArgumentException("Only host mappings accept a port protocol.");
         var protocol = value.ToLowerInvariant();
-        return protocol is TunnelProtocol.Auto or TunnelProtocol.Http or TunnelProtocol.Https ? protocol
+        return SupportedProtocols.Contains(protocol) ? protocol
             : throw new ArgumentException("Unsupported port protocol. Use 'auto', 'http', or 'https'.");
     }
 }

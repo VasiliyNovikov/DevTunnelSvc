@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using DevTunnelSvc.Platform;
 
 namespace DevTunnelSvc.Tests;
@@ -5,6 +6,49 @@ namespace DevTunnelSvc.Tests;
 [TestClass]
 public sealed class LinuxPlatformTests
 {
+    [TestMethod]
+    public async Task CompletionIsDiscoverableWithoutRunningAService()
+    {
+        var actions = Cli.NoLocalActions with { PlatformCommands = [ShellCompletion.Command()] };
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        Assert.AreEqual(0, await Cli.RunAsync(["--help"], output, error, actions: actions));
+        Assert.Contains("completion", output.ToString());
+        output.GetStringBuilder().Clear();
+        Assert.AreEqual(0, await Cli.RunAsync(["completion", "--help"], output, error, actions: actions));
+        foreach (var shell in new[] { "bash", "zsh", "fish" }) Assert.Contains(shell, output.ToString());
+        Assert.IsEmpty(error.ToString());
+        output.GetStringBuilder().Clear();
+        Assert.AreEqual(2, await Cli.RunAsync(["completion", "unknown"], output, error, actions: actions));
+        Assert.IsEmpty(output.ToString());
+        Assert.Contains("Invalid arguments", error.ToString());
+    }
+
+    [TestMethod]
+    public async Task BashCompletesOnlyPublicTokensInTheCurrentCommand()
+    {
+        const string exercise = """
+            PATH=$COMPLETION_TEST_BIN
+            source <(devtunnelsvc completion bash)
+            read -r _ _ handler _ < <(complete -p devtunnelsvc)
+            suggest() {
+                COMP_CWORD=$1; shift
+                COMP_WORDS=(devtunnelsvc "$@")
+                "$handler" devtunnelsvc "${COMP_WORDS[COMP_CWORD]}" "${COMP_WORDS[COMP_CWORD-1]}"
+                printf '<%s>\n' "${COMPREPLY[*]}"
+            }
+            suggest 1 au
+            suggest 2 auto-update en
+            suggest 2 update --f --check
+            suggest 4 host blue-tunnel.use2:443 --protocol h
+            suggest 1 __
+            suggest 2 update --update-worker
+            """;
+        var bash = new ProcessStartInfo("/bin/bash", ["--noprofile", "--norc", "-euc", exercise]);
+        bash.Environment.Remove("BASH_ENV");
+        Assert.AreEqual("<auto-update>\n<enable>\n<--force>\n<http https>\n<>\n<>\n", await Cli.CompleteInShellAsync(bash));
+    }
+
     private static LoginDesktop Desktop(string? x11, string? wayland, string? browser = null) =>
         LinuxDesktop.Create(key => key switch { "DISPLAY" => x11, "WAYLAND_DISPLAY" => wayland, "BROWSER" => browser, _ => null });
 
@@ -41,7 +85,7 @@ public sealed class LinuxPlatformTests
     {
         var exit = 0;
         var calls = 0;
-        var platform = new LinuxPlatform("unused", (info, _) =>
+        var platform = new LinuxPlatform("unused", "unused", (info, _) =>
         {
             calls++;
             Assert.AreEqual("systemctl", info.FileName);
@@ -60,35 +104,35 @@ public sealed class LinuxPlatformTests
     [TestMethod]
     public async Task LinuxInstallRegistersTheQuotedExecutableInTheUserManager()
     {
-        var config = Directory.CreateTempSubdirectory("devtunnel-userunit-");
+        var home = Directory.CreateTempSubdirectory("devtunnel-userunit-");
         try
         {
-            var (platform, calls) = RecordingManager(config);
+            var (platform, calls) = RecordingManager(home);
             await platform.InstallAsync("/home/me/$path/100% ready/\"tunnel\"", false, CancellationToken.None);
-            var unit = await File.ReadAllTextAsync(Path.Combine(config.FullName, "systemd", "user", "devtunnelsvc.service"));
+            var unit = await File.ReadAllTextAsync(Path.Combine(home.FullName, "config/systemd/user/devtunnelsvc.service"));
             Assert.Contains("ExecStart=\"/home/me/$$path/100%% ready/\\\"tunnel\\\"\" run", unit);
             Assert.Contains("Restart=on-failure", unit);
             Assert.Contains("WantedBy=default.target", unit);
             Assert.AreEqual("--user daemon-reload;--user enable devtunnelsvc.service", string.Join(';', calls));
             Assert.ThrowsExactly<ArgumentException>(() => LinuxPlatform.UnitFile("/tmp/path\nExecStart=bad"));
-            var offline = new LinuxPlatform(config.FullName, (_, _) => throw new IOException("systemd not available"));
+            var offline = new LinuxPlatform(home.FullName, home.FullName, (_, _) => throw new IOException("systemd not available"));
             await Assert.ThrowsExactlyAsync<IOException>(() => offline.InstallAsync("/bin/new", false, CancellationToken.None));
         }
-        finally { config.Delete(true); }
+        finally { home.Delete(true); }
     }
 
     [TestMethod]
     public async Task RefreshUpdatesOnlyTheOwnedExecStartWithoutEnablingTheUnit()
     {
         const string exe = "/home/me/100% ready/devtunnelsvc";
-        var config = Directory.CreateTempSubdirectory("devtunnel-refresh-");
+        var home = Directory.CreateTempSubdirectory("devtunnel-refresh-");
         try
         {
-            var (platform, calls) = RecordingManager(config);
+            var (platform, calls) = RecordingManager(home);
             Task Refresh() => platform.InstallAsync(exe, true, CancellationToken.None);
             await Refresh();
-            Assert.IsEmpty(config.GetFileSystemInfos());
-            var unit = Path.Combine(config.CreateSubdirectory("systemd/user").FullName, "devtunnelsvc.service");
+            Assert.IsFalse(Directory.Exists(Path.Combine(home.FullName, "config/systemd")));
+            var unit = Path.Combine(home.CreateSubdirectory("config/systemd/user").FullName, "devtunnelsvc.service");
             File.CreateSymbolicLink(unit, "/dev/null");
             await Refresh();
             Assert.AreEqual("/dev/null", new FileInfo(unit).LinkTarget);
@@ -105,13 +149,58 @@ public sealed class LinuxPlatformTests
             Assert.AreEqual(custom, await File.ReadAllTextAsync(unit));
             Assert.AreEqual("--user daemon-reload", calls.Single());
         }
-        finally { config.Delete(true); }
+        finally { home.Delete(true); }
     }
 
-    private static (LinuxPlatform Platform, List<string> Calls) RecordingManager(DirectoryInfo config)
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task InstallAndUpdateRefreshReplaceStaleCompletionsAndAddMissingShells(bool refreshOnly)
+    {
+        var home = Directory.CreateTempSubdirectory("devtunnel-completion-install-");
+        try
+        {
+            var (platform, calls) = RecordingManager(home);
+            var stale = home.CreateSubdirectory("data/bash-completion/completions");
+            await File.WriteAllTextAsync(Path.Combine(stale.FullName, "devtunnelsvc.bash"), "# old release\n");
+            await platform.InstallAsync("/opt/devtunnelsvc", refreshOnly, CancellationToken.None);
+            if (refreshOnly) Assert.IsEmpty(calls, "Completion refresh must also work without a systemd unit.");
+
+            var actions = Cli.NoLocalActions with { PlatformCommands = [ShellCompletion.Command()] };
+            foreach (var (shell, file) in new[] { ("bash", "data/bash-completion/completions/devtunnelsvc.bash"),
+                ("zsh", "data/zsh/site-functions/_devtunnelsvc"), ("fish", "config/fish/completions/devtunnelsvc.fish") })
+            {
+                using var expected = new StringWriter();
+                Assert.AreEqual(0, await Cli.RunAsync(["completion", shell], expected, TextWriter.Null, actions: actions));
+                Assert.AreEqual(expected.ToString(), await File.ReadAllTextAsync(Path.Combine(home.FullName, file)));
+            }
+        }
+        finally { home.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task CompletionRefreshPreservesSymbolicLinksAndTheirTargets()
+    {
+        var home = Directory.CreateTempSubdirectory("devtunnel-completion-link-");
+        try
+        {
+            var target = Path.Combine(home.FullName, "custom.fish");
+            await File.WriteAllTextAsync(target, "# custom\n");
+            var link = Path.Combine(home.CreateSubdirectory("config/fish/completions").FullName, "devtunnelsvc.fish");
+            File.CreateSymbolicLink(link, target);
+            var (platform, _) = RecordingManager(home);
+            var error = await Assert.ThrowsExactlyAsync<IOException>(() => platform.InstallAsync("/app/devtunnelsvc", true, CancellationToken.None));
+            Assert.Contains("symbolic link", error.Message);
+            Assert.AreEqual(target, new FileInfo(link).LinkTarget);
+            Assert.AreEqual("# custom\n", await File.ReadAllTextAsync(target));
+        }
+        finally { home.Delete(true); }
+    }
+
+    private static (LinuxPlatform Platform, List<string> Calls) RecordingManager(DirectoryInfo home)
     {
         List<string> calls = [];
-        return (new(config.FullName, (info, _) =>
+        return (new(Path.Combine(home.FullName, "config"), Path.Combine(home.FullName, "data"), (info, _) =>
         {
             calls.Add(string.Join(' ', info.ArgumentList));
             return Task.FromResult(0);
@@ -122,9 +211,10 @@ public sealed class LinuxPlatformTests
     public void AutomaticWorkerUsesASeparateUserUnitWithTheServiceEnvironment()
     {
         const string exe = "/home/a $user/dev tunnel";
-        var linux = LinuxPlatform.AutoUpdateProcess(exe, "42", "/custom data", "/custom tmp");
+        var platform = new LinuxPlatform("/custom config", "/custom data", (_, _) => throw new AssertFailedException());
+        var linux = platform.AutoUpdateProcess(exe, "42", "/custom tmp");
         Assert.AreEqual("systemd-run", linux.FileName);
-        CollectionAssert.AreEqual(new[] { "--user", "--quiet", "--collect", "--unit=devtunnelsvc-auto-update", "--setenv=XDG_DATA_HOME=/custom data",
-            "--setenv=TMPDIR=/custom tmp", "--", exe, "__auto-update", "42" }, linux.ArgumentList.ToArray());
+        CollectionAssert.AreEqual(new[] { "--user", "--quiet", "--collect", "--unit=devtunnelsvc-auto-update", "--setenv=XDG_CONFIG_HOME=/custom config",
+            "--setenv=XDG_DATA_HOME=/custom data", "--setenv=TMPDIR=/custom tmp", "--", exe, "__auto-update", "42" }, linux.ArgumentList.ToArray());
     }
 }

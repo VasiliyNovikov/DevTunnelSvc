@@ -1,4 +1,5 @@
-﻿using System.Reflection;
+﻿using System.Diagnostics;
+using System.Reflection;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
@@ -299,7 +300,7 @@ internal static class Cli
 #if WINDOWS
     internal static readonly CredentialProtection Credentials = new WindowsPlatform().Credentials;
 #else
-    internal static readonly CredentialProtection Credentials = new LinuxPlatform("unused", (_, _) => throw new AssertFailedException("Unexpected systemctl.")).Credentials;
+    internal static readonly CredentialProtection Credentials = new LinuxPlatform("unused", "unused", (_, _) => throw new AssertFailedException("Unexpected systemctl.")).Credentials;
 #endif
     internal static readonly AutoUpdateActions NoBackgroundUpdates = new(() => throw new AssertFailedException("Unexpected auto-update opt-in."),
         _ => throw new AssertFailedException("Unexpected release poll."), (_, _) => throw new AssertFailedException("Unexpected updater."), Task.Delay);
@@ -321,5 +322,17 @@ internal static class Cli
         using var error = new StringWriter();
         var code = await RunAsync(args, output, error, send);
         return (code, output.ToString(), error.ToString());
+    }
+
+    internal static async Task<string> CompleteInShellAsync(ProcessStartInfo shell)
+    {
+        // The PowerShell global-tool launcher needs dotnet on PATH before the shell starts.
+        shell.Environment["COMPLETION_TEST_BIN"] = AppContext.BaseDirectory;
+        shell.RedirectStandardOutput = shell.RedirectStandardError = true;
+        var result = await Process.RunAndCaptureTextAsync(shell);
+        if (result.ExitStatus.ExitCode == 77) Assert.Inconclusive(result.StandardOutput.Trim());
+        Assert.AreEqual(0, result.ExitStatus.ExitCode, result.StandardError);
+        Assert.IsEmpty(result.StandardError);
+        return result.StandardOutput.ReplaceLineEndings("\n");
     }
 }

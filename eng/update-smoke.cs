@@ -28,14 +28,15 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
         if (args is ["start"] && File.Exists(Path.Combine(state, "reject-start"))) return 37;
         var update = new CliUpdate(http, CliApplication.Version, Installation);
         var actions = new LocalActions((_, _, _) => throw new NotSupportedException(), update.RunAsync, StartAsync,
-            RegisterStartup, RunService, SmokeTray.Command(http, Installation, state));
+            RegisterStartup, RunService, SmokeTray.Command(http, Installation, state), PowerShellCompletion.Command());
         return await CliApplication.RunAsync(args, Console.In, Console.Out, Console.Error, Send, actions);
     }
 
     private Task<string> RegisterStartup(bool refreshOnly, CancellationToken ct)
     {
         var path = Path.Combine(state, "startup");
-        WindowsPlatform.RegisterStartup(image, refreshOnly, File.ReadAllText(path), (_, value) => File.WriteAllText(path, value));
+        WindowsPlatform.InstallForUser(Path.Combine(state, "Documents"),
+            () => WindowsPlatform.RegisterStartup(image, refreshOnly, File.ReadAllText(path), (_, value) => File.WriteAllText(path, value)), ct);
         return Task.FromResult("Startup registration checked.");
     }
 

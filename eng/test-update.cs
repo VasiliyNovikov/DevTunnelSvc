@@ -102,6 +102,7 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
         var registered = File.ReadAllText(startup);
         if (scenario == Scenario.BadDigest ? registered != previousCommand : registered == previousCommand)
             throw new InvalidDataException($"Unexpected startup registration after {scenario}.");
+        CheckCompletionModules(state, scenario == Scenario.BadDigest ? null : cli.Run(["completion", "powershell"]));
 
         if (rejectStart)
         {
@@ -143,6 +144,17 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
     }
     finally { cli.StopIfRunning(); }
     Console.WriteLine($"Published update: {scenario} passed.");
+}
+
+static void CheckCompletionModules(string state, string? expected)
+{
+    const string module = "DevTunnelSvc.Completion";
+    foreach (var edition in new[] { "WindowsPowerShell", "PowerShell" })
+    {
+        var path = Path.Combine(state, "Documents", edition, "Modules", module, module + ".psm1");
+        if (expected is null ? File.Exists(path) : File.ReadAllText(path).TrimEnd() != expected.TrimEnd())
+            throw new InvalidDataException($"Unexpected {edition} completion module after update.");
+    }
 }
 
 // A refused update must leave the original service running.

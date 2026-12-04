@@ -13,7 +13,7 @@ internal sealed class WindowsPlatform : IHostPlatform
     {
         var app = new CliApplication(new WindowsPlatform());
         return app.RunAsync(args, (name, log, queries, stopped) => new TrayIcon(name, log, queries, stopped, app.RequireSingleFileUpdate),
-            TrayUpdateUI.Command(app.GetUpdateInstallation));
+            TrayUpdateUI.Command(app.GetUpdateInstallation), PowerShellCompletion.Command());
     }
 #endif
 
@@ -42,11 +42,24 @@ internal sealed class WindowsPlatform : IHostPlatform
 
     public Task InstallAsync(string executable, bool refreshOnly, CancellationToken ct)
     {
+        InstallForUser(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify),
+            () => RegisterRunKey(executable, refreshOnly), ct);
+        return Task.CompletedTask;
+    }
+
+    internal static void InstallForUser(string documents, Action registerStartup, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        registerStartup();
+        PowerShellCompletion.Install(documents);
+    }
+
+    private static void RegisterRunKey(string executable, bool refreshOnly)
+    {
         using var key = refreshOnly ? Registry.CurrentUser.OpenSubKey(RunKey, writable: true) : Registry.CurrentUser.CreateSubKey(RunKey);
         if (key is not null)
             RegisterStartup(executable, refreshOnly, key.GetValue(StartupValue, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
                 (name, value) => key.SetValue(name, value));
-        return Task.CompletedTask;
     }
 
     internal static void RegisterStartup(string executable, bool refreshOnly, string? existing, Action<string, string> setValue)

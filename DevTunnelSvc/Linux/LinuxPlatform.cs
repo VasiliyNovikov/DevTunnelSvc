@@ -6,7 +6,7 @@ using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed class LinuxPlatform(string configDirectory, Func<ProcessStartInfo, CancellationToken, Task<int>> runSystemctl) : IHostPlatform
+internal sealed class LinuxPlatform(string configDirectory, string dataDirectory, Func<ProcessStartInfo, CancellationToken, Task<int>> runSystemctl) : IHostPlatform
 {
     private const string Unit = "devtunnelsvc.service";
 
@@ -19,7 +19,8 @@ internal sealed class LinuxPlatform(string configDirectory, Func<ProcessStartInf
         }
         return new CliApplication(new LinuxPlatform(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.DoNotVerify),
-            ServiceLifetime.ExitCodeAsync)).RunAsync(args);
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify),
+            ServiceLifetime.ExitCodeAsync)).RunAsync(args, platformCommands: ShellCompletion.Command());
     }
 
     public CredentialProtection Credentials { get; } = new("github.json", bytes => bytes, bytes => bytes);
@@ -35,6 +36,15 @@ internal sealed class LinuxPlatform(string configDirectory, Func<ProcessStartInf
     public Task LaunchServiceAsync(CancellationToken ct) => SystemctlAsync(["start", Unit], ct);
 
     public async Task InstallAsync(string executable, bool refreshOnly, CancellationToken ct)
+    {
+        if (!Path.IsPathFullyQualified(configDirectory) || !Path.IsPathFullyQualified(dataDirectory))
+            throw new InvalidOperationException("Installation requires absolute per-user config and data directories.");
+        await RegisterUnitAsync(executable, refreshOnly, ct);
+        ct.ThrowIfCancellationRequested();
+        ShellCompletion.Install(configDirectory, dataDirectory);
+    }
+
+    private async Task RegisterUnitAsync(string executable, bool refreshOnly, CancellationToken ct)
     {
         var directory = Path.Combine(configDirectory, "systemd", "user");
         var unit = Path.Combine(directory, Unit);
@@ -99,12 +109,12 @@ internal sealed class LinuxPlatform(string configDirectory, Func<ProcessStartInf
         if (code != 0) throw new InvalidOperationException($"systemctl --user {args[0]} failed ({code}).");
     }
 
-    public ProcessStartInfo AutoUpdateProcess(string executable, string pid) => AutoUpdateProcess(executable, pid,
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), Path.GetTempPath());
+    public ProcessStartInfo AutoUpdateProcess(string executable, string pid) => AutoUpdateProcess(executable, pid, Path.GetTempPath());
 
     // A child in the service's cgroup would be killed during shutdown. The new unit gets the manager's
-    // environment, so pass the service's data and temporary roots to find the same lease and control pipe.
-    internal static ProcessStartInfo AutoUpdateProcess(string executable, string pid, string dataHome, string temp) =>
+    // environment, so pass the same roots for installation, the service lease and the control pipe.
+    internal ProcessStartInfo AutoUpdateProcess(string executable, string pid, string temp) =>
         new("systemd-run", (string[])["--user", "--quiet", "--collect", "--unit=devtunnelsvc-auto-update",
-            $"--setenv=XDG_DATA_HOME={dataHome}", $"--setenv=TMPDIR={temp}", "--", executable, AutoUpdates.Worker, pid]);
+            $"--setenv=XDG_CONFIG_HOME={configDirectory}", $"--setenv=XDG_DATA_HOME={dataDirectory}", $"--setenv=TMPDIR={temp}",
+            "--", executable, AutoUpdates.Worker, pid]);
 }

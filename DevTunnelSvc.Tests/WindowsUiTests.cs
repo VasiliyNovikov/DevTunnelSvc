@@ -70,6 +70,39 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    [DataRow("powershell.exe", "WindowsPowerShell")]
+    [DataRow("pwsh.exe", "PowerShell")]
+    public async Task InstalledModuleCompletesNativeCommandsAtTheCursor(string engine, string edition)
+    {
+        var executable = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Select(dir => Path.Combine(dir.Trim('"'), engine)).FirstOrDefault(File.Exists);
+        if (executable is null) Assert.Inconclusive($"{engine} is not installed.");
+        var documents = Directory.CreateTempSubdirectory("devtunnel-powershell-");
+        try
+        {
+            PowerShellCompletion.Install(documents.FullName);
+            await File.WriteAllTextAsync(Path.Combine(documents.FullName, "context"), "auto-update");
+            var shell = new ProcessStartInfo(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", """
+                $ErrorActionPreference = 'Stop'
+                if ((Get-ExecutionPolicy) -in 'Restricted','AllSigned') { 'Execution policy does not permit unsigned modules.'; exit 77 }
+                $env:PATH = $env:COMPLETION_TEST_BIN
+                $env:PSModulePath = $env:COMPLETION_TEST_MODULES + ';' + "$PSHOME\Modules"
+                Import-Module DevTunnelSvc.Completion
+                foreach ($line in 'devtunnelsvc ''auto-update'' en', 'devtunnelsvc.exe host demo.use2:443 --protocol h',
+                    'echo ok; devtunnelsvc update --f --check', 'devtunnelsvc @context au') {
+                    $cursor = $line.IndexOf(' --check')
+                    if ($cursor -lt 0) { $cursor = $line.Length }
+                    (TabExpansion2 $line $cursor).CompletionMatches.CompletionText -join ','
+                }
+                """]) { WorkingDirectory = documents.FullName };
+            shell.Environment.Remove("PSModulePath");
+            shell.Environment["COMPLETION_TEST_MODULES"] = Path.Combine(documents.FullName, edition, "Modules");
+            Assert.AreEqual("enable\nhttp,https\n--force\nauto-update\n", await Cli.CompleteInShellAsync(shell));
+        }
+        finally { documents.Delete(true); }
+    }
+
+    [TestMethod]
     public void NotificationIconKeepsItsExistingExplorerIdentity()
     {
         Assert.AreEqual(new Guid("0aeb5ef0-dd37-ced9-919e-610bd2a125aa"),

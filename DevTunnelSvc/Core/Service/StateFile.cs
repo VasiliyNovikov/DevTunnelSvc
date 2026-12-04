@@ -43,6 +43,11 @@ internal static class StateFile
         // The service lease serializes writers. Never follow a leftover staging file.
         var temp = path + ".pending";
         File.Delete(temp);
+        WriteAtomically(path, bytes, temp);
+    }
+
+    internal static void WriteAtomically(string path, byte[] bytes, string temp)
+    {
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = OwnerFile;
         var file = new FileStream(temp, options);
