@@ -8,6 +8,7 @@ namespace DevTunnelSvc.Updates;
 
 internal sealed record ReleaseInfo(string TagName, ReleaseAsset[] Assets);
 internal sealed record ReleaseAsset(string Name, long Size, string? Digest);
+internal sealed record ReleaseTarget(string Executable, Func<IDisposable> AcquireLease, Func<Task> RefreshStartup);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower)]
 [JsonSerializable(typeof(ReleaseInfo))]
@@ -31,23 +32,23 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
         return await apply(release, ct);
     }
 
-    internal Task<string> RunAsync(string current, string executable, bool checkOnly, Func<IDisposable> acquireUpdateLease, CancellationToken ct,
+    internal Task<string> RunAsync(string current, ReleaseTarget target, bool checkOnly, CancellationToken ct,
         string? expectedTag = null) => CheckAsync(current, checkOnly, (release, t) =>
     {
         if (expectedTag is not null) UpdateWorker.RequireTag(expectedTag, release.TagName);
-        return InstallReleaseAsync(release, executable, acquireUpdateLease, t);
+        return InstallReleaseAsync(release, target, t);
     }, ct);
 
-    private async Task<string> InstallReleaseAsync(ReleaseInfo release, string executable, Func<IDisposable> acquireUpdateLease, CancellationToken ct)
+    private async Task<string> InstallReleaseAsync(ReleaseInfo release, ReleaseTarget target, CancellationToken ct)
     {
         if (force is not null)
             return await force.ApplyAsync(release.TagName, async token =>
             {
-                using var lease = await UpdateHandoff.WaitForLeaseAsync(acquireUpdateLease, Task.Delay);
+                using var lease = await UpdateHandoff.WaitForLeaseAsync(target.AcquireLease, Task.Delay);
                 token.ThrowIfCancellationRequested();
-                await DownloadAndInstallAsync(release, executable, token);
+                await DownloadAndInstallAsync(release, target, token);
             }, ct);
-        await ApplyAsync(release, executable, acquireUpdateLease, ct);
+        await ApplyAsync(release, target, ct);
         return $"Installed {release.TagName}. Run 'devtunnelsvc start' to restart the service.";
     }
 
@@ -58,13 +59,13 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
         return IsNewer(current, release.TagName) ? release : null;
     }
 
-    internal async Task ApplyAsync(ReleaseInfo release, string executable, Func<IDisposable> acquireUpdateLease, CancellationToken ct)
+    internal async Task ApplyAsync(ReleaseInfo release, ReleaseTarget target, CancellationToken ct)
     {
-        using var lease = acquireUpdateLease();
-        await DownloadAndInstallAsync(release, executable, ct);
+        using var lease = target.AcquireLease();
+        await DownloadAndInstallAsync(release, target, ct);
     }
 
-    private async Task DownloadAndInstallAsync(ReleaseInfo release, string executable, CancellationToken ct)
+    private async Task DownloadAndInstallAsync(ReleaseInfo release, ReleaseTarget target, CancellationToken ct)
     {
         var name = AssetName(OperatingSystem.IsWindows(), RuntimeInformation.ProcessArchitecture);
         var asset = release.Assets.SingleOrDefault(a => a.Name == name)
@@ -73,7 +74,9 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
             HttpCompletionOption.ResponseHeadersRead, ct);
         response.EnsureSuccessStatusCode();
         using var stream = await response.Content.ReadAsStreamAsync(ct);
-        await InstallAsync(executable, asset, stream, ct);
+        await InstallAsync(target.Executable, asset, stream, ct);
+        // After replacement, even a cancelled caller owes the new binary its startup refresh.
+        await target.RefreshStartup();
     }
 
     internal static string AssetName(bool windows, Architecture architecture)

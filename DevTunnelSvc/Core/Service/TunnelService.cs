@@ -24,7 +24,7 @@ internal sealed class TunnelService : IAsyncDisposable
         {
             // Before v0.1.23, several client mappings could share a tunnel port. Restore only the first.
             if (sessions.ContainsKey(map.Name)) writeEvent("Skipped a saved client mapping that repeats a tunnel port.");
-            else sessions.Add(map.Name, new(map, ct => Authenticated().OpenAsync(map, ct), Task.Delay, writeEvent));
+            else sessions.Add(map.Name, Track(map));
         }
     }
 
@@ -116,9 +116,12 @@ internal sealed class TunnelService : IAsyncDisposable
         var relay = await Authenticated().OpenAsync(map, ct);
         try { mappings.Save(SavedMappings.Append(map)); }
         catch { await relay.DisposeAsync(); throw; }
-        sessions.Add(map.Name, new(map, relay));
+        sessions.Add(map.Name, Track(map, relay));
         return $"{map.Name}  {map.Route}";
     }
+
+    private MappingSession Track(Mapping map, ILiveTunnel? connected = null) =>
+        new(map, ct => Authenticated().OpenAsync(map, ct), Task.Delay, writeEvent, connected);
 
     private string? RenamedClient(string? legacyName) => sessions.Values.FirstOrDefault(s => s.Map.WasNamed(legacyName))?.Map.Name;
 

@@ -16,9 +16,11 @@ internal sealed class MappedClient : TunnelRelayTunnelClient, ITcpListenerFactor
     public MappedClient(ITunnelManagementClient management, TraceSource trace, Mapping map) : base(management, trace)
     {
         this.map = map;
+        ConnectionLost = RelayConnections.WhenDisconnected(this);
         PortForwarding += (_, port) => port.Cancel = port.PortNumber != map.TunnelPort;
     }
 
+    internal Task ConnectionLost { get; }
     internal bool IsListening => ForwardedPorts?.Any(p => p.RemotePort == map.TunnelPort && p.LocalPort == map.LocalPort) == true;
 
     protected override void SubscribeSessionEvents(SshClientSession session)

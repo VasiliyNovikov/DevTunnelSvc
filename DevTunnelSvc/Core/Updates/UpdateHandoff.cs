@@ -79,21 +79,26 @@ internal sealed record UpdateHandoff(Func<Request, CancellationToken, Task<strin
     {
         // The installed CLI may speak a newer pipe protocol than the updater.
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        using var sink = File.OpenNullHandle();
         async Task<(string Command, int Code)> StartAndProbeAsync()
         {
             trace?.Invoke("Launching installed start command.");
-            var start = await run(new(executable, (string[])["start"]) { CreateNoWindow = true, StandardOutputHandle = sink }, limit.Token);
+            var start = await RunInstalledAsync(executable, ["start"], run, limit.Token);
             trace?.Invoke($"start exit code: {start}.");
             if (start != 0) return ("start", start);
             // Probe after the short-lived starter exits, using the newly installed protocol.
-            var status = new ProcessStartInfo(executable, (string[])["status"]) { CreateNoWindow = true, StandardOutputHandle = sink };
-            var code = await run(status, limit.Token);
+            var code = await RunInstalledAsync(executable, ["status"], run, limit.Token);
             trace?.Invoke($"status exit code: {code}.");
             return ("status", code);
         }
         var result = await StartAndProbeAsync();
         if (result.Code != 0) result = await StartAndProbeAsync();
         if (result.Code != 0) throw new InvalidOperationException($"The installed '{result.Command}' command exited with code {result.Code}.");
+    }
+
+    internal static async Task<int> RunInstalledAsync(string executable, string[] arguments, Func<ProcessStartInfo, CancellationToken, Task<int>> run,
+        CancellationToken ct)
+    {
+        using var sink = File.OpenNullHandle();
+        return await run(new(executable, arguments) { CreateNoWindow = true, StandardOutputHandle = sink }, ct);
     }
 }

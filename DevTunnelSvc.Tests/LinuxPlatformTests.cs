@@ -63,13 +63,8 @@ public sealed class LinuxPlatformTests
         var config = Directory.CreateTempSubdirectory("devtunnel-userunit-");
         try
         {
-            List<string> calls = [];
-            var platform = new LinuxPlatform(config.FullName, (info, _) =>
-            {
-                calls.Add(string.Join(' ', info.ArgumentList));
-                return Task.FromResult(0);
-            });
-            await platform.InstallAsync("/home/me/$path/100% ready/\"tunnel\"", CancellationToken.None);
+            var (platform, calls) = RecordingManager(config);
+            await platform.InstallAsync("/home/me/$path/100% ready/\"tunnel\"", false, CancellationToken.None);
             var unit = await File.ReadAllTextAsync(Path.Combine(config.FullName, "systemd", "user", "devtunnelsvc.service"));
             Assert.Contains("ExecStart=\"/home/me/$$path/100%% ready/\\\"tunnel\\\"\" run", unit);
             Assert.Contains("Restart=on-failure", unit);
@@ -77,9 +72,50 @@ public sealed class LinuxPlatformTests
             Assert.AreEqual("--user daemon-reload;--user enable devtunnelsvc.service", string.Join(';', calls));
             Assert.ThrowsExactly<ArgumentException>(() => LinuxPlatform.UnitFile("/tmp/path\nExecStart=bad"));
             var offline = new LinuxPlatform(config.FullName, (_, _) => throw new IOException("systemd not available"));
-            await Assert.ThrowsExactlyAsync<IOException>(() => offline.InstallAsync("/bin/new", CancellationToken.None));
+            await Assert.ThrowsExactlyAsync<IOException>(() => offline.InstallAsync("/bin/new", false, CancellationToken.None));
         }
         finally { config.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task RefreshUpdatesOnlyTheOwnedExecStartWithoutEnablingTheUnit()
+    {
+        const string exe = "/home/me/100% ready/devtunnelsvc";
+        var config = Directory.CreateTempSubdirectory("devtunnel-refresh-");
+        try
+        {
+            var (platform, calls) = RecordingManager(config);
+            Task Refresh() => platform.InstallAsync(exe, true, CancellationToken.None);
+            await Refresh();
+            Assert.IsEmpty(config.GetFileSystemInfos());
+            var unit = Path.Combine(config.CreateSubdirectory("systemd/user").FullName, "devtunnelsvc.service");
+            File.CreateSymbolicLink(unit, "/dev/null");
+            await Refresh();
+            Assert.AreEqual("/dev/null", new FileInfo(unit).LinkTarget);
+            File.Delete(unit);
+            var custom = LinuxPlatform.UnitFile(exe).Replace("Restart=on-failure", "Environment=KEEP=1\nRestart=no", StringComparison.Ordinal);
+            var foreign = custom.Replace("devtunnelsvc\"", "other\"", StringComparison.Ordinal);
+            await File.WriteAllTextAsync(unit, foreign);
+            await Refresh();
+            Assert.AreEqual(foreign, await File.ReadAllTextAsync(unit));
+            Assert.IsEmpty(calls);
+
+            await File.WriteAllTextAsync(unit, custom.Replace("\" run", "\" obsolete --args", StringComparison.Ordinal));
+            await Refresh();
+            Assert.AreEqual(custom, await File.ReadAllTextAsync(unit));
+            Assert.AreEqual("--user daemon-reload", calls.Single());
+        }
+        finally { config.Delete(true); }
+    }
+
+    private static (LinuxPlatform Platform, List<string> Calls) RecordingManager(DirectoryInfo config)
+    {
+        List<string> calls = [];
+        return (new(config.FullName, (info, _) =>
+        {
+            calls.Add(string.Join(' ', info.ArgumentList));
+            return Task.FromResult(0);
+        }), calls);
     }
 
     [TestMethod]

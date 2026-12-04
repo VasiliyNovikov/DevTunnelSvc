@@ -246,6 +246,47 @@ public sealed class ServiceTests : IDisposable
     }
 
     [TestMethod]
+    public async Task DisconnectWhileWaitingToRecoverForgetsOnlyTheDroppedMapping()
+    {
+        await using var service = await SignedInServiceAsync("test-token", Host, Connect);
+        var client = backend.Sessions.Single(s => !s.Map.Host);
+        client.Lost.SetResult();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!events.Contains("Reconnecting client mapping.")) await Task.Delay(10, limit.Token);
+        var status = await service.ExecuteAsync(new("status"), limit.Token);
+        Assert.Contains($"{client.Map.Name}  Retrying (relay disconnected)", status);
+        Assert.HasCount(2, mappings.Read());
+        await service.ExecuteAsync(new("disconnect-tunnel-port", client.Map.Name), limit.Token).WaitAsync(limit.Token);
+        Assert.IsTrue(client.Disposed);
+        Assert.IsTrue(mappings.Read().Single().Host);
+        Assert.IsFalse(backend.Sessions[0].Disposed);
+    }
+
+    [TestMethod]
+    public async Task ClosingALostMappingCancelsAndAwaitsTheActiveReconnect()
+    {
+        var map = Mapping.Create(false, "blue-tunnel.use2", 8080, 5000);
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = false;
+        var live = new TestSession(map)
+        {
+            Reopen = async ct =>
+            {
+                entered.SetResult(ct);
+                try { await Task.Delay(Timeout.Infinite, ct); }
+                finally { ended = true; }
+            }
+        };
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var session = new MappingSession(map, _ => throw new AssertFailedException("Already open."),
+            (_, _) => Task.CompletedTask, events.Enqueue, live);
+        live.Lost.SetResult();
+        var attempt = await entered.Task.WaitAsync(limit.Token);
+        await session.DisposeAsync().AsTask().WaitAsync(limit.Token);
+        Assert.IsTrue(attempt.IsCancellationRequested && ended && live.Disposed);
+    }
+
+    [TestMethod]
     public async Task FailedSaveDoesNotLeaveAnUnrecordedRelayOrForgetAWorkingOne()
     {
         await using var service = await SignedInServiceAsync("test-token");
@@ -609,6 +650,10 @@ public sealed class ServiceTests : IDisposable
     {
         public Mapping Map => map;
         public string State => "Connected";
+        public TaskCompletionSource Lost { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task ConnectionLost => Lost.Task;
+        public Func<CancellationToken, Task> Reopen { private get; init; } = _ => throw new AssertFailedException("Unexpected reconnect.");
+        public Task ReconnectAsync(CancellationToken ct) => Reopen(ct);
         public bool Disposed { get; private set; }
         public bool FailCloseOnce { get; set; }
         public ValueTask DisposeAsync()

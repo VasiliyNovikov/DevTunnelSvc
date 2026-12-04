@@ -84,8 +84,8 @@ internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> ins
         }, async (release, t) =>
         {
             await TrayUpdate.WaitForExitAsync(service.WaitForExitAsync);
-            await updater.ApplyAsync(release, claim.Installed, () => target.AcquireLease(claim.Installed), t);
-        }, () => target.RestartAsync(claim.Installed), log.Write);
+            await updater.ApplyAsync(release, claim.Installed, t);
+        }, () => target.RestartAsync(claim.Installed.Executable), log.Write);
         var code = await TrayUpdate.WithFeedbackAsync(
             () => log.TraceAsync("Worker", () => UpdateWorker.UntilParentClosesAsync(target.ParentClosed(), t => flow.RunAsync(CliApplication.Version, t), ct)),
             Inform, text => ReportError($"{text}\nApplication log: {log.FilePath}"));

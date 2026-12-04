@@ -8,6 +8,8 @@ namespace DevTunnelSvc.Tunnels;
 internal interface ILiveTunnel : IAsyncDisposable
 {
     string State { get; }
+    Task ConnectionLost { get; }
+    Task ReconnectAsync(CancellationToken ct);
 }
 
 internal interface ITunnelBackend
@@ -63,13 +65,15 @@ internal sealed class TunnelBackend : ITunnelBackend, IAsyncDisposable
     public Task<bool> DeleteAsync(TunnelKey key, CancellationToken cancellation) =>
         management.DeleteTunnelAsync(Identify(key), options: null, cancellation);
 
-    public async Task<ILiveTunnel> OpenAsync(Mapping map, CancellationToken cancellation)
+    public Task<ILiveTunnel> OpenAsync(Mapping map, CancellationToken cancellation) =>
+        relays.OpenAsync(map, ct => GetTunnelAsync(map, ct), cancellation);
+
+    private async Task<Tunnel> GetTunnelAsync(Mapping map, CancellationToken cancellation)
     {
         var scope = map.Host ? TunnelAccessScopes.Host : TunnelAccessScopes.Connect;
         var options = new TunnelRequestOptions { TokenScopes = [scope], IncludePorts = true };
-        var tunnel = await management.GetTunnelAsync(Identify(map.Tunnel), options, cancellation)
+        return await management.GetTunnelAsync(Identify(map.Tunnel), options, cancellation)
             ?? throw new InvalidOperationException($"Tunnel {map.Tunnel} was not found.");
-        return await relays.OpenAsync(map, tunnel, cancellation);
     }
 
     private static Tunnel Identify(TunnelKey key) => new() { TunnelId = key.Id, ClusterId = key.Cluster };

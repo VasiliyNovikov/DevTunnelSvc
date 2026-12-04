@@ -373,27 +373,34 @@ public sealed class HttpTests
             return Download(download);
         });
         var update = new ReleaseUpdate(http);
+        var refreshes = 0;
+        var target = new ReleaseTarget(exe, () => new MemoryStream(), async () =>
+        {
+            CollectionAssert.AreEqual(content, await File.ReadAllBytesAsync(exe));
+            refreshes++;
+        });
         try
         {
             await File.WriteAllTextAsync(exe, "original");
             if (!OperatingSystem.IsWindows())
                 File.SetUnixFileMode(exe, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-            var check = await update.RunAsync("1.2.3-rc.1", exe, true, () => throw new AssertFailedException(), CancellationToken.None);
+            var check = await update.RunAsync("1.2.3-rc.1", NoInstallation, true, CancellationToken.None);
             Assert.Contains("v1.2.3", check);
             Assert.AreEqual(0, downloads);
-            await Assert.ThrowsExactlyAsync<IOException>(() => update.RunAsync("1.2.2", exe, false, () => throw new IOException("in use"), CancellationToken.None));
+            await Assert.ThrowsExactlyAsync<IOException>(() => update.RunAsync("1.2.2", target with { AcquireLease = () => throw new IOException("in use") }, false, CancellationToken.None));
             Assert.AreEqual(0, downloads);
-            Assert.Contains("SHA-256", (await Assert.ThrowsExactlyAsync<InvalidDataException>(() => update.RunAsync("1.2.2", exe, false, () => new MemoryStream(), CancellationToken.None))).Message);
+            Assert.Contains("SHA-256", (await Assert.ThrowsExactlyAsync<InvalidDataException>(() => update.RunAsync("1.2.2", target, false, CancellationToken.None))).Message);
             Assert.AreEqual("original", await File.ReadAllTextAsync(exe));
             Assert.HasCount(1, directory.GetFiles());
             digest = Digest(download);
-            var result = await update.RunAsync("1.2.2", exe, false, () => new MemoryStream(), CancellationToken.None);
+            var result = await update.RunAsync("1.2.2", target, false, CancellationToken.None);
             Assert.Contains("Installed v1.2.3", result);
             CollectionAssert.AreEqual(content, await File.ReadAllBytesAsync(exe));
             if (!OperatingSystem.IsWindows())
                 Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserExecute, File.GetUnixFileMode(exe));
             Assert.AreEqual(2, downloads);
-            Assert.Contains("up to date", await update.RunAsync("1.3.0", exe, false, () => throw new AssertFailedException(), CancellationToken.None));
+            Assert.Contains("up to date", await update.RunAsync("1.3.0", NoInstallation, false, CancellationToken.None));
+            Assert.AreEqual(1, refreshes);
         }
         finally { directory.Delete(true); }
     }
@@ -453,11 +460,12 @@ public sealed class HttpTests
                 if (++leases == 1 && initiallyRunning && !tray) throw new IOException("shutdown is finishing");
                 return InstanceLease.Acquire(directory.FullName);
             }
+            var target = new ReleaseTarget(exe, Lease, () => Task.CompletedTask);
             var updater = new ReleaseUpdate(http, new(Send, Start));
             var menu = new TrayUpdate(t => updater.FindNewerAsync("1.0.0", t), text => Task.FromResult(Confirm(text)),
-                _ => { running = false; return Task.CompletedTask; }, (release, t) => updater.ApplyAsync(release, exe, Lease, t), Start);
+                _ => { running = false; return Task.CompletedTask; }, (release, t) => updater.ApplyAsync(release, target, t), Start);
             async Task<string?> Update() => tray ? await menu.RunAsync("1.0.0", CancellationToken.None)
-                : await updater.RunAsync("1.0.0", exe, false, Lease, CancellationToken.None);
+                : await updater.RunAsync("1.0.0", target, false, CancellationToken.None);
             if (validDigest)
                 Assert.AreEqual(initiallyRunning ? "Installed v2.0.0 and restarted DevTunnelSvc."
                     : "Installed v2.0.0 and started DevTunnelSvc.", await Update());
@@ -485,7 +493,7 @@ public sealed class HttpTests
         var handoff = new UpdateHandoff((_, _) => throw new AssertFailedException("The service must not be contacted."),
             () => throw new AssertFailedException("The service must not be started."));
         using var http = HttpStub.ReleaseMetadata(() => """{"tag_name":"v2.0.0","assets":[]}""");
-        var result = await new ReleaseUpdate(http, handoff).RunAsync(installed, "unused", check, () => throw new AssertFailedException(), CancellationToken.None);
+        var result = await new ReleaseUpdate(http, handoff).RunAsync(installed, NoInstallation, check, CancellationToken.None);
         Assert.Contains(expected, result);
     }
 
@@ -510,16 +518,17 @@ public sealed class HttpTests
     {
         using var http = HttpStub.ReleaseMetadata(() => """{"tag_name":"v3.0.0","assets":[]}""");
         var updater = new ReleaseUpdate(http, new((_, _) => throw new AssertFailedException(), () => throw new AssertFailedException()));
-        var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => updater.RunAsync("1.0.0", "unused", false,
-            () => throw new AssertFailedException(), CancellationToken.None, "v2.0.0"));
+        var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => updater.RunAsync("1.0.0", NoInstallation, false,
+            CancellationToken.None, "v2.0.0"));
         Assert.Contains("latest release changed", failure.Message);
     }
 
     [TestMethod]
-    [DataRow(true, true)]
-    [DataRow(true, false)]
-    [DataRow(false, true)]
-    public async Task CopiedCliInstallsOnlyAtTheOriginalPathAndRestartsOnlyForForce(bool force, bool validDigest)
+    [DataRow(true, true, 0)]
+    [DataRow(true, false, 0)]
+    [DataRow(false, true, 0)]
+    [DataRow(true, true, 23)]
+    public async Task CopiedCliInstallsOnlyAtTheOriginalPathAndRestartsOnlyForForce(bool force, bool validDigest, int refreshExit)
     {
         var root = Directory.CreateTempSubdirectory("devtunnel-copied-cli-");
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -544,18 +553,27 @@ public sealed class HttpTests
                 Assert.IsTrue(info.StandardOutputHandle is { IsClosed: false, IsInvalid: false });
                 Assert.IsFalse(info.RedirectStandardError);
                 Assert.IsNull(info.StandardErrorHandle, "Keep restart diagnostics on the caller's stderr.");
+                var command = string.Join(' ', info.ArgumentList);
+                commands.Add(command);
+                if (command == "install --refresh")
+                {
+                    Assert.AreEqual("verified image", File.ReadAllText(installed));
+                    Assert.ThrowsExactly<IOException>(() => InstanceLease.Acquire(state));
+                    return Task.FromResult(refreshExit);
+                }
                 using var free = InstanceLease.Acquire(state);
-                commands.Add(string.Join(' ', info.ArgumentList));
                 return Task.FromResult(0);
             }
             var parent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var flow = new CliUpdate(http, "1.0.0", () => new(copy, state, pipe, Run, () => parent.Task));
             Task<string> Apply() => flow.RunAsync(new(false, force, "v2.0.0"), limit.Token);
-            if (validDigest) Assert.Contains(force ? "restarted" : "Run 'devtunnelsvc start'", await Apply());
+            if (refreshExit != 0) Assert.Contains("startup registration refresh exited with code 23", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(Apply)).Message);
+            else if (validDigest) Assert.Contains(force ? "restarted" : "Run 'devtunnelsvc start'", await Apply());
             else Assert.Contains("SHA-256", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(Apply)).Message);
             Assert.AreEqual("original", File.ReadAllText(copy));
             Assert.AreEqual(validDigest ? "verified image" : "original", File.ReadAllText(installed));
-            Assert.AreEqual(force ? "start,status" : "", string.Join(',', commands));
+            if (validDigest) Assert.AreEqual("install --refresh", commands[0]);
+            Assert.AreEqual(force ? "start,status" : "", string.Join(',', commands.Skip(validDigest ? 1 : 0)));
             var log = File.ReadAllText(Path.Combine(state, "app.log"));
             Assert.IsFalse(File.Exists(Path.Combine(state, "update.log")));
             if (force)
@@ -567,7 +585,7 @@ public sealed class HttpTests
                 Assert.Contains("Launching installed start command", log);
                 Assert.Contains("start exit code: 0", log);
                 Assert.Contains("status exit code: 0", log);
-                Assert.Contains(validDigest ? "Installed v2.0.0." : "Install failed: InvalidDataException", log);
+                Assert.Contains(refreshExit != 0 ? "refresh exit code: 23" : validDigest ? "Installed v2.0.0." : "Install failed: InvalidDataException", log);
             }
             else Assert.DoesNotContain("Stopping", log);
         }
@@ -676,13 +694,16 @@ public sealed class HttpTests
         using var http = HttpStub.ReleaseMetadata(() => metadata);
         var updater = new ReleaseUpdate(http);
         async Task<string> Failure() => (await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
-            updater.RunAsync("1.0.0", "unused", false, () => new MemoryStream(), CancellationToken.None))).Message;
+            updater.RunAsync("1.0.0", NoInstallation with { AcquireLease = () => new MemoryStream() }, false, CancellationToken.None))).Message;
         Assert.Contains("no release", await Failure());
         metadata = """{"tag_name":"v1.1.0","assets":[]}""";
         Assert.Contains("Release v1.1.0 has no", await Failure());
         Assert.IsFalse(ReleaseUpdate.IsNewer("1.1.0", "v1.1.0"));
         Assert.ThrowsExactly<PlatformNotSupportedException>(() => ReleaseUpdate.AssetName(false, System.Runtime.InteropServices.Architecture.X86));
     }
+
+    private static ReleaseTarget NoInstallation => new("unused", () => throw new AssertFailedException("Unexpected install."),
+        () => throw new AssertFailedException("Unexpected startup refresh."));
 
     [TestMethod]
     public async Task MissingOAuthResponseAfterTheDeviceCodeIsAnError()

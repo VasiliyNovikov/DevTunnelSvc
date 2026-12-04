@@ -24,7 +24,7 @@ public sealed class WindowsUiTests
     {
         const string exe = @"C:\User Programs\devtunnelsvc.exe";
         var registration = "";
-        WindowsPlatform.RegisterStartup(exe, (name, value) => registration = $"{name}={value}");
+        WindowsPlatform.RegisterStartup(exe, false, null, (name, value) => registration = $"{name}={value}");
         Assert.AreEqual($"DevTunnelSvc=\"{exe}\" start", registration);
         ProcessStartInfo? launched = null;
         await WindowsPlatform.LaunchAsync(exe, i => launched = i);
@@ -37,6 +37,21 @@ public sealed class WindowsUiTests
         Assert.AreEqual(exe, worker.FileName);
         Assert.IsTrue(worker.StartDetached);
         Assert.AreEqual("__auto-update,42", string.Join(',', worker.ArgumentList));
+    }
+
+    [TestMethod]
+    [DataRow("\"C:\\user programs\\devtunnelsvc.exe\"\tobsolete --flags", true)]
+    [DataRow("\"C:\\User Programs\\devtunnelsvc.exe\"", true)]
+    [DataRow("\"C:\\User Programs\\devtunnelsvc.exe\" start", false)]
+    [DataRow("\"C:\\Other\\devtunnelsvc.exe\" start", false)]
+    [DataRow("\"C:\\User Programs\\devtunnelsvc.exe\"suffix", false)]
+    [DataRow(null, false)]
+    public void RefreshReplacesOnlyThisInstallationsStartupArguments(string? existing, bool shouldWrite)
+    {
+        const string exe = @"C:\User Programs\devtunnelsvc.exe";
+        string? written = null;
+        WindowsPlatform.RegisterStartup(exe, true, existing, (_, value) => written = value);
+        Assert.AreEqual(shouldWrite ? $"\"{exe}\" start" : null, written);
     }
 
     [TestMethod]

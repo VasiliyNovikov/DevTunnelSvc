@@ -51,7 +51,7 @@ Connect to `localhost:8080` on the client to reach the host app. Both commands u
 
 - **ID and region:** `create` generates an ID in the recommended region by default. `devtunnelsvc create build-vm --region euw` requests `build-vm.euw` and fails if taken. Give `create` the bare ID; use `id.cluster` with `host`, `connect`, and `delete`. Regions are fixed. `devtunnelsvc regions` ranks them by HTTPS round-trip time from this machine (`-` means unreachable); availability, load and reason cover only regions assessed for your account.
 - **Protocol:** `host` accepts `--protocol auto|http|https`. Use `auto` for raw TCP (including SSH). Omitting the flag keeps an existing port's protocol or uses `auto` for a new port. For example, `devtunnelsvc host TUNNEL:443 --protocol https` sets and saves HTTPS; `unhost` before changing an active mapping.
-- **Multiple ports:** Run `host` once per tunnel port, each with its own target. Ports share a host connection; removing one leaves the others up. If that connection drops, the next `host` on the tunnel reconnects them all.
+- **Multiple ports:** Run `host` once per tunnel port, each with its own target. Ports share a host connection; removing one leaves the others up. If that connection drops, the service restores the routes together without displacing another reported active host.
 
 </details>
 
@@ -68,7 +68,7 @@ The service refreshes its own credential, separate from the official `devtunnel`
 
 ## Stop, update, and remove
 
-Successful mappings are saved separately from credentials in the per-user `DevTunnelSvc` state directory (`mappings.json`). Startup restores each independently and retries failures every 30 seconds, so an offline peer doesn't block other mappings.
+Successful mappings are saved separately from credentials in the per-user `DevTunnelSvc` state directory (`mappings.json`). Startup tries each mapping immediately. If an established relay disconnects and the SDK cannot recover it, the service retries after 30 seconds, using fresh endpoint information and the original ports. Failed attempts also wait 30 seconds before retrying; an offline peer doesn't block other tunnels. Applications must reopen TCP connections interrupted by the loss.
 
 | `devtunnelsvc` command | Effect |
 | --- | --- |
@@ -89,6 +89,8 @@ Use `--scenario signed-out`, `offline`, `current`, or `update-error` to explore 
 ### Updates
 
 Updates install only newer stable releases and verify the download's SHA-256 digest. If already current, no mode stops, starts, or reinstalls anything.
+
+After replacing the executable, the updater runs `devtunnelsvc install --refresh` **from the new installation**. This refreshes the arguments in an existing Windows sign-in entry or systemd `ExecStart` for that executable, without enabling startup, creating a missing entry, or taking over another installation. You can also run it manually after upgrading with an older updater.
 
 | `devtunnelsvc` command | Behavior |
 | --- | --- |

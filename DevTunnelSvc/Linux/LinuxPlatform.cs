@@ -34,21 +34,63 @@ internal sealed class LinuxPlatform(string configDirectory, Func<ProcessStartInf
     public bool ProbeBeforeLaunch => false;
     public Task LaunchServiceAsync(CancellationToken ct) => SystemctlAsync(["start", Unit], ct);
 
-    public async Task InstallAsync(string executable, CancellationToken ct)
+    public async Task InstallAsync(string executable, bool refreshOnly, CancellationToken ct)
     {
-        var directory = Directory.CreateDirectory(Path.Combine(configDirectory, "systemd", "user"));
-        await File.WriteAllTextAsync(Path.Combine(directory.FullName, Unit), UnitFile(executable), ct);
+        var directory = Path.Combine(configDirectory, "systemd", "user");
+        var unit = Path.Combine(directory, Unit);
+        if (refreshOnly)
+        {
+            if (!await RefreshUnitAsync(unit, UnitCommand(executable), ct)) return;
+        }
+        else
+        {
+            Directory.CreateDirectory(directory);
+            await File.WriteAllTextAsync(unit, UnitFile(executable), ct);
+        }
         await SystemctlAsync(["daemon-reload"], ct);
-        await SystemctlAsync(["enable", Unit], ct);
+        if (!refreshOnly) await SystemctlAsync(["enable", Unit], ct);
     }
 
-    internal static string UnitFile(string path)
+    private static async Task<bool> RefreshUnitAsync(string path, StartupCommand startup, CancellationToken ct)
+    {
+        var file = new FileInfo(path);
+        if (!file.Exists || file.LinkTarget is not null) return false;
+        var lines = await File.ReadAllLinesAsync(path, ct);
+        const string directive = "ExecStart=";
+        var index = Array.FindIndex(lines, line => line.StartsWith(directive, StringComparison.Ordinal) &&
+            startup.Owns(line[directive.Length..], StringComparison.Ordinal));
+        if (index < 0) return false;
+        var current = directive + startup.CommandLine;
+        if (lines[index] != current)
+        {
+            lines[index] = current;
+            await ReplaceUnitAsync(path, lines, ct);
+        }
+        return true;
+    }
+
+    private static async Task ReplaceUnitAsync(string path, string[] lines, CancellationToken ct)
+    {
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        File.Copy(path, temp); // Preserve the unit's permissions and never partially rewrite the live unit.
+        try
+        {
+            await File.WriteAllLinesAsync(temp, lines, ct);
+            File.Replace(temp, path, destinationBackupFileName: null);
+        }
+        finally { File.Delete(temp); }
+    }
+
+    internal static string UnitFile(string path) =>
+        $"[Unit]\nDescription=DevTunnelSvc\n\n[Service]\nExecStart={UnitCommand(path).CommandLine}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n";
+
+    private static StartupCommand UnitCommand(string path)
     {
         if (path.Any(char.IsControl))
             throw new ArgumentException("Control characters are not supported in the executable path.");
         var escaped = path.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)
             .Replace("%", "%%", StringComparison.Ordinal).Replace("$", "$$", StringComparison.Ordinal);
-        return $"[Unit]\nDescription=DevTunnelSvc\n\n[Service]\nExecStart=\"{escaped}\" run\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n";
+        return new($"\"{escaped}\"", "run");
     }
 
     private async Task SystemctlAsync(string[] args, CancellationToken ct)

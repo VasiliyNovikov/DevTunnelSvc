@@ -15,7 +15,7 @@ internal interface IHostPlatform
     LoginDesktop Desktop { get; }
     bool ProbeBeforeLaunch { get; }
     Task LaunchServiceAsync(CancellationToken ct);
-    Task InstallAsync(string executable, CancellationToken ct);
+    Task InstallAsync(string executable, bool refreshOnly, CancellationToken ct);
     ProcessStartInfo AutoUpdateProcess(string executable, string pid);
     bool IsPublished(string executable);
     IDisposable? RegisterShutdown(CancellationTokenSource lifetime) => null;
@@ -25,7 +25,7 @@ internal sealed class CliApplication(IHostPlatform platform)
 {
     private const string Usage = """
         Usage: devtunnelsvc <command> [options]
-          install                         Register the per-user service for automatic startup
+          install [--refresh]             Register for automatic startup, or refresh an existing registration without enabling it
           start                           Start the service in the background
           run                             Run the service in the foreground
           stop                            Stop the service and keep saved mappings and sign-in
@@ -93,10 +93,10 @@ internal sealed class CliApplication(IHostPlatform platform)
     private Task<string> UpdateAsync(UpdateOptions options, CancellationToken ct) =>
         new CliUpdate(Http, Version, GetUpdateInstallation).RunAsync(options, ct);
 
-    private async Task<string> InstallAsync(CancellationToken ct)
+    private async Task<string> InstallAsync(bool refreshOnly, CancellationToken ct)
     {
-        await platform.InstallAsync(ServiceLifetime.ApplicationExecutable(), ct);
-        return "Installed for the current user. Run 'devtunnelsvc start'.";
+        await platform.InstallAsync(ServiceLifetime.ApplicationExecutable(), refreshOnly, ct);
+        return refreshOnly ? "Startup registration checked." : "Installed for the current user. Run 'devtunnelsvc start'.";
     }
 
     internal UpdateInstallation GetUpdateInstallation()

@@ -4,32 +4,49 @@ namespace DevTunnelSvc.Service;
 
 internal sealed class MappingSession : IAsyncDisposable
 {
-    private readonly CancellationTokenSource? restore;
-    private readonly Task<ILiveTunnel> opening;
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly Func<CancellationToken, Task<ILiveTunnel>> open;
+    private readonly Func<CancellationToken, Task> waitForRetry;
+    private readonly Action<string> writeEvent;
+    private readonly Task monitor;
+    private volatile ILiveTunnel? relay;
     private volatile string state = "Restoring";
     internal Mapping Map { get; }
     internal bool Saved { get; set; } = true;
-    internal string State => !Saved ? "Close failed (not saved)" : opening.IsCompletedSuccessfully ? opening.Result.State : state;
+    internal string State => !Saved ? "Close failed (not saved)" : relay is { ConnectionLost.IsCompleted: false } live ? live.State : state;
 
-    internal MappingSession(Mapping map, ILiveTunnel relay)
+    internal MappingSession(Mapping map, Func<CancellationToken, Task<ILiveTunnel>> open, Func<TimeSpan, CancellationToken, Task> delay,
+        Action<string> writeEvent, ILiveTunnel? connected = null)
     {
         Map = map;
-        opening = Task.FromResult(relay);
+        relay = connected;
+        this.open = open;
+        this.writeEvent = writeEvent;
+        waitForRetry = ct => delay(TimeSpan.FromSeconds(30), ct);
+        monitor = MaintainAsync(lifetime.Token);
     }
 
-    internal MappingSession(Mapping map, Func<CancellationToken, Task<ILiveTunnel>> open, Func<TimeSpan, CancellationToken, Task> delay, Action<string> writeEvent)
-    {
-        Map = map;
-        restore = new();
-        opening = RestoreAsync(open, ct => delay(TimeSpan.FromSeconds(30), ct), writeEvent, restore.Token);
-    }
-
-    private async Task<ILiveTunnel> RestoreAsync(Func<CancellationToken, Task<ILiveTunnel>> open,
-        Func<CancellationToken, Task> waitForRetry, Action<string> writeEvent, CancellationToken ct)
+    private async Task MaintainAsync(CancellationToken ct)
     {
         // An offline peer must not delay the control pipe, the tray, or another mapping.
         await Task.Yield();
-        writeEvent($"Restoring {Map.Role} mapping.");
+        if (relay is null) writeEvent($"Restoring {Map.Role} mapping.");
+        while (true)
+        {
+            if (relay is { } live)
+            {
+                await live.ConnectionLost.WaitAsync(ct);
+                ct.ThrowIfCancellationRequested();
+                state = "Retrying (relay disconnected)";
+                writeEvent($"Reconnecting {Map.Role} mapping.");
+                await waitForRetry(ct);
+            }
+            await RestoreAsync(ct);
+        }
+    }
+
+    private async Task RestoreAsync(CancellationToken ct)
+    {
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -37,9 +54,10 @@ internal sealed class MappingSession : IAsyncDisposable
             attempt.CancelAfter(TimeSpan.FromSeconds(50));
             try
             {
-                var relay = await open(attempt.Token);
+                if (relay is { } live) await live.ReconnectAsync(attempt.Token);
+                else relay = await open(attempt.Token);
                 writeEvent($"Restored {Map.Role} mapping.");
-                return relay;
+                return;
             }
             catch (Exception ex)
             {
@@ -56,11 +74,15 @@ internal sealed class MappingSession : IAsyncDisposable
     {
         try
         {
-            if (restore is { IsCancellationRequested: false }) await restore.CancelAsync();
-            var relay = await opening;
-            await relay.DisposeAsync();
+            if (!lifetime.IsCancellationRequested) await lifetime.CancelAsync();
+            await monitor;
         }
-        catch (OperationCanceledException) when (opening.IsCanceled && restore?.IsCancellationRequested == true) { }
-        finally { restore?.Dispose(); }
+        catch (OperationCanceledException) when (monitor.IsCanceled && lifetime.IsCancellationRequested) { }
+        finally
+        {
+            lifetime.Dispose();
+            if (relay is { } live) await live.DisposeAsync();
+            relay = null;
+        }
     }
 }

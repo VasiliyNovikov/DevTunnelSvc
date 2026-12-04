@@ -14,7 +14,7 @@ internal sealed record LocalActions(
     Func<TextWriter, LoginOptions, CancellationToken, Task<GitHubCredential>> Login,
     Func<UpdateOptions, CancellationToken, Task<string>> Update,
     Func<CancellationToken, Task<string>> Start,
-    Func<CancellationToken, Task<string>> Install,
+    Func<bool, CancellationToken, Task<string>> Install,
     Func<TextWriter, CancellationToken, Task> Run,
     Command? PlatformCommand = null);
 
@@ -165,7 +165,10 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
 
     private void AddLifetimeCommands(RootCommand root)
     {
-        root.Subcommands.Add(Action("install", (_, ct) => localActions.Install(ct), "Register the per-user service for automatic startup."));
+        var refresh = new Option<bool>("--refresh") { Description = "Refresh this installation's existing startup command without enabling startup." };
+        var install = Action("install", (r, ct) => localActions.Install(r.GetValue(refresh), ct), "Register the per-user service for automatic startup.");
+        install.Options.Add(refresh);
+        root.Subcommands.Add(install);
         root.Subcommands.Add(Action("start", (_, ct) => localActions.Start(ct), "Start the per-user service in the background."));
         root.Subcommands.Add(Action("stop", (_, ct) => send(new("shutdown"), ct), "Stop the service without forgetting its mappings or sign-in."));
         var run = new Command("run", "Run the service in the foreground.");

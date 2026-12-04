@@ -55,6 +55,9 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
     File.WriteAllBytes(Path.Combine(state, "release.json"), JsonSerializer.SerializeToUtf8Bytes(new { tag_name = "v2.0.0", assets = new[] { asset } }));
 
     var cli = new FixtureCli(exe, state);
+    var startup = Path.Combine(state, "startup");
+    var previousCommand = $"\"{exe}\" obsolete --startup-args";
+    File.WriteAllText(startup, previousCommand);
     try
     {
         cli.Run(["start"]);
@@ -96,6 +99,9 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
         if (HashFile(exe) != HashFile(scenario == Scenario.BadDigest ? oldImage : newImage))
             throw new InvalidDataException($"Wrong installed executable after {scenario}.");
         if (install.EnumerateDirectories().Any()) throw new InvalidDataException($"Update helper left behind after {scenario}.");
+        var registered = File.ReadAllText(startup);
+        if (scenario == Scenario.BadDigest ? registered != previousCommand : registered == previousCommand)
+            throw new InvalidDataException($"Unexpected startup registration after {scenario}.");
 
         if (rejectStart)
         {
@@ -127,6 +133,11 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
                 }
                 else Expect(cli.Run(["update", "--force"]), "Already up to date");
                 if (cli.Run(["smoke-pid"]) != after) throw new InvalidOperationException("Restarted an up-to-date service.");
+                if (scenario == Scenario.Success)
+                {
+                    cli.StopIfRunning();
+                    Expect(cli.LaunchRegistered(registered), "Service running; signed out.");
+                }
             }
         }
     }
@@ -184,16 +195,25 @@ internal sealed class FixtureCli(string image, string state)
 {
     internal string Run(string[] args, params int[] expectedExitCodes) => WithInput(args, null, expectedExitCodes);
 
-    internal string WithInput(string[] args, string? input, params int[] expectedExitCodes)
+    internal string WithInput(string[] args, string? input, params int[] expectedExitCodes) => Invoke(new(image, args), input, expectedExitCodes);
+
+    internal string LaunchRegistered(string command)
     {
-        var info = new ProcessStartInfo(image, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var prefix = $"\"{image}\" ";
+        if (!command.StartsWith(prefix, StringComparison.Ordinal)) throw new InvalidDataException("Startup does not point to the installed fixture.");
+        return Invoke(new(image, command[prefix.Length..]), null, []);
+    }
+
+    private string Invoke(ProcessStartInfo info, string? input, int[] expectedExitCodes)
+    {
+        info.CreateNoWindow = info.RedirectStandardOutput = info.RedirectStandardError = true;
         info.RedirectStandardInput = input is not null;
         info.Environment["DEVTUNNELSVC_SMOKE_STATE"] = state;
         using var process = Process.Start(info)!;
         if (input is not null) { process.StandardInput.WriteLine(input); process.StandardInput.Close(); }
         using var drain = new CancellationTokenSource();
         var capture = process.ReadAllTextAsync(drain.Token);
-        var command = string.Join(' ', args);
+        var command = info.ArgumentList.Count == 0 ? info.Arguments : string.Join(' ', info.ArgumentList);
         try
         {
             if (!process.WaitForExit(60_000))

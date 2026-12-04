@@ -37,14 +37,24 @@ internal sealed class WindowsPlatform : IHostPlatform
         return Task.CompletedTask;
     }
 
-    public Task InstallAsync(string executable, CancellationToken ct)
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string StartupValue = "DevTunnelSvc";
+
+    public Task InstallAsync(string executable, bool refreshOnly, CancellationToken ct)
     {
-        using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
-        RegisterStartup(executable, (name, value) => key.SetValue(name, value));
+        using var key = refreshOnly ? Registry.CurrentUser.OpenSubKey(RunKey, writable: true) : Registry.CurrentUser.CreateSubKey(RunKey);
+        if (key is not null)
+            RegisterStartup(executable, refreshOnly, key.GetValue(StartupValue, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
+                (name, value) => key.SetValue(name, value));
         return Task.CompletedTask;
     }
 
-    internal static void RegisterStartup(string executable, Action<string, string> setValue) => setValue("DevTunnelSvc", $"\"{executable}\" start");
+    internal static void RegisterStartup(string executable, bool refreshOnly, string? existing, Action<string, string> setValue)
+    {
+        var startup = new StartupCommand($"\"{executable}\"", "start");
+        if ((!refreshOnly || startup.Owns(existing, StringComparison.OrdinalIgnoreCase)) && existing != startup.CommandLine)
+            setValue(StartupValue, startup.CommandLine);
+    }
 
     public ProcessStartInfo AutoUpdateProcess(string executable, string pid) =>
         new(executable, (string[])[AutoUpdates.Worker, pid]) { StartDetached = true };

@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Claims;
 using System.Text.Json;
+using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using Microsoft.DevTunnels.Connections;
 using Microsoft.DevTunnels.Connections.Messages;
@@ -98,6 +99,53 @@ public sealed class ForwardingTests : IDisposable
         await caller.ReadExactlyAsync(buffer, ct);
         CollectionAssert.AreEqual("ack"u8.ToArray(), buffer);
     }
+
+    [TestMethod]
+    public async Task DroppedClientFindsTheNewHostEndpointAndRebindsItsOriginalListener()
+    {
+        using var target = Listen();
+        using var port = Listen();
+        using var reservation = Listen();
+        var map = Mapping.Create(false, "blue-tunnel.use2", Port(port), Port(reservation));
+        reservation.Stop();
+        using var first = new RelayPeer();
+        using var next = new RelayPeer();
+        var endpoint = "wss://relay.invalid/client";
+        const string replacement = "wss://relay.invalid/replacement";
+        first.Endpoints.Add(new(replacement), next);
+        using var api = Api([map.TunnelPort], clientEndpoint: () => Volatile.Read(ref endpoint));
+        await using var backend = first.Backend(api);
+        var offline = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var session = Track(map, backend, message =>
+        {
+            if (message.StartsWith("Retrying client mapping:", StringComparison.Ordinal)) offline.TrySetResult();
+        });
+
+        async Task ReachTarget(RelayPeer peer)
+        {
+            await peer.Authenticated.Task.WaitAsync(Token);
+            using var forwarding = await peer.Ports.ForwardFromRemotePortAsync(IPAddress.Loopback, map.TunnelPort, "127.0.0.1", Port(target), Token);
+            Assert.IsNotNull(forwarding);
+            using var caller = new TcpClient();
+            await caller.ConnectAsync(IPAddress.Loopback, map.LocalPort, Token);
+            using var app = await target.AcceptTcpClientAsync(Token);
+            await RoundTripAsync(caller.GetStream(), app.GetStream(), Token);
+        }
+
+        await ReachTarget(first);
+        first.Unreachable = true;
+        await first.DisconnectAsync(Token);
+        await offline.Task.WaitAsync(Token);
+        Volatile.Write(ref endpoint, replacement);
+        await ReachTarget(next);
+    }
+
+    private static MappingSession Track(Mapping map, TunnelBackend backend, Action<string> write, ILiveTunnel? connected = null) =>
+        new(map, ct => backend.OpenAsync(map, ct), (interval, ct) =>
+        {
+            Assert.AreEqual(TimeSpan.FromSeconds(30), interval);
+            return Task.Delay(20, ct);
+        }, write, connected);
 
     [TestMethod]
     public async Task RejectedHostForwardIsNotReportedAsAConnectedHost()
@@ -324,6 +372,30 @@ public sealed class ForwardingTests : IDisposable
     }
 
     [TestMethod]
+    public async Task DroppedHostWaitsForAvailabilityThenRestoresBothRoutesOnOneConnection()
+    {
+        await using var tunnel = new TwoPortTunnel<PerClientRelay>(new());
+        var occupied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Observe(string message)
+        {
+            if (message.StartsWith("Retrying host mapping: InvalidOperationException", StringComparison.Ordinal)) occupied.TrySetResult();
+        }
+        var first = await tunnel.Ssh.HostAsync(tunnel.Backend, null, Token);
+        await using var ssh = Track(tunnel.Ssh.Map(null), tunnel.Backend, Observe, first);
+        await using var web = Track(tunnel.Web.Map(null), tunnel.Backend, Observe, await tunnel.Web.HostAsync(tunnel.Backend, null, Token));
+        tunnel.ReportedHosts = 1;
+        await EndConnectionAsync(tunnel.Relay, first, Token);
+        tunnel.Relay.Unreachable = false;
+        await occupied.Task.WaitAsync(Token);
+        Assert.AreEqual(1, tunnel.Relay.HostConnections);
+        tunnel.ReportedHosts = 0;
+        var forwarding = await tunnel.Relay.ConnectClientAsync(Token);
+        await tunnel.Ssh.RoundTripThroughAsync(forwarding, Token);
+        await tunnel.Web.RoundTripThroughAsync(forwarding, Token);
+        Assert.AreEqual(2, tunnel.Relay.HostConnections);
+    }
+
+    [TestMethod]
     public async Task PerClientRelayHostRemovesThePortsOfAnEndedConnection()
     {
         await using var tunnel = new TwoPortTunnel<PerClientRelay>(new());
@@ -353,7 +425,7 @@ public sealed class ForwardingTests : IDisposable
     private static async Task EndConnectionAsync(OfflineRelay relay, ILiveTunnel host, CancellationToken ct)
     {
         relay.Unreachable = true;
-        await relay.DisconnectHostAsync(ct);
+        await relay.DisconnectAsync(ct);
         while (host.State != "Disconnected") await Task.Delay(10, ct);
     }
 
@@ -366,14 +438,14 @@ public sealed class ForwardingTests : IDisposable
     private static int Port(TcpListener listener) => ((IPEndPoint)listener.LocalEndpoint).Port;
 
     private static HttpStub Api(int[] ports, bool hosting = false, List<string>? hostKeys = null, string? existingProtocol = null, string expectedProtocol = "auto",
-        ConcurrentQueue<string>? requests = null)
+        ConcurrentQueue<string>? requests = null, Func<string>? clientEndpoint = null, Func<int>? hostCount = null)
     {
         string Endpoint() => JsonSerializer.Serialize(new
         {
             connectionMode = "TunnelRelay",
             hostId = "local-test",
             hostRelayUri = "wss://relay.invalid/host",
-            clientRelayUri = "wss://relay.invalid/client",
+            clientRelayUri = clientEndpoint?.Invoke() ?? "wss://relay.invalid/client",
             hostPublicKeys = hostKeys
         });
         // Port 1 is configured outside the test and must never be forwarded.
@@ -389,7 +461,8 @@ public sealed class ForwardingTests : IDisposable
                 var query = System.Web.HttpUtility.ParseQueryString(r.RequestUri!.Query);
                 Assert.AreEqual(scope, query["tokenScopes"]);
                 Assert.AreEqual("True", query["includePorts"], true);
-                return HttpStub.Json($$"""{"tunnelId":"blue-tunnel","clusterId":"use2","accessTokens":{"{{scope}}":"test-token"},"ports":{{ListPorts()}},"endpoints":[{{Endpoint()}}]}""");
+                var status = JsonSerializer.Serialize(new { hostConnectionCount = hostCount?.Invoke() ?? 0 });
+                return HttpStub.Json($$"""{"tunnelId":"blue-tunnel","clusterId":"use2","accessTokens":{"{{scope}}":"test-token"},"status":{{status}},"ports":{{ListPorts()}},"endpoints":[{{Endpoint()}}]}""");
             }
             if (r.Method == HttpMethod.Put)
             {
@@ -427,10 +500,11 @@ public sealed class ForwardingTests : IDisposable
         private readonly TcpListener namesake = Listen();
         public TcpListener Target { get; } = Listen();
         public int TunnelPort => Port(namesake);
+        internal Mapping Map(string? protocol) => Mapping.Create(true, "blue-tunnel.use2", TunnelPort, Port(Target), protocol);
 
         public async Task<ILiveTunnel> HostAsync(TunnelBackend backend, string? protocol, CancellationToken ct)
         {
-            var host = await backend.OpenAsync(Mapping.Create(true, "blue-tunnel.use2", TunnelPort, Port(Target), protocol), ct);
+            var host = await backend.OpenAsync(Map(protocol), ct);
             Assert.AreEqual("Connected", host.State);
             return host;
         }
@@ -467,11 +541,12 @@ public sealed class ForwardingTests : IDisposable
         public HostPorts Web { get; } = new();
         public TunnelBackend Backend { get; }
         public ConcurrentQueue<string> Requests { get; } = new();
+        public int ReportedHosts { get; set; }
 
         public TwoPortTunnel(TRelay relay)
         {
             Relay = relay;
-            api = Api([Ssh.TunnelPort, Web.TunnelPort], hosting: true, requests: Requests);
+            api = Api([Ssh.TunnelPort, Web.TunnelPort], hosting: true, requests: Requests, hostCount: () => ReportedHosts);
             Backend = relay.Backend(api);
         }
 
@@ -494,6 +569,7 @@ public sealed class ForwardingTests : IDisposable
         public TraceSource Trace { get; } = new("offline relay", SourceLevels.Off);
         public Task HostClosed => hostClosed.Task;
         public bool Unreachable { get; set; }
+        public Dictionary<Uri, OfflineRelay> Endpoints { get; } = [];
         protected void OnHostClosed() => hostClosed.TrySetResult();
 
         internal TunnelBackend Backend(HttpStub handler, Action<string>? log = null) =>
@@ -501,6 +577,7 @@ public sealed class ForwardingTests : IDisposable
 
         public async Task<(Stream Stream, string SubProtocol)> CreateRelayStreamAsync(Uri uri, string? token, string[] protocols, TraceSource trace, CancellationToken ct)
         {
+            if (Endpoints.TryGetValue(uri, out var endpoint)) return await endpoint.CreateRelayStreamAsync(uri, token, protocols, trace, ct);
             if (Unreachable) throw new WebSocketException(WebSocketError.Faulted);
             var peer = new TcpClient();
             await peer.ConnectAsync(IPAddress.Loopback, Port(listener), ct);
@@ -517,7 +594,7 @@ public sealed class ForwardingTests : IDisposable
         protected abstract string Serve(bool host, Stream stream, CancellationToken ct);
 
         // Like the relay closing a host's session: the SDK reconnects only after a lost connection.
-        public abstract Task DisconnectHostAsync(CancellationToken ct);
+        public abstract Task DisconnectAsync(CancellationToken ct);
 
         protected static SshSessionConfiguration Forwarding()
         {
@@ -574,7 +651,7 @@ public sealed class ForwardingTests : IDisposable
             return host ? TunnelRelayConnection.HostWebSocketSubProtocolV2 : TunnelRelayConnection.ClientWebSocketSubProtocolV2;
         }
 
-        public override Task DisconnectHostAsync(CancellationToken ct) => session.CloseAsync(SshDisconnectReason.ByApplication);
+        public override Task DisconnectAsync(CancellationToken ct) => session.CloseAsync(SshDisconnectReason.ByApplication);
 
         // Like the relay, open channels to the host with the SDK's connect messages and listen locally for no forwarded port.
         internal PortForwardingService OpenHostChannels(bool requestEncryption)
@@ -625,7 +702,7 @@ public sealed class ForwardingTests : IDisposable
             catch (Exception ex) { hostSession.TrySetException(ex); }
         }
 
-        public override async Task DisconnectHostAsync(CancellationToken ct)
+        public override async Task DisconnectAsync(CancellationToken ct)
         {
             var replaced = await hostSession.Task.WaitAsync(ct);
             hostSession = new(TaskCreationOptions.RunContinuationsAsynchronously);

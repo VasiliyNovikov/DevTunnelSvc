@@ -20,9 +20,12 @@ internal sealed class MappedHost : TunnelRelayTunnelHost
 
     public MappedHost(ITunnelManagementClient management, TraceSource trace, IEnumerable<Mapping> maps) : base(management, trace)
     {
+        ConnectionLost = RelayConnections.WhenDisconnected(this);
         foreach (var map in maps) routes.Add(map.TunnelPort, new(map.LocalPort, DisposeToken));
         ForwardedPortConnecting += BridgeClientChannel;
     }
+
+    internal Task ConnectionLost { get; }
 
     // The relay picks the protocol and gates v2 hosting (microsoft/dev-tunnels#656). Its default v1 gives each client
     // a separate SSH session, to which the SDK forwards every port listed on the tunnel.

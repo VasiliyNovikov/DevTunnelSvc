@@ -95,15 +95,15 @@ public sealed class CliTests
         var actions = Cli.NoLocalActions with
         {
             Start = _ => Record("start"),
-            Install = _ => Record("install"),
+            Install = (refresh, _) => Record(refresh ? "refresh" : "install"),
             Run = (_, _) => Record("run"),
             Update = (options, _) => Record($"{(options.CheckOnly ? "check" : "apply")}{(options.Force ? "-force" : "")}")
         };
-        string[][] commands = [["install"], ["start"], ["run"], ["stop"],
+        string[][] commands = [["install"], ["install", "--refresh"], ["start"], ["run"], ["stop"],
             ["update", "--check"], ["update"], ["update", "--force"], ["update", "--force", "--check"]];
         foreach (var command in commands)
             Assert.AreEqual(0, await Cli.RunAsync(command, TextWriter.Null, TextWriter.Null, (r, _) => Record(r.Command), actions));
-        Assert.AreEqual("install,start,run,shutdown,check,apply,apply-force,check-force", string.Join(',', called));
+        Assert.AreEqual("install,refresh,start,run,shutdown,check,apply,apply-force,check-force", string.Join(',', called));
         using var error = new StringWriter();
         Assert.AreNotEqual(0, await Cli.RunAsync(["status"], TextWriter.Null, error, (_, _) => throw new OperationCanceledException()));
         Assert.Contains("cancelled", error.ToString());
@@ -307,7 +307,7 @@ internal static class Cli
         (_, _, _) => throw new AssertFailedException("Unexpected login."),
         (_, _) => throw new AssertFailedException("Unexpected update."),
         _ => throw new AssertFailedException("Unexpected service start."),
-        _ => throw new AssertFailedException("Unexpected service install."),
+        (_, _) => throw new AssertFailedException("Unexpected service install."),
         (_, _) => throw new AssertFailedException("Unexpected service run."));
 
     internal static Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
