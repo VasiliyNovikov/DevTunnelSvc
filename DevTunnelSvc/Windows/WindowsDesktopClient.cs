@@ -68,18 +68,19 @@ internal static class WindowsDesktopClient
 
     private static async Task<bool> WatchVersionAsync(WindowsServiceRegistration registration, AppLog log, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        try
         {
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(30), ct);
-                if (await ChangedAsync(registration, ct)) return true;
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-            { log.Write($"Desktop refresh failed: {AppLog.ErrorCode(ex)}"); }
+            do { await Task.Delay(TimeSpan.FromSeconds(30), ct); } while (!await TryRefreshAsync(registration, log, ct));
+            return true;
         }
-        return false;
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return false; }
+    }
+
+    private static async Task<bool> TryRefreshAsync(WindowsServiceRegistration registration, AppLog log, CancellationToken ct)
+    {
+        try { return await ChangedAsync(registration, ct); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        { log.Write($"Desktop refresh failed: {AppLog.ErrorCode(ex)}"); return false; }
     }
 
     private static async Task<bool> ChangedAsync(WindowsServiceRegistration registration, CancellationToken ct)

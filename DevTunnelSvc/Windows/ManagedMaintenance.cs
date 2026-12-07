@@ -56,14 +56,19 @@ internal sealed class ManagedMaintenance(ManagedInstance instance, HttpClient ht
         Reply reply;
         try
         {
-            request.RequireCompatible();
-            if (request.Command is not ("apply" or "force") || request.Tunnel is null || request.ServicePid is not >= 0)
-                throw new InvalidDataException("Invalid maintenance request.");
+            ValidateRequest(request);
             limit.CancelAfter(TimeSpan.FromMinutes(6));
             reply = new(true, await ApplyAsync(installed, request, limit.Token));
         }
         catch (Exception ex) { log.Write($"Maintenance failed: {AppLog.ErrorCode(ex)}"); reply = new(false, AppLog.Detail(ex)); }
         await ControlServer.WriteReplyAsync(pipe, reply, ct);
+    }
+
+    private static void ValidateRequest(Request request)
+    {
+        request.RequireCompatible();
+        if (request.Command is not ("apply" or "force") || request.Tunnel is null || request.ServicePid is not >= 0)
+            throw new InvalidDataException("Invalid maintenance request.");
     }
 
     private async Task<string> ApplyAsync(string installed, Request request, CancellationToken ct)

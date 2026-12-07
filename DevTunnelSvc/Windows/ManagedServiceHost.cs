@@ -43,8 +43,7 @@ internal sealed class ManagedServiceHost(ManagedInstance instance, HttpClient ht
     private async Task EndWhenWorkerExitsAsync(Task task)
     {
         await Task.Yield();
-        try { await task.ConfigureAwait(false); }
-        catch (Exception) { ExitCode = 1067; } // ServiceLifetime records the error code in the private log.
+        await ObserveAsync(task).ConfigureAwait(false);
         if (lifetime.IsCancellationRequested) return;
         using var controller = new ServiceController(instance.Name);
         try
@@ -64,8 +63,13 @@ internal sealed class ManagedServiceHost(ManagedInstance instance, HttpClient ht
     protected override void OnShutdown()
     {
         lifetime.Cancel();
-        try { running?.GetAwaiter().GetResult(); }
-        catch (Exception) { ExitCode = 1067; }
+        ObserveAsync(running ?? Task.CompletedTask).GetAwaiter().GetResult();
+    }
+
+    private async Task ObserveAsync(Task task)
+    {
+        try { await task.ConfigureAwait(false); }
+        catch (Exception) { ExitCode = 1067; } // ServiceLifetime records the error code in the private log.
     }
 
     protected override void Dispose(bool disposing)

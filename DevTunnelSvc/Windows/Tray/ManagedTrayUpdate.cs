@@ -8,9 +8,7 @@ internal static class ManagedTrayUpdate
             try
             {
                 if (tag is null) return await update.LaunchTrayAsync(new(pid, tray), menuTag, ct);
-                var result = await update.FromCopyAsync(tag, true, pid,
-                    question => TrayDialog.PromptAsync(new(TrayUpdate.Caption, question), "Install", ct), ct);
-                if (result.Length != 0) await TrayDialog.PromptAsync(new(TrayUpdate.Caption, result), null, ct);
+                await FromCopyAsync(update, tag, pid, ct);
                 return 0;
             }
             catch (Exception ex)
@@ -19,4 +17,11 @@ internal static class ManagedTrayUpdate
                 return tag is null ? 1 : 3;
             }
         });
+
+    private static async Task FromCopyAsync(ManagedClientUpdate update, string tag, int pid, CancellationToken ct)
+    {
+        var result = await update.FromCopyAsync(tag, true, pid,
+            question => TrayDialog.PromptAsync(new(TrayUpdate.Caption, question), "Install", ct), ct);
+        if (result.Length != 0) await TrayDialog.PromptAsync(new(TrayUpdate.Caption, result), null, ct);
+    }
 }
