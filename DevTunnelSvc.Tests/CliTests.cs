@@ -298,7 +298,7 @@ public sealed class CliTests
 internal static class Cli
 {
 #if WINDOWS
-    internal static readonly WindowsPlatform Interactive = new(() => null, _ => throw new AssertFailedException("Unexpected launch."));
+    internal static readonly WindowsPlatform Interactive = new(() => null, _ => throw new AssertFailedException("Unexpected launch."), () => []);
     internal static readonly CredentialProtection Credentials = Interactive.Credentials;
 #else
     internal static readonly CredentialProtection Credentials = new LinuxPlatform("unused", "unused", (_, _) => throw new AssertFailedException("Unexpected systemctl.")).Credentials;

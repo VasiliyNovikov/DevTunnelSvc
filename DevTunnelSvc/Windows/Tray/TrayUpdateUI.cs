@@ -28,7 +28,7 @@ internal sealed class TrayUpdateUI(HttpClient http, Func<UpdateInstallation> ins
         return command;
     }
 
-    private static async Task<int> FromTrayAsync(Func<UpdateInstallation> installation, int servicePid, string? selectedTag, string? workerTag, int? trayPid, CancellationToken ct)
+    internal static async Task<int> FromTrayAsync(Func<UpdateInstallation> installation, int servicePid, string? selectedTag, string? workerTag, int? trayPid, CancellationToken ct)
     {
         using var client = GitHubOAuth.CreateClient();
         return await TrayApplication.RunAsync(() => new TrayUpdateUI(client, installation,

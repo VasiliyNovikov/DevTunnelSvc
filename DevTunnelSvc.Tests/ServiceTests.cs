@@ -38,6 +38,26 @@ public sealed class ServiceTests : IDisposable
     private static async Task AssertTunnelAbsentAsync(TunnelService service, CancellationToken ct) =>
         Assert.DoesNotContain("blue-tunnel", await service.ExecuteAsync(new("status"), ct));
 
+    [TestMethod]
+    public async Task ManagedEnrollmentValidatesAndRestoresMappingsOnlyOnceWithTheNewGrant()
+    {
+        File.WriteAllText(Path.Combine(stateDirectory.FullName, "import-mappings.once"), "");
+        var saved = new SavedMapping("host", Host.Tunnel!, Host.TunnelPort, Host.LocalPort, "http");
+        var request = new Request("login-with-mappings", SignIn: new("new-test-grant"), Import: [saved]);
+        await using var service = CreateService(backend);
+        var ct = CancellationToken.None;
+        Assert.AreEqual("pending", await service.ExecuteAsync(new("mapping-import-status"), ct));
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => service.ExecuteAsync(request with { Import = [saved, saved] }, ct));
+        Assert.IsFalse(credential.IsSignedIn);
+        Assert.Contains("Imported 1", await service.ExecuteAsync(request, ct));
+        Assert.AreEqual(saved.ToMapping(), mappings.Read().Single());
+        Assert.Contains("blue-tunnel", await service.ExecuteAsync(new("status"), ct));
+        await service.ExecuteAsync(new("logout"), ct);
+        Assert.AreEqual("complete", await service.ExecuteAsync(new("mapping-import-status"), ct));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(request, ct));
+        Assert.IsEmpty(mappings.Read());
+    }
+
     private async Task<TunnelService> SignedInServiceAsync(string token, params Request[] opened)
     {
         var service = CreateService(backend);

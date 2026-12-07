@@ -8,7 +8,7 @@ The long-running service owns the SDK connections and port forwards. The CLI con
 
 On Windows, run the background process as the signed-in user and show a tray icon in that user's session. On Linux, run the process as a systemd service. Keep tunnel management shared across platforms, with the tray and service lifecycle handled by platform-specific code. Both platforms must expose hosting, connecting, and port forwarding through the CLI.
 
-Keep Windows Service mode opt-in. SCM controls a protected LocalService boot launcher; Task Scheduler runs the actual tunnel worker with the user's limited token, even before sign-in. Never run the per-user image elevated or load the tray in Session 0. In this mode `start` and `stop` target SCM, and the desktop is a separate pipe client whose exit never stops tunnels. The independent update task must receive the selected worker PID before it can request a guarded restart.
+Keep Windows Service mode opt-in. SCM runs the tunnel worker under a per-owner Windows virtual account without a personal password or scheduled task. Authenticate the service SID before sending data over its owner-restricted pipes. Keep its DPAPI grant, state and updatable image separate from the personal client. Service and client verify their own updates and never execute images supplied by the other identity. `start` and `stop` target SCM; the independent desktop never owns tunnels. Exercise real service lifecycle and cross-identity updates only on a disposable hosted Windows runner.
 
 ## Port mapping
 

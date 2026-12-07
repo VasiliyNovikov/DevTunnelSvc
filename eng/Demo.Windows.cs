@@ -12,7 +12,7 @@ using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 
 if (args is ["--update-demo", var version, var outcome])
-    return await TrayApplication.RunAsync(() => DemoState.ShowUpdate(version, outcome));
+    return await TrayApplication.RunAsync(() => DemoUpdate.ShowUpdate(version, outcome));
 if (!DemoOptions.Valid(args)) { Console.Error.WriteLine(DemoOptions.Usage); return 2; }
 if (args is ["--test"] && WindowsBundle.IsPublished(Environment.ProcessPath!))
     throw new InvalidOperationException("A loose apphost must not be allowed to self-update.");
@@ -95,6 +95,10 @@ internal sealed class DemoState(string scenario)
     private Process StartUpdate(string tag) => Process.Start(new ProcessStartInfo(Environment.ProcessPath!, new[] { "--update-demo", tag, scenario })
     { CreateNoWindow = true }) ?? throw new InvalidOperationException("Demo updater did not start.");
 
+}
+
+internal static class DemoUpdate
+{
     internal static async Task<int> ShowUpdate(string tag, string outcome)
     {
         var notice = new TrayDialogContent("DevTunnelSvc Demo Update", UpdateHandoff.Question("1.0.0", tag) + "\n\nDemo only: no files or services will be changed.");
@@ -180,7 +184,7 @@ internal static class DemoUI
     {
         await menu.ConfigureAutoUpdateAsync(true, (question, _) => Task.FromResult(question == AutoUpdateConsent.Question), ct);
         await menu.RefreshAsync(ct);
-        var popup = DevTunnelSvc.Platform.TrayIcon.Popup(menu, ct);
+        var popup = TrayPopup.Create(menu, ct);
         Require(popup.Items.OfType<ToggleMenuFlyoutItem>().Any(item => item.IsChecked && item.Text == "Auto-update"), "Menu consent state missing.");
         await menu.ConfigureAutoUpdateAsync(false, (_, _) => throw new InvalidOperationException("Opt-out prompted."), ct);
         await menu.RefreshAsync(ct);

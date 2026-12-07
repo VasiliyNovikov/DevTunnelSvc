@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Updates;
@@ -111,9 +110,6 @@ internal sealed class LinuxPlatform(string configDirectory, string dataDirectory
     }
 
     public ProcessStartInfo AutoUpdateProcess(string executable, string pid) => AutoUpdateProcess(executable, pid, Path.GetTempPath());
-
-    public Task LaunchAutoUpdateAsync(string executable, int pid, CancellationToken ct) =>
-        AutoUpdateLauncher.LaunchAsync(AutoUpdateProcess(executable, pid.ToString(CultureInfo.InvariantCulture)), ct);
 
     // A child in the service's cgroup would be killed during shutdown. The new unit gets the manager's
     // environment, so pass the same roots for installation, the service lease and the control pipe.

@@ -5,7 +5,7 @@ using DevTunnelSvc.Service;
 
 namespace DevTunnelSvc.Updates;
 
-internal sealed record UpdateInstallation(string Image, string Directory, string Pipe,
+internal sealed record UpdateInstallation(string Image, string Directory, ControlPipe Pipe,
     Func<ProcessStartInfo, CancellationToken, Task<int>> RunInstalled, Func<Task> ParentClosed)
 {
     internal AppLog Log { get; } = new(Directory, "update", Console.Error.WriteLine);

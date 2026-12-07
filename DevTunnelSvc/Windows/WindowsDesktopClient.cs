@@ -1,11 +1,12 @@
 using System.Diagnostics;
+using System.Globalization;
 using DevTunnelSvc.Service;
 
 namespace DevTunnelSvc.Platform;
 
 internal static class WindowsDesktopClient
 {
-    private static string InstanceName(string pipe) => @"Local\" + pipe + "-desktop";
+    private static string ReadyName(ManagedInstance instance) => @"Local\" + instance.Name + "-desktop-ready";
 
     internal static int RequireInteractiveSession()
     {
@@ -15,51 +16,87 @@ internal static class WindowsDesktopClient
             throw new InvalidOperationException("Open the tray from your signed-in Windows desktop.");
     }
 
-    public static async Task LaunchAsync(string pipe, string directory, CancellationToken ct)
+    internal static Task LaunchAsync(WindowsServiceRegistration registration, string directory, CancellationToken ct)
     {
         var session = RequireInteractiveSession();
-        var worker = WindowsServiceRegistration.Require().Worker;
-        using var instance = new Mutex(false, InstanceName(pipe), out var created);
-        if (!created) return;
-        var copyDirectory = Path.Combine(directory, FormattableString.Invariant($"desktop-{session}"));
-        try { await RunPrivateImageAsync(worker, copyDirectory, ServiceLifetime.ExitCodeAsync, ct); }
-        catch (Exception ex) { new AppLog(directory, "tray", Console.Error.WriteLine).Write($"Desktop launch failed: {AppLog.ErrorCode(ex)}"); throw; }
-    }
-
-    // Both the CLI and the worker can update while this UI is open. The bundle
-    // loader must be able to reopen the same image until its WinUI dispatcher exits.
-    internal static async Task RunPrivateImageAsync(string worker, string directory, Func<ProcessStartInfo, CancellationToken, Task<int>> run, CancellationToken ct)
-    {
         ct.ThrowIfCancellationRequested();
-        var copy = Path.Combine(directory, "devtunnelsvc-desktop.exe");
-        StateFile.EnsureDirectory(directory);
-        File.Delete(copy); // A logoff may have interrupted cleanup in this session's cache.
-        try
+        using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, ReadyName(registration.Instance!), out var created);
+        if (created)
         {
-            File.Copy(worker, copy);
-            // Once launched, never unlink the private bundle until the client has exited.
-            var code = await run(new ProcessStartInfo(copy, (string[])["__desktop-client"]) { CreateNoWindow = true }, CancellationToken.None);
-            if (code != 0) throw new InvalidOperationException($"Desktop client exited with code {code}. See app.log.");
+            var cache = Path.Combine(directory, FormattableString.Invariant($"desktop-{session}"));
+            var image = CopyForSession(registration.Worker, cache);
+            Process.StartAndForget(new ProcessStartInfo(image, (string[])["__desktop-client"]) { StartDetached = true });
         }
-        finally { File.Delete(copy); }
+        if (!ready.WaitOne(TimeSpan.FromSeconds(25))) throw new TimeoutException("The desktop client did not become ready. See app.log.");
+        return Task.CompletedTask;
     }
 
-    public static async Task RunAsync(string pipe, string directory, CancellationToken ct)
+    internal static string CopyForSession(string worker, string cache)
+    {
+        StateFile.EnsureDirectory(cache);
+        var copy = Path.Combine(cache, "devtunnelsvc-desktop.exe");
+        File.Delete(copy);
+        File.Copy(worker, copy);
+        return copy;
+    }
+
+    internal static async Task RunAsync(WindowsServiceRegistration registration, string directory, CancellationToken ct)
     {
         RequireInteractiveSession();
-        // Keep the cache reserved even if the desktop launcher is terminated first.
-        using var instance = Mutex.OpenExisting(InstanceName(pipe));
-        var worker = WindowsServiceRegistration.Require().Worker;
-        var remote = new DesktopQueries(pipe);
+        var instance = registration.Instance!;
+        using var ready = EventWaitHandle.OpenExisting(ReadyName(instance));
         var log = new AppLog(directory, "tray", Console.Error.WriteLine);
         var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var icon = new TrayIcon(pipe, log.Write, remote.Queries, ex => stopped.TrySetResult(ex), "DevTunnelSvc",
-            tag => TrayMenu.StartWorker(worker, remote.ServicePid, tag, Process.Start, Environment.ProcessId),
+        var remote = new DesktopQueries(instance.Pipe);
+        using var icon = new TrayIcon(instance.Pipe, log.Write, remote.Queries, ex => stopped.TrySetResult(ex), "DevTunnelSvc",
+            tag => TrayMenu.StartWorker(registration.Worker, remote.ServicePid, tag, Process.Start, Environment.ProcessId),
             (area, title, _) => ShellIconData.TryShowToast(area, title, "The tunnel service is already up to date."), (area, _, _) => area.Show());
-        if (await stopped.Task.WaitAsync(ct) is { } failure)
+        ready.Set();
+        using var monitor = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var refresh = WatchVersionAsync(registration, log, monitor.Token);
+        if (await Task.WhenAny(stopped.Task, refresh) == refresh && await refresh)
         {
-            log.Write($"Desktop tray failed: {AppLog.ErrorCode(failure)}");
-            throw new InvalidOperationException("The desktop tray stopped unexpectedly.", failure);
+            Process.StartAndForget(new ProcessStartInfo(registration.Worker,
+                (string[])["__reopen-tray", Environment.ProcessId.ToString(CultureInfo.InvariantCulture)])
+            { StartDetached = true });
+            return;
         }
+        await monitor.CancelAsync();
+        await refresh;
+        if (await stopped.Task.WaitAsync(ct) is { } failure) throw new InvalidOperationException("The desktop tray stopped unexpectedly.", failure);
+    }
+
+    private static async Task<bool> WatchVersionAsync(WindowsServiceRegistration registration, AppLog log, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                if (await ChangedAsync(registration, ct)) return true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            { log.Write($"Desktop refresh failed: {AppLog.ErrorCode(ex)}"); }
+        }
+        return false;
+    }
+
+    private static async Task<bool> ChangedAsync(WindowsServiceRegistration registration, CancellationToken ct)
+    {
+        if (ManagedInstance.ImageVersion(registration.Worker) != CliApplication.Version) return true;
+        if (!registration.Instance!.ClientBehind(CliApplication.Version)) return false;
+        var result = await ServiceLifetime.ExitCodeAsync(new(registration.Worker, (string[])[ManagedClientUpdate.Sync]) { CreateNoWindow = true }, ct);
+        if (result != 0) throw new InvalidOperationException($"Client refresh exited with code {result}.");
+        return true;
+    }
+
+    internal static async Task ReopenAsync(int oldPid, WindowsServiceRegistration registration, string directory, CancellationToken ct)
+    {
+        Process? old;
+        try { old = Process.GetProcessById(oldPid); }
+        catch (ArgumentException) { old = null; } // The old private UI has already exited.
+        using (old) { if (old is not null) await old.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(30), ct); }
+        await LaunchAsync(registration, directory, ct);
     }
 }

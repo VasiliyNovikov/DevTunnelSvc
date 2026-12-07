@@ -20,7 +20,12 @@ internal sealed class TunnelService : IAsyncDisposable
         this.credential = credential;
         this.mappings = mappings;
         this.writeEvent = writeEvent;
-        foreach (var map in mappings.Read())
+        Restore(mappings.Read());
+    }
+
+    private void Restore(IEnumerable<Mapping> saved)
+    {
+        foreach (var map in saved)
         {
             // Before v0.1.23, several client mappings could share a tunnel port. Restore only the first.
             if (sessions.ContainsKey(map.Name)) writeEvent("Skipped a saved client mapping that repeats a tunnel port.");
@@ -50,6 +55,8 @@ internal sealed class TunnelService : IAsyncDisposable
         return request.Command switch
         {
             "login" => () => LoginAsync(request.SignIn, ct),
+            "mapping-import-status" => () => Task.FromResult(mappings.ImportPending ? "pending" : "complete"),
+            "login-with-mappings" => () => EnrollAsync(request, ct),
             "status" => () => Task.FromResult(Status()),
             LocalStatus.Command => () => Task.FromResult(JsonSerializer.Serialize(
                 new LocalStatus(credential.IsSignedIn, [.. sessions.Values.Select(LocalMappingStatus.From)]), StatusJson.Default.LocalStatus)),
@@ -91,6 +98,17 @@ internal sealed class TunnelService : IAsyncDisposable
         mappings.Save([]);
         await credential.ReplaceAsync(signIn, ct);
         return "Signed in. Credential saved.";
+    }
+
+    private async Task<string> EnrollAsync(Request request, CancellationToken ct)
+    {
+        if (!mappings.ImportPending || request.Import is null) throw new InvalidOperationException("Mapping enrollment is not pending.");
+        var routes = MappingFile.Imported(request.Import);
+        var message = await LoginAsync(request.SignIn, ct);
+        mappings.Save(routes);
+        Restore(routes);
+        mappings.FinishImport();
+        return $"{message} Imported {routes.Length} saved mappings.";
     }
 
     private string Status() => string.Join(Environment.NewLine,
@@ -151,7 +169,7 @@ internal sealed class TunnelService : IAsyncDisposable
         {
             if (logout)
             {
-                try { mappings.Save([]); }
+                try { mappings.FinishImport(); mappings.Save([]); }
                 finally { await credential.ReplaceAsync(null, CancellationToken.None); }
             }
         }

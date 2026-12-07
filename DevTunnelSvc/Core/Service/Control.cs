@@ -12,7 +12,8 @@ namespace DevTunnelSvc.Service;
 
 internal sealed record Request(string Command, string? Tunnel = null, int TunnelPort = 0, int LocalPort = 0,
     GitHubCredential? SignIn = null, int Version = Control.ProtocolVersion, int? ServicePid = null, string? Region = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SavedMapping[]? Import = null)
 {
     internal void RequireCompatible()
     {
@@ -38,14 +39,17 @@ internal static class Control
     internal const PipeOptions Options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
     private const int MaxFrame = 32 * 1024;
 
-    public static async Task<string> SendAsync(Request request, string pipeName, CancellationToken cancellation)
+    public static Task<string> SendAsync(Request request, ControlPipe endpoint, CancellationToken cancellation) =>
+        ExchangeAsync(request, endpoint, 1500, TimeSpan.FromSeconds(65), cancellation);
+
+    internal static async Task<string> ExchangeAsync(Request request, ControlPipe endpoint, int connectMilliseconds, TimeSpan timeout, CancellationToken cancellation)
     {
-        using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, Options,
-            System.Security.Principal.TokenImpersonationLevel.Identification);
+        using var pipe = endpoint.Open();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        limit.CancelAfter(TimeSpan.FromSeconds(65));
-        try { await pipe.ConnectAsync(1500, limit.Token); }
+        limit.CancelAfter(timeout);
+        try { await pipe.ConnectAsync(connectMilliseconds, limit.Token); }
         catch (TimeoutException ex) { throw new IOException("Service is not available. Run 'devtunnelsvc start' first.", ex); }
+        endpoint.VerifyServer(pipe);
         await WriteAsync(pipe, request, ControlJson.Default.Request, limit.Token);
         var reply = await ReadAsync(pipe, ControlJson.Default.Reply, limit.Token);
         if (reply.Version != ProtocolVersion)

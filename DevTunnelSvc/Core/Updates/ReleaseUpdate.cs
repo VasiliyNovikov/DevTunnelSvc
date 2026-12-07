@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 
 namespace DevTunnelSvc.Updates;
 
-internal sealed record ReleaseInfo(string TagName, ReleaseAsset[] Assets);
+internal sealed record ReleaseInfo(string TagName, ReleaseAsset[] Assets, bool Draft = false, bool Prerelease = false);
 internal sealed record ReleaseAsset(string Name, long Size, string? Digest);
 internal sealed record ReleaseTarget(string Executable, Func<IDisposable> AcquireLease, Func<Task> RefreshStartup);
 
@@ -54,9 +54,24 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
 
     internal async Task<ReleaseInfo?> FindNewerAsync(string current, CancellationToken ct)
     {
-        var release = await http.GetFromJsonAsync(Latest, ReleaseJson.Default.ReleaseInfo, ct)
-            ?? throw new InvalidDataException("GitHub returned no release.");
+        var release = await LatestAsync(ct);
         return IsNewer(current, release.TagName) ? release : null;
+    }
+
+    internal Task<ReleaseInfo> LatestAsync(CancellationToken ct) => FetchAsync(Latest, ct);
+
+    internal async Task<ReleaseInfo> TaggedAsync(string tag, CancellationToken ct)
+    {
+        _ = IsNewer("0.0.0", tag);
+        var release = await FetchAsync(new Uri(Latest, "tags/" + tag), ct);
+        UpdateWorker.RequireTag(tag, release.TagName);
+        return release;
+    }
+
+    private async Task<ReleaseInfo> FetchAsync(Uri uri, CancellationToken ct)
+    {
+        var release = await http.GetFromJsonAsync(uri, ReleaseJson.Default.ReleaseInfo, ct) ?? throw new InvalidDataException("GitHub returned no release.");
+        return release is { Draft: false, Prerelease: false } ? release : throw new InvalidDataException("GitHub did not return a stable release.");
     }
 
     internal async Task ApplyAsync(ReleaseInfo release, ReleaseTarget target, CancellationToken ct)

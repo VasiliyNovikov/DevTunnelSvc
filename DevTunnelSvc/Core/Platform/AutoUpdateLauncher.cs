@@ -1,9 +1,13 @@
 using System.Diagnostics;
+using System.Globalization;
 
 namespace DevTunnelSvc.Platform;
 
 internal static class AutoUpdateLauncher
 {
+    internal static Task LaunchAsync(IHostPlatform platform, string executable, int pid, CancellationToken ct) =>
+        LaunchAsync(platform.AutoUpdateProcess(executable, pid.ToString(CultureInfo.InvariantCulture)), ct);
+
     internal static async Task LaunchAsync(ProcessStartInfo info, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

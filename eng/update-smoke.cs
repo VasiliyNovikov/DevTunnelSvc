@@ -7,6 +7,32 @@ using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 
+if (Environment.GetEnvironmentVariable("DEVTUNNELSVC_MANAGED_FIXTURE") is { } feed)
+{
+    using var offline = new HttpClient(new OfflineRelease(feed));
+    if (args is ["smoke-login"] or ["smoke-pid"])
+    {
+        var reg = WindowsServiceRegistration.Require();
+        var platform = new WindowsPlatform(() => reg, _ => throw new InvalidOperationException("Unexpected launch."), () => []);
+        var request = args[0] == "smoke-login" ? new Request("login", SignIn: new("synthetic-offline-grant")) : new("service-pid");
+        Console.WriteLine(await platform.SendAsync(request, CancellationToken.None));
+        return 0;
+    }
+    if (args is ["smoke-isolation"])
+    {
+        var scope = WindowsServiceRegistration.Require().Instance!;
+        static void Denied(Func<FileStream> open)
+        {
+            try { using var file = open(); }
+            catch (UnauthorizedAccessException) { return; }
+            throw new InvalidOperationException("Unexpected access to the private service installation.");
+        }
+        Denied(() => File.OpenWrite(scope.Image));
+        Denied(() => File.OpenRead(Path.Combine(scope.State, "auth", "github.dpapi")));
+        return 0;
+    }
+    return await new WindowsEntry(offline, WindowsServiceRegistration.Find).RunAsync(args);
+}
 var state = Environment.GetEnvironmentVariable("DEVTUNNELSVC_SMOKE_STATE") ?? throw new InvalidOperationException("Missing isolated state directory.");
 using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 using var http = new HttpClient(new OfflineRelease(state));
@@ -16,7 +42,7 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
 {
     private readonly string pipe = "DevTunnelSvc-smoke-" + Path.GetFileName(state);
     private readonly string image = Environment.ProcessPath!;
-    private readonly WindowsPlatform platform = new(() => null, _ => throw new InvalidOperationException("Unexpected interactive launch."));
+    private readonly WindowsPlatform platform = new(() => null, _ => throw new InvalidOperationException("Unexpected interactive launch."), () => []);
 
     internal async Task<int> RunAsync(string[] args)
     {
@@ -56,7 +82,7 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, ct);
         var background = new AutoUpdateActions(new CliApplication(platform).RequireSingleFileUpdate,
             t => new ReleaseUpdate(http).FindNewerAsync(CliApplication.Version, t),
-            (pid, t) => AutoUpdateLauncher.LaunchAsync(WindowsPlatform.AutoUpdateProcess(image, pid.ToString(CultureInfo.InvariantCulture)), t), Task.Delay);
+            (pid, t) => AutoUpdateLauncher.LaunchAsync(platform, image, pid, t), Task.Delay);
         await ServiceLifetime.RunAsync(log, pipe, state, background, platform.Credentials, lifetime.Token, SmokeTray.RecordNotifications(state));
     }
 }

@@ -6,7 +6,9 @@ namespace DevTunnelSvc.Platform;
 
 internal sealed record WindowsServiceRegistration(string Worker, Func<bool, CancellationToken, Task> ChangeAsync)
 {
+    internal ManagedInstance? Instance { get; init; }
     internal static string NameFor(SecurityIdentifier user) => $"DevTunnelSvc-{user.Value}";
+    internal static string KeyFor(SecurityIdentifier user) => $@"SYSTEM\CurrentControlSet\Services\{NameFor(user)}";
 
     internal static SecurityIdentifier CurrentUser()
     {
@@ -16,16 +18,14 @@ internal sealed record WindowsServiceRegistration(string Worker, Func<bool, Canc
 
     internal static WindowsServiceRegistration? Find()
     {
-        var name = NameFor(CurrentUser());
-        using var key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{name}");
+        var owner = CurrentUser();
+        using var key = Registry.LocalMachine.OpenSubKey(KeyFor(owner));
         if (key is null) return null;
         if (key.GetValue("DevTunnelSvcWorker") is not string path || !Path.IsPathFullyQualified(path))
             throw new InvalidOperationException("The Windows Service registration is incomplete. Repair it with install-windows-service.ps1.");
-        return new(path, (start, ct) => ChangeAsyncCore(name, start, ct));
+        var instance = ManagedInstance.Read(owner, key);
+        return new(path, (start, ct) => ChangeAsyncCore(instance.Name, start, ct)) { Instance = instance };
     }
-
-    internal static string BootExecutable => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-        "DevTunnelSvc", "devtunnelsvc.exe");
 
     internal static WindowsServiceRegistration Require() => Find()
         ?? throw new InvalidOperationException("No Windows Service is registered for this account. The default installation already includes its own tray.");
@@ -43,7 +43,7 @@ internal sealed record WindowsServiceRegistration(string Worker, Func<bool, Canc
             throw new InvalidOperationException($"Use the Windows Service installation at '{Worker}'.");
     }
 
-    private static async Task ChangeAsyncCore(string name, bool start, CancellationToken ct)
+    internal static async Task ChangeAsyncCore(string name, bool start, CancellationToken ct)
     {
         using var controller = new ServiceController(name);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -54,10 +54,10 @@ internal sealed record WindowsServiceRegistration(string Worker, Func<bool, Canc
         if (state == wanted) return;
         change();
         if (await StableStateAsync(controller, timeout.Token) != wanted)
-            throw new InvalidOperationException($"The Windows Service did not reach {wanted}. Check the task's Last Run Result, app.log, and the Windows System event log.");
+            throw new InvalidOperationException($"The Windows Service did not reach {wanted}. Check app.log and the Windows System event log.");
     }
 
-    private static async Task<ServiceControllerStatus> StableStateAsync(ServiceController controller, CancellationToken ct)
+    internal static async Task<ServiceControllerStatus> StableStateAsync(ServiceController controller, CancellationToken ct)
     {
         while (true)
         {

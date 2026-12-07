@@ -6,7 +6,7 @@ namespace DevTunnelSvc.Platform;
 
 internal sealed record TrayStatusTarget(Action<IReadOnlyList<TunnelSummary>, string?> SetTunnels, CancellationToken Closed);
 
-internal sealed class TrayStatusReader(string pipeName, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> listTunnels, Action<string> writeEvent)
+internal sealed class TrayStatusReader(ControlPipe pipeName, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> listTunnels, Action<string> writeEvent)
 {
     internal async Task ShowAsync(Func<LocalStatus, TrayStatusTarget> open, CancellationToken ct)
     {
@@ -35,7 +35,7 @@ internal sealed class TrayStatusReader(string pipeName, Func<CancellationToken, 
         if (!lifetime.IsCancellationRequested) view.SetTunnels(tunnels, null);
     }
 
-    internal static async Task<LocalStatus> ReadLocalAsync(string pipeName, CancellationToken ct)
+    internal static async Task<LocalStatus> ReadLocalAsync(ControlPipe pipeName, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(2));

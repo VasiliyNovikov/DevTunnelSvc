@@ -3,22 +3,24 @@
 param(
     [Parameter(Mandatory)] [string] $Account,
     [Parameter(Mandatory, ParameterSetName = 'Install')] [string] $UserExecutable,
+    [Parameter(ParameterSetName = 'Install')] [string] $PackagePath,
+    [Parameter(ParameterSetName = 'Install')] [string] $Sha256,
     [Parameter(Mandatory, ParameterSetName = 'Remove')] [switch] $Remove
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $admin = [Security.Principal.WindowsBuiltInRole]::Administrator
 if (![Environment]::Is64BitProcess -or !([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole($admin)) {
     throw 'Run this installer from a native 64-bit administrator PowerShell.'
 }
 $sidType = [Security.Principal.SecurityIdentifier]
 $sid = ([Security.Principal.NTAccount]$Account).Translate($sidType)
-if (!$sid.IsAccountSid() -and !$sid.Value.StartsWith('S-1-12-1-')) { throw 'Specify the Windows user who will use the CLI and tray, not a built-in service account.' }
+if (!$sid.IsAccountSid() -and !$sid.Value.StartsWith('S-1-12-1-')) { throw 'Specify the Windows user who will control the service.' }
 $name = 'DevTunnelSvc-' + $sid.Value
+$virtual = "NT SERVICE\$name"
 $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
-$bootDir = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DevTunnelSvc'
-$boot = Join-Path $bootDir 'devtunnelsvc.exe'
-$image = "`"$boot`" __scm $($sid.Value)"
+$base = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'DevTunnelSvc'
 $sc = Join-Path ([Environment]::SystemDirectory) 'sc.exe'
 
 function Invoke-ServiceConfig([string[]] $Arguments) {
@@ -26,113 +28,118 @@ function Invoke-ServiceConfig([string[]] $Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "Service configuration '$($Arguments[0])' failed (Win32 $LASTEXITCODE)." }
 }
 
-function Assert-ProtectedImage([string] $Path) {
-    if (![IO.File]::Exists($boot)) { throw "Extract a trusted release to $boot before registering the service." }
-    if (([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing a linked launcher: $Path" }
+function Assert-ProtectedDirectory([string] $Path) {
+    if (([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Refusing a linked directory: $Path" }
     $acl = Get-Acl -LiteralPath $Path
-    $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-    if ($null -eq $descriptor.DiscretionaryAcl) { throw "The boot launcher requires a protected ACL: $Path" }
     $trusted = @('S-1-5-18', 'S-1-5-32-544', ([Security.Principal.NTAccount]'NT SERVICE\TrustedInstaller').Translate($sidType).Value)
-    if ($trusted -notcontains $acl.GetOwner($sidType).Value) { throw "The launcher must be owned by Administrators, SYSTEM or TrustedInstaller: $Path" }
+    if ($trusted -notcontains $acl.GetOwner($sidType).Value) { throw "The installation directory must have a trusted owner: $Path" }
+    $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+    if ($null -eq $descriptor.DiscretionaryAcl) { throw "Missing installation ACL: $Path" }
     foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
         if ($rule.AccessControlType -eq 'Allow' -and !($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
             ($rule.FileSystemRights -band 0x500D0156) -and $trusted -notcontains $rule.IdentityReference.Value) {
-            throw "Non-administrators must not be able to modify the boot launcher: $Path"
+            throw "Non-administrators must not be able to modify the installation root: $Path"
         }
     }
 }
 
-function Get-OwnedTask([string] $TaskName) {
-    try { $registered = $folder.GetTask($TaskName) }
-    catch {
-        if ($_.Exception.GetBaseException().HResult -eq -2147024894) { return } # Already removed (ERROR_FILE_NOT_FOUND).
-        throw
-    }
-    if ($registered.Definition.RegistrationInfo.Source -cne $name) { throw "Refusing to remove unrelated task $TaskName." }
-    if ($registered.State -in 2,4) { throw "Task $TaskName is still queued or running. Wait for it to finish before removal." }
-    return $TaskName
+function Set-InstanceAccess([string] $Path, [string] $Rules) {
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)' + $Rules,
+        [Security.AccessControl.AccessControlSections]'Owner,Access')
+    Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-$scheduler = New-Object -ComObject 'Schedule.Service'
-$scheduler.Connect()
-$folder = $scheduler.GetFolder('\')
+function Get-ReleasePackage([string] $Destination) {
+    $arch = switch ((Get-CimInstance Win32_Processor -Property Architecture | Select-Object -First 1).Architecture) {
+        9 { 'x64' }; 12 { 'arm64' }; default { throw 'Expected x64 or Arm64 Windows.' }
+    }
+    $assetName = "devtunnelsvc-win-$arch.zip"
+    $repo = 'VasiliyNovikov/DevTunnelSvc'
+    $release = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$repo/releases/latest"
+    if ($release.draft -ne $false -or $release.prerelease -ne $false -or $release.tag_name -cnotmatch '^v(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$') {
+        throw 'Expected a stable GitHub release.'
+    }
+    $asset = @($release.assets | Where-Object { $_.name -ceq $assetName })
+    if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or $asset[0].digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        $asset[0].size -le 0 -or $asset[0].size -gt 256MB) { throw "Missing verified metadata for $assetName." }
+    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$repo/releases/download/$($release.tag_name)/$assetName" -OutFile $Destination
+    if ([IO.FileInfo]::new($Destination).Length -ne $asset[0].size) { throw 'Release size mismatch.' }
+    return $asset[0].digest.Substring(7)
+}
+
+function Install-VerifiedImage([string] $Directory, [string] $Image) {
+    $zipPath = Join-Path $Directory 'payload.zip'
+    try {
+        if ($PackagePath) {
+            if ($Sha256 -notmatch '\A[0-9a-fA-F]{64}\z') { throw 'An offline package requires its trusted SHA-256 digest.' }
+            [IO.File]::Copy([IO.Path]::GetFullPath($PackagePath), $zipPath)
+            $digest = $Sha256
+        } else {
+            if ($Sha256) { throw 'Specify -PackagePath with -Sha256.' }
+            $digest = Get-ReleasePackage $zipPath
+        }
+        if ([IO.FileInfo]::new($zipPath).Length -gt 256MB -or (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ine $digest) {
+            throw 'Windows release package failed SHA-256 or size verification.'
+        }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -cne 'devtunnelsvc.exe' -or
+                $zip.Entries[0].Length -le 0 -or $zip.Entries[0].Length -gt 256MB) { throw 'Expected one devtunnelsvc.exe in the release ZIP.' }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.Entries[0], $Image)
+        } finally { $zip.Dispose() }
+    } finally { [IO.File]::Delete($zipPath) }
+}
+
 if ($Remove) {
     $existing = Get-ItemProperty -LiteralPath $key
-    if ($existing.ImagePath -ine $image -or !$existing.DevTunnelSvcWorker) { throw 'Not this Windows Service installation.' }
+    $expectedImage = '"' + (Join-Path $existing.DevTunnelSvcHome 'app\devtunnelsvc.exe') + '" __managed-scm ' + $sid.Value
+    if ($existing.ObjectName -ine $virtual -or $existing.ImagePath -ine $expectedImage) { throw 'Not this managed-identity registration.' }
     if ((Get-Service -Name $name).Status -ne 'Stopped') { throw 'Run devtunnelsvc stop before removing its Windows Service.' }
-    $owned = @(Get-OwnedTask "$name-Update"; Get-OwnedTask $name)
-    foreach ($taskName in $owned) { $folder.DeleteTask($taskName, 0) }
     Invoke-ServiceConfig @('delete', $name)
-    Write-Output "Removed $name. Sign-in and mappings were not changed. Run 'devtunnelsvc install' as the user to restore sign-in startup."
+    Write-Output "Removed $name. Private files remain at $($existing.DevTunnelSvcHome). The user installation was not changed."
     return
 }
 
-Assert-ProtectedImage $bootDir
-Assert-ProtectedImage $boot
 if (Test-Path -LiteralPath $key) { throw "Service $name already exists; it was not changed." }
-if ($UserExecutable -notmatch '^[A-Za-z]:\\' -or $UserExecutable -match '[\x00-\x1f"]') { throw 'Specify a fully qualified local executable path.' }
-$worker = [IO.Path]::GetFullPath($UserExecutable)
-if ($worker -ieq $boot -or [IO.Path]::GetFileName($worker) -ine 'devtunnelsvc.exe' -or ![IO.File]::Exists($worker)) {
-    throw 'Specify the existing, separately installed per-user devtunnelsvc.exe (not the protected launcher).'
+if ($UserExecutable -notmatch '^[A-Za-z]:\\' -or $UserExecutable -match '[\x00-\x1f"]') { throw 'Specify a fully qualified local client path.' }
+$client = [IO.Path]::GetFullPath($UserExecutable)
+if ([IO.Path]::GetFileName($client) -ine 'devtunnelsvc.exe' -or ![IO.File]::Exists($client)) { throw 'Specify the installed per-user devtunnelsvc.exe.' }
+if (![IO.Directory]::Exists($base)) {
+    New-Item -ItemType Directory -Path $base | Out-Null
+    Set-InstanceAccess $base '(A;OICI;GRGX;;;BU)'
 }
-$credential = Get-Credential -UserName $sid.Translate([Security.Principal.NTAccount]).Value -Message 'Windows stores this password for the non-elevated boot task. Enter the account password, not a PIN.'
-if (!$credential -or ([Security.Principal.NTAccount]$credential.UserName).Translate($sidType) -ne $sid) { throw 'Registration was cancelled or the account changed.' }
-
-function Get-WorkerArguments([string] $Mode) {
-    # Fail closed if policy doesn't provide a filtered token. Keep the user path out
-    # of shell syntax and Task Scheduler substitutions, including after a rename.
-    $guard = 'if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 5 }; '
-    $lookup = '$w = [Microsoft.Win32.Registry]::GetValue(''HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\' + $name + ''',''DevTunnelSvcWorker'',$null); '
-    return '-NoProfile -NonInteractive -Command "' + $guard + $lookup + 'if (!$w) { exit 2 }; & $w ' + $Mode + '; exit $LASTEXITCODE"'
+Assert-ProtectedDirectory $base
+# Never stage elevated writes in a directory that an earlier service could have modified.
+$root = Join-Path $base ('instance-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $root | Out-Null
+Set-InstanceAccess $root ''
+$app = [IO.Directory]::CreateDirectory((Join-Path $root 'app')).FullName
+$data = [IO.Directory]::CreateDirectory((Join-Path $root 'data')).FullName
+$exe = Join-Path $app 'devtunnelsvc.exe'
+Install-VerifiedImage $root $exe
+[IO.File]::WriteAllText((Join-Path $data 'import-mappings.once'), '')
+$image = "`"$exe`" __managed-scm $($sid.Value)"
+# Register disabled first. sc config supplies a NULL password for the virtual account.
+$localService = [Management.Automation.PSCredential]::new('NT AUTHORITY\LocalService', [Security.SecureString]::new())
+New-Service -Name $name -DisplayName "DevTunnelSvc ($Account)" -BinaryPathName $image -Credential $localService -StartupType Disabled | Out-Null
+try {
+    Invoke-ServiceConfig @('config', $name, 'obj=', $virtual)
+    Invoke-ServiceConfig @('sidtype', $name, 'unrestricted')
+    Invoke-ServiceConfig @('privs', $name, 'SeChangeNotifyPrivilege')
+    $serviceSid = ([Security.Principal.NTAccount]$virtual).Translate($sidType).Value
+    $modify = "(A;OICI;0x1301bf;;;$serviceSid)"
+    Set-InstanceAccess $data $modify
+    Set-InstanceAccess $app ($modify + "(A;OICI;GRGX;;;$($sid.Value))")
+    Set-InstanceAccess $root "(A;;GRGX;;;$serviceSid)(A;;GRGX;;;$($sid.Value))"
+    New-ItemProperty -LiteralPath $key -Name DevTunnelSvcWorker -PropertyType String -Value $client | Out-Null
+    New-ItemProperty -LiteralPath $key -Name DevTunnelSvcHome -PropertyType String -Value $root | Out-Null
+    New-ItemProperty -LiteralPath $key -Name Environment -PropertyType MultiString -Value @("DOTNET_BUNDLE_EXTRACT_BASE_DIR=$data\bundles") | Out-Null
+    Invoke-ServiceConfig @('sdset', $name, "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCRPWPRC;;;$($sid.Value))(A;;CCLCRPWPRC;;;$serviceSid)")
+    Set-Service -Name $name -StartupType Automatic
+} catch {
+    Invoke-ServiceConfig @('delete', $name)
+    throw
 }
-
-function Register-WorkerTask([string] $TaskName, [string] $Mode, [string] $RunnerSid) {
-    $task = $scheduler.NewTask(0)
-    $task.RegistrationInfo.Source = $name
-    $task.Principal.UserId = $sid.Value
-    $task.Principal.RunLevel = 0 # TASK_RUNLEVEL_LUA, including for members of Administrators.
-    $task.Settings.ExecutionTimeLimit = 'PT0S'
-    $task.Settings.DisallowStartIfOnBatteries = $false
-    $task.Settings.StopIfGoingOnBatteries = $false
-    # A restarted service needn't wait for the old task wrapper to exit.
-    $task.Settings.MultipleInstances = if ($Mode -eq '__tunnel-worker') { 0 } else { 2 }
-    $action = $task.Actions.Create(0)
-    $action.Path = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-    $action.Arguments = Get-WorkerArguments $Mode
-    # Create only; don't grant the task principal a configuration ACE. The
-    # account password goes directly to Task Scheduler and never appears in argv.
-    $acl = "O:BAG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;$RunnerSid)"
-    $null = $folder.RegisterTaskDefinition($TaskName, $task, 0x12, $credential.UserName, $credential.GetNetworkCredential().Password, 1, $acl)
-}
-
-function Get-LauncherSid {
-    return ([Security.Principal.NTAccount]"NT SERVICE\$name").Translate($sidType).Value
-}
-
-function Install-BootService {
-    $localService = [Management.Automation.PSCredential]::new('NT AUTHORITY\LocalService', [Security.SecureString]::new())
-    New-Service -Name $name -DisplayName "DevTunnelSvc ($Account)" -BinaryPathName $image -Credential $localService -DependsOn Schedule -StartupType Disabled | Out-Null
-    $taskCreated = $false
-    $updateCreated = $false
-    try {
-        Invoke-ServiceConfig @('sidtype', $name, 'unrestricted')
-        Invoke-ServiceConfig @('privs', $name, 'SeChangeNotifyPrivilege')
-        Register-WorkerTask $name '__tunnel-worker' (Get-LauncherSid)
-        $taskCreated = $true
-        Register-WorkerTask "$name-Update" '__scheduled-update' $sid.Value
-        $updateCreated = $true
-        New-ItemProperty -LiteralPath $key -Name DevTunnelSvcWorker -PropertyType String -Value $worker | Out-Null
-        $cache = Join-Path ([Environment]::GetFolderPath('Windows')) 'ServiceProfiles\LocalService\AppData\Local\DevTunnelSvc\bundles'
-        New-ItemProperty -LiteralPath $key -Name Environment -PropertyType MultiString -Value @("DOTNET_BUNDLE_EXTRACT_BASE_DIR=$cache") | Out-Null
-        # The user may query/start/stop, not reconfigure a machine service.
-        Invoke-ServiceConfig @('sdset', $name, "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;CCLCRPWPRC;;;$($sid.Value))")
-        Set-Service -Name $name -StartupType Automatic
-    } catch {
-        if ($updateCreated) { $folder.DeleteTask("$name-Update", 0) }
-        if ($taskCreated) { $folder.DeleteTask($name, 0) }
-        Invoke-ServiceConfig @('delete', $name)
-        throw
-    }
-}
-Install-BootService
-Write-Output "Registered $name. As $Account, run: devtunnelsvc install; devtunnelsvc start; devtunnelsvc tray"
+Write-Output "Registered $name as $virtual. As $Account, run: devtunnelsvc install; devtunnelsvc start; devtunnelsvc login; devtunnelsvc tray"

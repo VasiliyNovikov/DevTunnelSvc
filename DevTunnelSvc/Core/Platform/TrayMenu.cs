@@ -20,7 +20,7 @@ internal readonly record struct TrayUpdateTarget(int ServicePid, int? TrayPid)
     }
 }
 
-internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries, Func<string, Process> launchUpdate,
+internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries queries, Func<string, Process> launchUpdate,
     Func<LocalStatus, TrayMappingChange, TrayStatusTarget> openManage, Action<TrayDialogContent> show, Action notifyUpToDate, Action<string> writeEvent) : IDisposable
 {
     internal const string UpdateWorker = "__tray-update";

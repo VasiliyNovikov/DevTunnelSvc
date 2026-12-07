@@ -1,32 +1,38 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Security.Cryptography;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
+using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
 using Microsoft.Win32;
 
 namespace DevTunnelSvc.Platform;
 
-#if !WINDOWS_FIXTURE
-internal static class WindowsEntry
+internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registration, Func<CancellationToken, Task> launchInteractive,
+    Func<Mapping[]> readUserMappings) : IHostPlatform
 {
-    private static Task<int> Main(string[] args)
-    {
-        var app = new CliApplication(new WindowsPlatform(WindowsServiceRegistration.Find,
-            _ => WindowsPlatform.LaunchAsync(ServiceLifetime.ApplicationExecutable(), info => Process.Start(info)!.Dispose())));
-        return app.RunAsync(args, (name, log, queries, stopped) => new TrayIcon(name, log, queries, stopped, app.RequireSingleFileUpdate),
-            [TrayUpdateUI.Command(app.GetUpdateInstallation), PowerShellCompletion.Command(),
-                .. WindowsServiceCommands.Create(ct => app.RunServiceAsync(Console.Error, ct, serveDesktop: true),
-                    ct => WindowsDesktopClient.LaunchAsync(Control.PipeName, InstanceLease.DefaultDirectory, ct),
-                    ct => WindowsDesktopClient.RunAsync(Control.PipeName, InstanceLease.DefaultDirectory, ct),
-                    ct => WindowsScheduledUpdate.ReceiveAsync(Control.PipeName, app.RunScheduledUpdateAsync, ct))]);
-    }
-}
-#endif
+    internal Func<UpdateOptions, CancellationToken, Task<string>>? ManagedUpdate { get; init; }
+    public ControlPipe Endpoint => registration()?.Instance?.Pipe ?? new ControlPipe(Control.PipeName);
 
-internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registration, Func<CancellationToken, Task> launchInteractive) : IHostPlatform
-{
+    public async Task<string> SendAsync(Request request, CancellationToken ct)
+    {
+        var managed = registration()?.Instance;
+        if (managed is null) return await Control.SendAsync(request, Control.PipeName, ct);
+        if (request.Command == "login") request = await PrepareLoginAsync(request, managed.Pipe, ct);
+        return await Control.SendAsync(request, managed.Pipe, ct);
+    }
+
+    private async Task<Request> PrepareLoginAsync(Request login, ControlPipe pipe, CancellationToken ct) =>
+        (await Control.SendAsync(new("mapping-import-status"), pipe, ct)) switch
+        {
+            "pending" => login with { Command = "login-with-mappings", Import = [.. readUserMappings().Select(SavedMapping.From)] },
+            "complete" => login,
+            _ => throw new InvalidDataException("Invalid mapping enrollment status.")
+        };
+
+    public Func<UpdateOptions, CancellationToken, Task<string>>? NativeUpdate => registration()?.Instance is null ? null :
+        ManagedUpdate ?? throw new InvalidOperationException("The managed updater is not configured.");
+
     public CredentialProtection Credentials { get; } = new("github.dpapi",
         bytes => ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser),
         bytes => ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser));
@@ -106,14 +112,6 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
     private static StartupCommand SignInCommand(string executable, bool desktopOnly) =>
         new($"\"{executable}\"", desktopOnly ? "tray" : "start");
 
-    internal static ProcessStartInfo AutoUpdateProcess(string executable, string pid) =>
+    public ProcessStartInfo AutoUpdateProcess(string executable, string pid) =>
         new(executable, (string[])[AutoUpdates.Worker, pid]) { StartDetached = true };
-
-    public Task LaunchAutoUpdateAsync(string executable, int pid, CancellationToken ct)
-    {
-        if (registration() is null)
-            return AutoUpdateLauncher.LaunchAsync(AutoUpdateProcess(executable, pid.ToString(CultureInfo.InvariantCulture)), ct);
-        var task = WindowsServiceRegistration.NameFor(WindowsServiceRegistration.CurrentUser()) + "-Update";
-        return WindowsScheduledUpdate.LaunchAsync(Control.PipeName, pid, t => WindowsBootService.StartTaskAsync(task, t), ct);
-    }
 }

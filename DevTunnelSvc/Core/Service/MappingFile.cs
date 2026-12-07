@@ -27,6 +27,10 @@ internal sealed class MappingFile(string stateDirectory)
 {
     private const int Version = 1, MaxBytes = 256 * 1024;
     private readonly string path = Path.Combine(stateDirectory, "mappings.json");
+    private readonly string enrollment = Path.Combine(stateDirectory, "import-mappings.once");
+    internal bool ImportPending => File.Exists(enrollment);
+    internal void FinishImport() => File.Delete(enrollment);
+    internal static Mapping[] Imported(SavedMapping[] entries) => Decode(new(Version, entries));
 
     internal Mapping[] Read()
     {

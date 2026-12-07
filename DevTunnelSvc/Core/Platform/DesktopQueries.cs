@@ -9,7 +9,7 @@ internal sealed record DesktopStatus(int ServicePid, bool Automatic, string? Ava
 
 // Slow read-only cloud queries have their own bounded, same-user pipe. Mutations
 // still use the CLI control pipe and remain serialized by the service.
-internal sealed class DesktopQueries(string name) : ITrayReleases
+internal sealed class DesktopQueries(ControlPipe name) : ITrayReleases
 {
     private const string State = "tray-state", List = "tray-list", Check = "tray-check-update";
     private DesktopStatus? status;
@@ -17,7 +17,7 @@ internal sealed class DesktopQueries(string name) : ITrayReleases
     public string? AvailableTag => status?.AvailableTag;
     internal TrayQueries Queries => new(() => status?.Automatic == true, this, ListAsync) { Refresh = RefreshAsync };
 
-    private Task<string> SendAsync(string command, CancellationToken ct) => Control.SendAsync(new(command), name + "-desktop", ct);
+    private Task<string> SendAsync(string command, CancellationToken ct) => Control.SendAsync(new(command), name.Child("-desktop"), ct);
 
     internal async Task RefreshAsync(CancellationToken ct)
     {
@@ -38,9 +38,9 @@ internal sealed class DesktopQueries(string name) : ITrayReleases
         JsonSerializer.Deserialize(await SendAsync(List, ct), StatusJson.Default.TunnelSummaryArray)
             ?? throw new InvalidDataException("Invalid tunnel list.");
 
-    internal static async Task ServeAsync(string name, TrayQueries queries, Task controls, TextWriter errors, Action<string> log, CancellationTokenSource lifetime)
+    internal static async Task ServeAsync(ControlPipe name, TrayQueries queries, Task controls, TextWriter errors, Action<string> log, CancellationTokenSource lifetime)
     {
-        var desktop = ControlServer.RunAsync(name + "-desktop", (r, ct) => DispatchAsync(r, queries, ct), errors, log, lifetime.Token);
+        var desktop = ControlServer.RunAsync(name.Child("-desktop"), (r, ct) => DispatchAsync(r, queries, ct), errors, log, lifetime.Token);
         try { await Task.WhenAny(controls, desktop); }
         finally { await lifetime.CancelAsync(); await Task.WhenAll(controls, desktop); }
     }

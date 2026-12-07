@@ -177,73 +177,32 @@ static async Task TestBootRegistrationAsync(string installer)
 {
     var ps = WindowsPowerShell("""
         $ast = [Management.Automation.Language.Parser]::ParseFile($env:INSTALL_TEST_SERVICE, [ref]$null, [ref]$null)
-        # Load the shipped registration procedures, not the elevated entry point. The only
-        # real scheduler object creates in-memory definitions; never obtain a real task folder.
-        foreach ($fn in 'Get-WorkerArguments','Register-WorkerTask','Install-BootService') {
-            $definition = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fn }, $true)
-            . ([ScriptBlock]::Create($definition.Extent.Text))
-        }
-        $scheduler = New-Object -ComObject Schedule.Service
-        $scheduler.Connect()
-        $sid = [Security.Principal.SecurityIdentifier]'S-1-5-21-111-222-333-1001'
-        $name = 'DevTunnelSvc-' + $sid.Value
-        $account = 'fixture\user'
-        $worker = "C:\user path's\devtunnelsvc.exe"
-        $image = '"C:\protected fixture\devtunnelsvc.exe" __scm ' + $sid.Value
-        $key = 'fixture-key'
-        $credential = [Management.Automation.PSCredential]::new($account, (ConvertTo-SecureString 'fixture-only' -AsPlainText -Force))
-        $calls = [Collections.Generic.List[string]]::new()
-        function Get-LauncherSid { 'S-1-5-80-1-2-3-4-5' }
-        function New-Service($Name,$DisplayName,$BinaryPathName,$Credential,$DependsOn,$StartupType) {
-            if ($BinaryPathName -cne $image -or $Credential.UserName -ne 'NT AUTHORITY\LocalService' -or
-                $DependsOn -ne 'Schedule' -or $StartupType -ne 'Disabled') { throw 'Unsafe initial service configuration.' }
-            $calls.Add('create')
-        }
-        function Invoke-ServiceConfig([string[]] $Arguments) {
-            if ($Arguments[1] -ne $name) { throw 'Unexpected SCM target.' }
-            if ($Arguments[0] -eq 'privs' -and $Arguments[2] -ne 'SeChangeNotifyPrivilege') { throw 'Unexpected privileges.' }
-            if ($Arguments[0] -eq 'sdset' -and !$Arguments[2].Contains("(A;;CCLCRPWPRC;;;$($sid.Value))")) { throw 'Wrong CLI access.' }
-            $calls.Add($Arguments[0])
-        }
-        function New-ItemProperty($LiteralPath,$Name,$PropertyType,$Value) {
-            if ($LiteralPath -ne $key) { throw 'Unexpected registry target.' }
-            $calls.Add($Name)
-        }
-        function Set-Service($Name,$StartupType) {
-            if ($StartupType -ne 'Automatic') { throw 'Expected boot startup.' }
-            $calls.Add('enable')
-        }
-        $folder = [PSCustomObject]@{}
-        $folder | Add-Member ScriptMethod RegisterTaskDefinition {
-            param($taskName,$definition,$flags,$user,$password,$logon,$acl)
-            $update = $taskName -eq "$name-Update"
-            if ($failUpdate -and $update) { throw 'Fixture task conflict.' }
-            $runner = if ($update) { $sid.Value } else { Get-LauncherSid }
-            $mode = if ($update) { '__scheduled-update' } else { '__tunnel-worker' }
-            $action = $definition.Actions.Item(1)
-            if ($flags -ne 0x12 -or $user -ne $account -or $password -ne 'fixture-only' -or $logon -ne 1 -or
-                $definition.RegistrationInfo.Source -ne $name -or $definition.Principal.RunLevel -ne 0 -or $definition.Settings.ExecutionTimeLimit -ne 'PT0S' -or
-                !$acl.EndsWith("(A;;GRGX;;;$runner)") -or $action.Arguments.Contains($password) -or
-                $action.Arguments.Contains($worker) -or !$action.Arguments.Contains("& `$w $mode;") -or
-                !$action.Arguments.Contains('IsInRole') -or !$action.Arguments.Contains('exit 5')) { throw 'Unsafe credentialed task.' }
-            $calls.Add($mode)
-        }
-        $folder | Add-Member ScriptMethod DeleteTask { param($taskName,$flags) $calls.Add("remove:$taskName") }
-        $failUpdate = $false
-        Install-BootService
-        if (($calls -join ',') -cne 'create,sidtype,privs,__tunnel-worker,__scheduled-update,DevTunnelSvcWorker,Environment,sdset,enable') {
-            throw "Unexpected registration: $calls"
-        }
-        $calls.Clear()
-        $failUpdate = $true
-        try { Install-BootService; throw 'Replaced a conflicting task.' }
-        catch { if (!$_.Exception.ToString().Contains('Fixture task conflict.')) { throw } }
-        if (($calls -join ',') -cne "create,sidtype,privs,__tunnel-worker,remove:$name,delete") { throw "Incorrect rollback: $calls" }
-        Write-Output 'Verified rollback of only the service and task created by this installation.'
+        $definition = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Install-VerifiedImage' }, $true)
+        . ([ScriptBlock]::Create($definition.Extent.Text))
+        $PackagePath = $env:INSTALL_TEST_PACKAGE
+        $root = [IO.Path]::GetDirectoryName($PackagePath)
+        $image = Join-Path $root 'actual.exe'
+        $Sha256 = '0' * 64
+        try { Install-VerifiedImage $root $image; throw 'Accepted an invalid digest.' }
+        catch { if (!$_.Exception.Message.Contains('SHA-256')) { throw } }
+        if ([IO.File]::Exists($image)) { throw 'Installed an unverified service image.' }
+        $Sha256 = (Get-FileHash $PackagePath -Algorithm SHA256).Hash
+        Install-VerifiedImage $root $image
+        if ([IO.File]::ReadAllText($image) -cne 'verified service image') { throw 'Wrong service payload.' }
+        Write-Output 'Verified the staged service package.'
         """);
     ps.Environment["INSTALL_TEST_SERVICE"] = installer;
-    await RunAsync(ps);
-    Console.WriteLine("Windows Service task registration and rollback passed.");
+    var scratch = Directory.CreateTempSubdirectory("devtunnel-service-package-");
+    try
+    {
+        var archive = Path.Combine(scratch.FullName, "trusted.zip");
+        using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+        using (var stream = zip.CreateEntry("devtunnelsvc.exe").Open()) stream.Write("verified service image"u8);
+        ps.Environment["INSTALL_TEST_PACKAGE"] = archive;
+        await RunAsync(ps);
+    }
+    finally { scratch.Delete(true); }
+    Console.WriteLine("Managed Windows Service package verification passed.");
 }
 
 static void WriteMetadata(string root, string payload, string assetName, bool badDigest = false, string version = "1.2.3")

@@ -4,7 +4,10 @@ using DevTunnelSvc.Service;
 namespace DevTunnelSvc.Updates;
 
 internal sealed record AutoUpdateActions(Action RequireSupported, Func<CancellationToken, Task<ReleaseInfo?>> FindNewer,
-    Func<int, CancellationToken, Task> Launch, Func<TimeSpan, CancellationToken, Task> Delay);
+    Func<int, CancellationToken, Task> Launch, Func<TimeSpan, CancellationToken, Task> Delay)
+{
+    internal Action<Guid>? PrepareMaintenance { get; init; }
+}
 
 internal sealed class AutoUpdates : IAsyncDisposable
 {
@@ -40,6 +43,8 @@ internal sealed class AutoUpdates : IAsyncDisposable
     // The control pipe serializes all setting changes and guarded shutdowns, including changes requested by the tray.
     internal Task<string> DispatchAsync(Request request, Func<Request, CancellationToken, Task<string>> execute, CancellationToken ct)
     {
+        if (request.Command == "prepare-maintenance" && actions.PrepareMaintenance is { } prepare)
+            return Task.FromResult(PrepareMaintenance(request, prepare));
         if (request.Command is not (AutoUpdateConsent.Status or AutoUpdateConsent.Enable or AutoUpdateConsent.Disable or Shutdown)) return execute(request, ct);
         request.RequireCompatible();
         ct.ThrowIfCancellationRequested();
@@ -49,6 +54,16 @@ internal sealed class AutoUpdates : IAsyncDisposable
             Shutdown => execute(PrepareShutdown(request), ct),
             _ => ConfigureAsync(request.Command == AutoUpdateConsent.Enable)
         };
+    }
+
+    private static string PrepareMaintenance(Request request, Action<Guid> prepare)
+    {
+        request.RequireCompatible();
+        if (request.ServicePid is { } selected && selected != Environment.ProcessId)
+            throw new InvalidOperationException("The selected service instance has changed.");
+        if (!Guid.TryParseExact(request.Tunnel, "N", out var ticket)) throw new ArgumentException("Invalid update ticket.");
+        prepare(ticket);
+        return Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private async Task<string> ConfigureAsync(bool enable)

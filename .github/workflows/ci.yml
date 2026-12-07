@@ -72,9 +72,9 @@ jobs:
           } else {
             dotnet eng/release.cs
           }
-      - name: Exercise offline self-update across published single-file bundles
+      - name: Exercise published updates and passwordless SCM with an isolated standard user
         if: matrix.rid == 'win-x64'
-        run: dotnet eng/test-update.cs
+        run: dotnet eng/test-update.cs --managed-ci
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.rid }}

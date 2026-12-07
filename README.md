@@ -171,29 +171,29 @@ For manual Linux installs, run `loginctl enable-linger "$(id -u)"` to keep the s
 
 ### Optional Windows Service
 
-This mode supports standard accounts and administrator accounts using a **non-elevated** desktop and CLI. Your existing GitHub sign-in and mappings stay under your account. The tray becomes a client: closing it or signing out does **not** stop tunnels. `devtunnelsvc start` and `stop` control the registered Windows Service; `status`, `login`, `host`, `connect` and the other tunnel commands talk to its worker.
+Windows can run your tunnels **before sign-in**, including when your Windows account uses only Windows Hello. The Service Control Manager (SCM) starts a separate virtual account, `NT SERVICE\DevTunnelSvc-<your SID>`. No personal Windows password, PIN, scheduled task, or interactive desktop is needed at boot. Your normal CLI and tray are clients; closing them or signing out does **not** stop tunnels.
 
 1. As the intended user, install the per-user executable normally. Note its full path with `(Get-Command devtunnelsvc.exe).Source`, and run `devtunnelsvc stop` before switching modes. **Do not log out of DevTunnelSvc** to migrate.
-2. As an administrator, extract a second copy from the matching, verified Windows release ZIP to `%ProgramFiles%\DevTunnelSvc\devtunnelsvc.exe`. Keep this launcher and its directory administrator-owned and not user-writable. Do not point a machine service at a per-user installation.
-3. From an elevated **64-bit PowerShell**, run the reviewed [service installer](install-windows-service.ps1) from the matching release source. Supply the intended account and its **per-user** executable, not the elevating administrator's profile:
+2. From an elevated **64-bit PowerShell**, run the reviewed [service installer](install-windows-service.ps1) from the matching release source. Supply the intended account and its **per-user** executable, not the elevating administrator's profile. The installer downloads and verifies the stable release itself; it never runs the per-user executable elevated. For an offline install, also supply `-PackagePath` and the independently trusted release ZIP `-Sha256`.
 
    ```powershell
    .\install-windows-service.ps1 -Account 'CONTOSO\alex' -UserExecutable 'C:\Users\alex\AppData\Local\Programs\DevTunnelSvc\devtunnelsvc.exe'
    ```
 
-4. Back in the user's **normal, non-elevated** terminal, run:
+3. Back in the user's **normal, non-elevated** terminal, run:
 
    ```powershell
    devtunnelsvc install  # Register the desktop client at sign-in
    devtunnelsvc start    # Start via the Service Control Manager and wait for the control pipe
+   devtunnelsvc login    # Authorize GitHub for the new service identity, not Windows
    devtunnelsvc tray     # Open the desktop client now
    devtunnelsvc status
    ```
 
-**How it runs:** Services shows `DevTunnelSvc (CONTOSO\alex)`. Its protected `LocalService` launcher starts a password-backed, on-demand Task Scheduler task with the user's **limited** token. Only that worker owns the tunnels and DPAPI grant. Windows stores the account password for batch logon; enter the password, not a PIN, at the Windows credential prompt. The account must permit batch logon and a non-elevated token. A password change requires updating the task credentials or re-registering. A separate on-demand task lets an opted-in automatic update finish after stopping the worker.
+**State and access:** Services shows `DevTunnelSvc (CONTOSO\alex)`. The CLI verifies the service's Windows identity before sending any request, including the GitHub grant. Only the configured owner and service identity are granted local control. The first GitHub login imports the owner's saved mappings once and stores a **new**, service-account DPAPI grant. The old per-user grant is neither copied nor deleted. Service credentials, mappings, settings and `app.log` are private to the instance's `data` directory; the service cannot update the user's client or profile.
 
-The CLI and automatic updater replace only the **per-user** binary. The tray runs a private copy so an update can't replace its image mid-session; exit and reopen it to use the updated UI. Only the protected boot launcher is administrator-managed: exit the tray, stop the service, and replace the protected copy from a verified release when upgrading it. `devtunnelsvc run` does not start a competing foreground service in this mode.
+**Updates:** `update --check`, `update --force`, tray confirmation and opt-in `auto-update enable` require no elevation. A private helper running as the service identity independently verifies the selected GitHub release, updates only its own `app` directory, and starts the installed service again even after an install failure. This works when nobody is signed in. A stopped service can activate a maintenance-only helper without opening tunnels. The user's CLI/tray independently verifies and installs its own copy: an open tray refreshes automatically, or the client catches up to the installed stable service version on next use. There is no shared executable to replace by hand. Active connections briefly drop; saved mappings reconnect. `devtunnelsvc run` refuses to start a competing foreground service.
 
-**Return to sign-in startup:** exit the tray and run `devtunnelsvc stop`. As administrator run `.\install-windows-service.ps1 -Account 'CONTOSO\alex' -Remove`. Then run `devtunnelsvc install` and `devtunnelsvc start` as the user. Removal leaves the sign-in and mappings intact. Remove the protected copy only when no other user's service uses it.
+**Return to sign-in startup:** to remove the service grant and its mappings, run `devtunnelsvc logout` first. Exit the tray, finish any update and run `devtunnelsvc stop`. As administrator run `.\install-windows-service.ps1 -Account 'CONTOSO\alex' -Remove`. Removal leaves the private instance directory in place and prints its path. Run `devtunnelsvc install` and `devtunnelsvc start` as the user to return to the original per-user state.
 
 For build, test and release instructions, see [AGENTS.md](AGENTS.md).

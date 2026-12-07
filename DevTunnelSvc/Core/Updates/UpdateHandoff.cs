@@ -6,6 +6,7 @@ namespace DevTunnelSvc.Updates;
 
 internal sealed record UpdateHandoff(Func<Request, CancellationToken, Task<string>> Send, Func<Task> Start, Action<string>? Trace = null, int? AutoServicePid = null)
 {
+    internal int? SelectedPid { get; init; }
     internal static string Question(string current, string tag) =>
         $"Install {tag} (currently {current})?\n\nThis will stop all active port mappings, install the update, and restart DevTunnelSvc. Saved mappings will reconnect.";
 
@@ -27,12 +28,19 @@ internal sealed record UpdateHandoff(Func<Request, CancellationToken, Task<strin
         }
         string target;
         try { target = await Send(new("service-pid"), ct); }
-        catch (IOException ex) when (ex.InnerException is TimeoutException) { return false; }
+        catch (IOException ex) when (ex.InnerException is TimeoutException) { RequireSelected(0); return false; }
         if (!int.TryParse(target, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0)
             throw new InvalidDataException("The service returned an invalid process ID; update not started.");
+        RequireSelected(pid);
         Trace?.Invoke($"Stopping service PID {pid}.");
         await StopAsync(pid, Send, ct);
         return true;
+    }
+
+    private void RequireSelected(int current)
+    {
+        if (SelectedPid is { } selected && selected != current)
+            throw new InvalidOperationException("The selected service instance has changed. Check for updates again.");
     }
 
     internal static Task StopAsync(int pid, Func<Request, CancellationToken, Task<string>> send, CancellationToken ct)
@@ -75,18 +83,19 @@ internal sealed record UpdateHandoff(Func<Request, CancellationToken, Task<strin
         return $"Installed {tag} and {started} DevTunnelSvc.";
     }
 
-    internal static async Task StartInstalledAsync(string executable, Func<ProcessStartInfo, CancellationToken, Task<int>> run, Action<string>? trace = null)
+    internal static async Task StartInstalledAsync(string executable, Func<ProcessStartInfo, CancellationToken, Task<int>> run,
+        Action<string>? trace = null, params string[] prefix)
     {
         // The installed CLI may speak a newer pipe protocol than the updater.
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         async Task<(string Command, int Code)> StartAndProbeAsync()
         {
             trace?.Invoke("Launching installed start command.");
-            var start = await RunInstalledAsync(executable, ["start"], run, limit.Token);
+            var start = await RunInstalledAsync(executable, [.. prefix, "start"], run, limit.Token);
             trace?.Invoke($"start exit code: {start}.");
             if (start != 0) return ("start", start);
             // Probe after the short-lived starter exits, using the newly installed protocol.
-            var code = await RunInstalledAsync(executable, ["status"], run, limit.Token);
+            var code = await RunInstalledAsync(executable, [.. prefix, "status"], run, limit.Token);
             trace?.Invoke($"status exit code: {code}.");
             return ("status", code);
         }

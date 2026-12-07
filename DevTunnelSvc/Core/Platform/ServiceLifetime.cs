@@ -8,7 +8,7 @@ namespace DevTunnelSvc.Platform;
 
 internal static class ServiceLifetime
 {
-    internal static async Task RunAsync(TextWriter log, string name, string stateDirectory, AutoUpdateActions backgroundUpdates,
+    internal static async Task RunAsync(TextWriter log, ControlPipe name, string stateDirectory, AutoUpdateActions backgroundUpdates,
         CredentialProtection credentials, CancellationToken ct, TrayLifetime.Factory? createTray = null,
         Func<CancellationTokenSource, IDisposable?>? registerShutdown = null, bool serveDesktop = false)
     {

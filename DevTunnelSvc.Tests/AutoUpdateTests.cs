@@ -22,6 +22,21 @@ public sealed class AutoUpdateTests : IDisposable
         (_, _) => throw new AssertFailedException("Unexpected tunnel command."), limit.Token);
 
     [TestMethod]
+    public async Task OnlyValidTicketsForTheSelectedInstanceLaunchMaintenance()
+    {
+        List<Guid> launched = [];
+        await using var updates = Create(Cli.NoBackgroundUpdates with { PrepareMaintenance = launched.Add });
+        var id = Guid.NewGuid();
+        var request = new Request("prepare-maintenance", id.ToString("N"), ServicePid: Environment.ProcessId);
+        Task<string> Dispatch(Request r) => updates.DispatchAsync(r, (_, _) => throw new AssertFailedException(), limit.Token);
+        await Assert.ThrowsExactlyAsync<ArgumentException>(() => Dispatch(request with { Tunnel = "arbitrary arguments" }));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Dispatch(request with { ServicePid = -1 }));
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => Dispatch(request with { Version = 0 }));
+        Assert.AreEqual(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), await Dispatch(request));
+        Assert.AreEqual(id, launched.Single());
+    }
+
+    [TestMethod]
     public async Task OverlappingChecksCannotRepublishAnOlderReleaseAndFailedChecksDoNotEraseAKnownUpdate()
     {
         var first = new TaskCompletionSource<ReleaseInfo?>(TaskCreationOptions.RunContinuationsAsynchronously);

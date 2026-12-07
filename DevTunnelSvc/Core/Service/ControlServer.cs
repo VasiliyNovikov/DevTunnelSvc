@@ -6,10 +6,9 @@ namespace DevTunnelSvc.Service;
 
 internal static class ControlServer
 {
-    public static async Task RunAsync(string name, Func<Request, CancellationToken, Task<string>> execute, TextWriter log, Action<string> writeEvent, CancellationToken ct)
+    public static async Task RunAsync(ControlPipe endpoint, Func<Request, CancellationToken, Task<string>> execute, TextWriter log, Action<string> writeEvent, CancellationToken ct)
     {
-        using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            Control.Options | PipeOptions.FirstPipeInstance);
+        using var pipe = endpoint.Listen();
         writeEvent("Control pipe ready.");
         while (!ct.IsCancellationRequested)
         {
@@ -46,10 +45,15 @@ internal static class ControlServer
             // Return actionable errors at the IPC boundary, never serialize exceptions or request credentials.
             reply = new(false, ErrorMessage(ex));
         }
-        using var writeTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        writeTimeout.CancelAfter(TimeSpan.FromSeconds(5));
-        await Control.WriteAsync(pipe, reply, ControlJson.Default.Reply, writeTimeout.Token);
+        await WriteReplyAsync(pipe, reply, ct);
         return reply.Success && request.Command is "shutdown" or "shutdown-for-update" or AutoUpdates.Shutdown;
+    }
+
+    internal static async Task WriteReplyAsync(Stream pipe, Reply reply, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        await Control.WriteAsync(pipe, reply, ControlJson.Default.Reply, timeout.Token);
     }
 
     internal static string ErrorMessage(Exception error) => error is HttpRequestException http

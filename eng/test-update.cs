@@ -2,11 +2,11 @@
 #:property PublishAot=false
 #:include FixtureFiles.cs
 #:include Repository.cs
+#:include ManagedServiceSmoke.cs
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using static FixtureFiles;
 
 if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
@@ -14,6 +14,8 @@ if (!OperatingSystem.IsWindows() || RuntimeInformation.ProcessArchitecture is no
     Console.Error.WriteLine("The published update smoke test requires Windows x64 or Arm64.");
     return 2;
 }
+if (args.Length != 0 && !(args is ["--managed-ci"] && ManagedServiceSmoke.IsDisposableRunner()))
+    throw new InvalidOperationException("--managed-ci is restricted to a disposable GitHub-hosted Windows runner.");
 
 var rid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64";
 var fixture = Repository.Project("Windows");
@@ -28,6 +30,7 @@ try
         zip.CreateEntryFromFile(newImage, "devtunnelsvc.exe");
     foreach (var scenario in Enum.GetValues<Scenario>())
         TestUpdate(work, scenario, oldImage, newImage, archive, rid);
+    if (args is ["--managed-ci"]) ManagedServiceSmoke.Run(oldImage, archive, rid);
     return 0;
 }
 finally { work.Delete(recursive: true); }
@@ -50,9 +53,7 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
     var exe = Path.Combine(install.FullName, "devtunnelsvc.exe");
     File.Copy(oldImage, exe);
     File.Copy(archive, Path.Combine(state, "asset.zip"));
-    var hash = scenario == Scenario.BadDigest ? new string('0', 64) : HashFile(archive);
-    var asset = new { name = $"devtunnelsvc-{rid}.zip", size = new FileInfo(archive).Length, digest = $"sha256:{hash}" };
-    File.WriteAllBytes(Path.Combine(state, "release.json"), JsonSerializer.SerializeToUtf8Bytes(new { tag_name = "v2.0.0", assets = new[] { asset } }));
+    WriteUpdateRelease(state, archive, rid, scenario == Scenario.BadDigest);
 
     var cli = new FixtureCli(exe, state);
     var startup = Path.Combine(state, "startup");

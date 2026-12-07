@@ -1,5 +1,6 @@
 ﻿using System.CommandLine;
 using System.Reflection;
+using System.Diagnostics;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
@@ -12,11 +13,14 @@ internal interface IHostPlatform
     CredentialProtection Credentials { get; }
     LoginDesktop Desktop { get; }
     bool ProbeBeforeLaunch { get; }
+    ControlPipe Endpoint => new(Control.PipeName);
+    Task<string> SendAsync(Request request, CancellationToken ct) => Control.SendAsync(request, Endpoint, ct);
+    Func<UpdateOptions, CancellationToken, Task<string>>? NativeUpdate => null;
     Task LaunchServiceAsync(CancellationToken ct);
     Task<string> StopAsync(Func<CancellationToken, Task<string>> stopForeground, CancellationToken ct) => stopForeground(ct);
     void RequireForegroundAllowed() { }
     Task InstallAsync(string executable, bool refreshOnly, CancellationToken ct);
-    Task LaunchAutoUpdateAsync(string executable, int pid, CancellationToken ct);
+    ProcessStartInfo AutoUpdateProcess(string executable, string pid);
     bool IsPublished(string executable);
     IDisposable? RegisterShutdown(CancellationTokenSource lifetime) => null;
 }
@@ -52,8 +56,8 @@ internal sealed class CliApplication(IHostPlatform platform)
     // Only the native entry points call this overload. Test callers supply their own pipe and actions.
     public Task<int> RunAsync(string[] args, TrayLifetime.Factory? createTray = null, params Command[] platformCommands)
     {
-        static Task<string> Send(Request request, CancellationToken ct) => Control.SendAsync(request, Control.PipeName, ct);
-        var actions = new LocalActions(LoginAsync, UpdateAsync,
+        Task<string> Send(Request request, CancellationToken ct) => platform.SendAsync(request, ct);
+        var actions = new LocalActions(LoginAsync, (options, ct) => (platform.NativeUpdate ?? UpdateAsync)(options, ct),
             ct => ServiceLifetime.StartAsync(platform.ProbeBeforeLaunch, t => Send(new("status"), t), platform.LaunchServiceAsync, ct), InstallAsync,
             (log, ct) =>
             {
@@ -112,15 +116,12 @@ internal sealed class CliApplication(IHostPlatform platform)
     internal UpdateInstallation GetUpdateInstallation()
     {
         RequireSingleFileUpdate();
-        return new(ServiceLifetime.ApplicationExecutable(), InstanceLease.DefaultDirectory, Control.PipeName, ServiceLifetime.ExitCodeAsync, UpdateWorker.ParentClosed);
+        return new(ServiceLifetime.ApplicationExecutable(), InstanceLease.DefaultDirectory, platform.Endpoint, ServiceLifetime.ExitCodeAsync, UpdateWorker.ParentClosed);
     }
 
     private AutoUpdateActions BackgroundUpdates => new(RequireSingleFileUpdate,
         ct => new ReleaseUpdate(Http).FindNewerAsync(Version, ct),
-        (pid, ct) => platform.LaunchAutoUpdateAsync(ServiceLifetime.ApplicationExecutable(), pid, ct), Task.Delay);
-
-    internal Task<string> RunScheduledUpdateAsync(int servicePid, CancellationToken ct) =>
-        UpdateAsync(new(false, true, AutoServicePid: servicePid), ct);
+        (pid, ct) => AutoUpdateLauncher.LaunchAsync(platform, ServiceLifetime.ApplicationExecutable(), pid, ct), Task.Delay);
 
     internal void RequireSingleFileUpdate()
     {

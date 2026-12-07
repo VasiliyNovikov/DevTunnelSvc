@@ -19,7 +19,7 @@ internal sealed class TrayIcon : IDisposable
         }, ShellIconData.TryShowToast, (icon, _, _) => icon.Show())
     { }
 
-    internal TrayIcon(string pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
+    internal TrayIcon(ControlPipe pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
         string title, Func<string, Process> launchUpdate, Func<ShellIconData, string, string, bool> tryShowToast,
         Action<NotificationArea, TrayMenu, TrayWindows> initialize)
     {
@@ -33,7 +33,7 @@ internal sealed class TrayIcon : IDisposable
             icon.MenuRequested += async point =>
             {
                 await actions.RefreshAsync(shutdown.Token);
-                if (!shutdown.IsCancellationRequested) flyout.Show(point, () => Popup(actions, shutdown.Token));
+                if (!shutdown.IsCancellationRequested) flyout.Show(point, () => TrayPopup.Create(actions, shutdown.Token));
             };
             initialize(icon, actions, windows);
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -57,7 +57,18 @@ internal sealed class TrayIcon : IDisposable
         stopped(failure);
     }
 
-    internal static MenuFlyout Popup(TrayMenu actions, CancellationToken token)
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        shutdown.Cancel();
+        try { pump.GetAwaiter().GetResult(); }
+        finally { shutdown.Dispose(); }
+    }
+}
+
+internal static class TrayPopup
+{
+    internal static MenuFlyout Create(TrayMenu actions, CancellationToken token)
     {
         static MenuFlyoutItem Item(string text, string key, IconElement icon, Func<Task> click, bool enabled = true)
         {
@@ -93,13 +104,6 @@ internal sealed class TrayIcon : IDisposable
         };
     }
 
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        shutdown.Cancel();
-        try { pump.GetAwaiter().GetResult(); }
-        finally { shutdown.Dispose(); }
-    }
 }
 
 internal sealed class TrayWindows : IDisposable
