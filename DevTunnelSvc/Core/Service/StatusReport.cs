@@ -1,4 +1,6 @@
 using System.Text.Json.Serialization;
+using DevTunnelSvc.Platform;
+using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
 
@@ -15,4 +17,6 @@ internal sealed record LocalMappingStatus(bool Host, string Tunnel, int TunnelPo
 
 [JsonSourceGenerationOptions(RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(LocalStatus))]
+[JsonSerializable(typeof(DesktopStatus))]
+[JsonSerializable(typeof(TunnelSummary[]))]
 internal sealed partial class StatusJson : JsonSerializerContext;

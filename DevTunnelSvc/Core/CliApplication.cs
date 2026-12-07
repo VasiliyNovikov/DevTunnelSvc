@@ -1,6 +1,4 @@
 ﻿using System.CommandLine;
-using System.Diagnostics;
-using System.Globalization;
 using System.Reflection;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Platform;
@@ -15,8 +13,10 @@ internal interface IHostPlatform
     LoginDesktop Desktop { get; }
     bool ProbeBeforeLaunch { get; }
     Task LaunchServiceAsync(CancellationToken ct);
+    Task<string> StopAsync(Func<CancellationToken, Task<string>> stopForeground, CancellationToken ct) => stopForeground(ct);
+    void RequireForegroundAllowed() { }
     Task InstallAsync(string executable, bool refreshOnly, CancellationToken ct);
-    ProcessStartInfo AutoUpdateProcess(string executable, string pid);
+    Task LaunchAutoUpdateAsync(string executable, int pid, CancellationToken ct);
     bool IsPublished(string executable);
     IDisposable? RegisterShutdown(CancellationTokenSource lifetime) => null;
 }
@@ -55,10 +55,18 @@ internal sealed class CliApplication(IHostPlatform platform)
         static Task<string> Send(Request request, CancellationToken ct) => Control.SendAsync(request, Control.PipeName, ct);
         var actions = new LocalActions(LoginAsync, UpdateAsync,
             ct => ServiceLifetime.StartAsync(platform.ProbeBeforeLaunch, t => Send(new("status"), t), platform.LaunchServiceAsync, ct), InstallAsync,
-            (log, ct) => ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory, BackgroundUpdates, platform.Credentials,
-                ct, createTray, platform.RegisterShutdown), platformCommands);
+            (log, ct) =>
+            {
+                platform.RequireForegroundAllowed();
+                return RunServiceAsync(log, ct, createTray);
+            }, platformCommands)
+        { Stop = ct => platform.StopAsync(t => Send(new("shutdown"), t), ct) };
         return RunAsync(args, Console.In, Console.Out, Console.Error, Send, actions);
     }
+
+    public Task RunServiceAsync(TextWriter log, CancellationToken ct, TrayLifetime.Factory? tray = null, bool serveDesktop = false) =>
+        ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory, BackgroundUpdates, platform.Credentials,
+            ct, tray, platform.RegisterShutdown, serveDesktop);
 
     internal static async Task<int> RunAsync(string[] args, TextReader input, TextWriter output, TextWriter error,
         Func<Request, CancellationToken, Task<string>> send, LocalActions actions)
@@ -109,7 +117,10 @@ internal sealed class CliApplication(IHostPlatform platform)
 
     private AutoUpdateActions BackgroundUpdates => new(RequireSingleFileUpdate,
         ct => new ReleaseUpdate(Http).FindNewerAsync(Version, ct),
-        (pid, ct) => AutoUpdateLauncher.LaunchAsync(platform.AutoUpdateProcess(ServiceLifetime.ApplicationExecutable(), pid.ToString(CultureInfo.InvariantCulture)), ct), Task.Delay);
+        (pid, ct) => platform.LaunchAutoUpdateAsync(ServiceLifetime.ApplicationExecutable(), pid, ct), Task.Delay);
+
+    internal Task<string> RunScheduledUpdateAsync(int servicePid, CancellationToken ct) =>
+        UpdateAsync(new(false, true, AutoServicePid: servicePid), ct);
 
     internal void RequireSingleFileUpdate()
     {

@@ -14,6 +14,11 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
     GitHubCredential? SignIn = null, int Version = Control.ProtocolVersion, int? ServicePid = null, string? Region = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null)
 {
+    internal void RequireCompatible()
+    {
+        if (Version != Control.ProtocolVersion) throw new InvalidDataException("Incompatible control protocol.");
+    }
+
     // Older services identified clients by listen port. Never let one disconnect the wrong mapping.
     internal static Request RemoveMapping(bool host, string reference) =>
         new(host ? "unhost" : "disconnect-tunnel-port", Mapping.NameOf(host, reference));

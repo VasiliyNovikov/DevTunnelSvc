@@ -34,10 +34,12 @@ internal sealed class DemoState(string scenario)
     internal async Task<int> RunAsync(string[] args)
     {
         using var lifetime = new CancellationTokenSource();
-        var server = ControlServer.RunAsync(pipe, Dispatch, TextWriter.Null, _ => { }, lifetime.Token);
-        var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var queries = new TrayQueries(() => autoUpdate, new(_ => Task.FromResult<ReleaseInfo?>(scenario == "current" ? null : new("v99.0.0", []))),
+        var local = new TrayQueries(() => autoUpdate, new ReleaseDiscovery(_ => Task.FromResult<ReleaseInfo?>(scenario == "current" ? null : new("v99.0.0", []))),
             _ => scenario == "offline" ? throw new IOException("Demo cloud is offline.") : Task.FromResult<IReadOnlyList<TunnelSummary>>(Cloud));
+        var controls = ControlServer.RunAsync(pipe, Dispatch, TextWriter.Null, _ => { }, lifetime.Token);
+        var server = DesktopQueries.ServeAsync(pipe, local, controls, TextWriter.Null, _ => { }, lifetime);
+        var queries = new DesktopQueries(pipe).Queries;
+        var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
             using var tray = new DevTunnelSvc.Platform.TrayIcon(pipe, Console.WriteLine, queries, stopped.SetResult,
@@ -177,9 +179,11 @@ internal static class DemoUI
     private static async Task CheckMenu(TrayMenu menu, CancellationToken ct)
     {
         await menu.ConfigureAutoUpdateAsync(true, (question, _) => Task.FromResult(question == AutoUpdateConsent.Question), ct);
+        await menu.RefreshAsync(ct);
         var popup = DevTunnelSvc.Platform.TrayIcon.Popup(menu, ct);
         Require(popup.Items.OfType<ToggleMenuFlyoutItem>().Any(item => item.IsChecked && item.Text == "Auto-update"), "Menu consent state missing.");
         await menu.ConfigureAutoUpdateAsync(false, (_, _) => throw new InvalidOperationException("Opt-out prompted."), ct);
+        await menu.RefreshAsync(ct);
         await menu.SelectAsync(TrayMenu.Command.About, ct);
         var dialog = new TrayDialog(new("Demo confirmation", "Keep current settings?"), "Enable");
         var cancel = (Button)((FrameworkElement)dialog.Content).FindName("Dismiss");

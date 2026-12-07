@@ -11,7 +11,7 @@ namespace DevTunnelSvc.Tests;
 public sealed class TrayMenuTests
 {
     private readonly List<TrayDialogContent> dialogs = [];
-    internal static readonly TrayQueries NoQueries = new(() => false, new(_ => throw new AssertFailedException("Unexpected release check.")),
+    internal static readonly TrayQueries NoQueries = new(() => false, new ReleaseDiscovery(_ => throw new AssertFailedException("Unexpected release check.")),
         _ => throw new AssertFailedException("Unexpected tunnel list."));
 
     private static TrayMenu Menu(string pipe, Action exit, Action<TrayDialogContent> show, Action<string> log, TrayQueries? queries = null,
@@ -20,6 +20,37 @@ public sealed class TrayMenuTests
             open ?? ((_, _) => throw new AssertFailedException("Unexpected Manage window.")), show, notify ?? UnexpectedToast, log);
 
     private static void UnexpectedToast() => Assert.Fail("Unexpected up-to-date toast.");
+
+    [TestMethod]
+    public async Task SeparateDesktopReadsServiceOwnedStateWithoutBlockingTheControlPipe()
+    {
+        using var pipe = new TestPipe(10);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(pipe.Token);
+        var pendingList = new TaskCompletionSource<IReadOnlyList<TunnelSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var model = new TrayQueries(() => true, new ReleaseDiscovery(_ => Task.FromResult<ReleaseInfo?>(new("v2.0.0", []))),
+            ct => { entered.SetResult(); return pendingList.Task.WaitAsync(ct); });
+        var controls = ControlServer.RunAsync(pipe.Name, (r, _) => Task.FromResult(r.Command), TextWriter.Null, _ => { }, lifetime.Token);
+        var serving = DesktopQueries.ServeAsync(pipe.Name, model, controls, TextWriter.Null, _ => { }, lifetime);
+        try
+        {
+            var client = new DesktopQueries(pipe.Name);
+            await client.RefreshAsync(pipe.Token);
+            Assert.IsTrue(client.Queries.AutoUpdateEnabled());
+            Assert.AreEqual(Environment.ProcessId, client.ServicePid);
+            Assert.AreEqual("v2.0.0", await client.CheckAsync(pipe.Token));
+            var listing = client.Queries.ListTunnels(pipe.Token);
+            await entered.Task.WaitAsync(pipe.Token);
+            Assert.AreEqual("status", await pipe.SendAsync(new("status")));
+            pendingList.SetResult([new("cloud.euw", 1, 0, null, [443, 8080])]);
+            Assert.IsTrue((await listing).Single().TunnelPorts.SequenceEqual([443, 8080]));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Control.SendAsync(new("shutdown"), pipe.Name + "-desktop", pipe.Token));
+            Assert.IsFalse(serving.IsCompleted);
+            await pipe.SendAsync(new("shutdown"));
+            await serving.WaitAsync(pipe.Token);
+        }
+        finally { await lifetime.CancelAsync(); await serving; }
+    }
 
     private static Task ClickManage(TrayMenu menu, CancellationToken ct) => menu.SelectAsync(TrayMenu.Command.Manage, ct);
 
@@ -220,7 +251,7 @@ public sealed class TrayMenuTests
         var launches = 0;
         var check = new TaskCompletionSource<ReleaseInfo?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
-        var queries = NoQueries with { Releases = new(_ => { calls++; return check.Task; }) };
+        var queries = NoQueries with { Releases = new ReleaseDiscovery(_ => { calls++; return check.Task; }) };
         string? launched = null;
         var toasts = 0;
         using var menu = Menu("unused", () => Assert.Fail(), dialogs.Add, _ => { }, queries, launch: version =>
@@ -275,17 +306,19 @@ public sealed class TrayMenuTests
     }
 
     [TestMethod]
-    public void UpdateWorkerIsTheSameExecutableWithTheOriginalServicePidAndNoConsole()
+    [DataRow(null)]
+    [DataRow(321)]
+    public void UpdateWorkerIsTheSameExecutableWithTheOriginalServicePidAndNoConsole(int? desktopPid)
     {
         const string exe = @"C:\Apps with spaces\devtunnelsvc.exe";
         using var process = TrayMenu.StartWorker(exe, 123, "v2.0.0", info =>
         {
             Assert.AreEqual(exe, info.FileName);
-            Assert.AreEqual("__tray-update,123,v2.0.0", string.Join(',', info.ArgumentList));
+            Assert.AreEqual("__tray-update,123,v2.0.0" + (desktopPid.HasValue ? ",--tray-pid,321" : ""), string.Join(',', info.ArgumentList));
             Assert.IsTrue(info.CreateNoWindow);
             Assert.IsFalse(info.UseShellExecute);
             return Process.GetCurrentProcess();
-        });
+        }, desktopPid);
         Assert.AreEqual(Environment.ProcessId, process.Id);
         Assert.Contains("start the update helper", Assert.ThrowsExactly<InvalidOperationException>(() => TrayMenu.StartWorker(exe, 123, "v2.0.0", _ => null)).Message);
     }

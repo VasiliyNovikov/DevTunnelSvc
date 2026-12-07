@@ -25,6 +25,8 @@ irm https://raw.githubusercontent.com/VasiliyNovikov/DevTunnelSvc/main/install.p
 
 The installer adds `%LOCALAPPDATA%\Programs\DevTunnelSvc` to the current and per-user `PATH`. Use the printed executable path in terminals that still have the old `PATH`.
 
+The default Windows install starts at sign-in and needs no administrator. For tunnels that start **at boot and survive sign-out**, use [Windows Service mode](#optional-windows-service).
+
 Rerunning the installer reuses a matching binary without interrupting mappings. For a newer version, use the [updater](#updates). Other install options: [coding agent](#install-with-a-coding-agent) or [manual download](#manual-download).
 
 ### Windows PowerShell tab completion
@@ -100,7 +102,7 @@ Successful mappings are saved separately from credentials in the per-user `DevTu
 
 For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` prefix from `status` is optional.
 
-<img src="DevTunnelSvc/Windows/Assets/devtunnelsvc.png" width="32" height="32" alt="Teal tunnel and outbound arrow"> On Windows, right-click the tray icon and choose **Manage**. Select a tunnel. The port picker skips ports already mapped by this client and selects the port automatically if only one remains. Keep or change the **Local listen port** and click **Connect**. To close and forget a client mapping, select it under **Local hosts and connections** and click **Disconnect**. This works even if the cloud list is unavailable. **About** shows the version; **Exit** is the same as `stop`.
+<img src="DevTunnelSvc/Windows/Assets/devtunnelsvc.png" width="32" height="32" alt="Teal tunnel and outbound arrow"> On Windows, right-click the tray icon and choose **Manage**. Select a tunnel. The port picker skips ports already mapped by this client and selects the port automatically if only one remains. Keep or change the **Local listen port** and click **Connect**. To close and forget a client mapping, select it under **Local hosts and connections** and click **Disconnect**. This works even if the cloud list is unavailable. **About** shows the version. **Exit** stops the default sign-in service; in [Windows Service mode](#optional-windows-service), it closes only the tray.
 
 **Try the Windows UI without a service.** From a checkout with the .NET 11 SDK, run `dotnet eng\demo.cs`. It opens the real WinUI Manage window and adds a separate **DevTunnelSvc Demo** notification-area icon (look in the overflow if hidden). Connect and disconnect the sample clients, try an occupied listener to see an error, and use the icon for About, auto-update consent, or a simulated update. **Exit** removes only the demo icon. All data is in memory; no sign-in, actual tunnels, downloads, settings changes, or service restarts occur.
 
@@ -166,5 +168,32 @@ devtunnelsvc login
 ```
 
 For manual Linux installs, run `loginctl enable-linger "$(id -u)"` to keep the service running after logout.
+
+### Optional Windows Service
+
+This mode supports standard accounts and administrator accounts using a **non-elevated** desktop and CLI. Your existing GitHub sign-in and mappings stay under your account. The tray becomes a client: closing it or signing out does **not** stop tunnels. `devtunnelsvc start` and `stop` control the registered Windows Service; `status`, `login`, `host`, `connect` and the other tunnel commands talk to its worker.
+
+1. As the intended user, install the per-user executable normally. Note its full path with `(Get-Command devtunnelsvc.exe).Source`, and run `devtunnelsvc stop` before switching modes. **Do not log out of DevTunnelSvc** to migrate.
+2. As an administrator, extract a second copy from the matching, verified Windows release ZIP to `%ProgramFiles%\DevTunnelSvc\devtunnelsvc.exe`. Keep this launcher and its directory administrator-owned and not user-writable. Do not point a machine service at a per-user installation.
+3. From an elevated **64-bit PowerShell**, run the reviewed [service installer](install-windows-service.ps1) from the matching release source. Supply the intended account and its **per-user** executable, not the elevating administrator's profile:
+
+   ```powershell
+   .\install-windows-service.ps1 -Account 'CONTOSO\alex' -UserExecutable 'C:\Users\alex\AppData\Local\Programs\DevTunnelSvc\devtunnelsvc.exe'
+   ```
+
+4. Back in the user's **normal, non-elevated** terminal, run:
+
+   ```powershell
+   devtunnelsvc install  # Register the desktop client at sign-in
+   devtunnelsvc start    # Start via the Service Control Manager and wait for the control pipe
+   devtunnelsvc tray     # Open the desktop client now
+   devtunnelsvc status
+   ```
+
+**How it runs:** Services shows `DevTunnelSvc (CONTOSO\alex)`. Its protected `LocalService` launcher starts a password-backed, on-demand Task Scheduler task with the user's **limited** token. Only that worker owns the tunnels and DPAPI grant. Windows stores the account password for batch logon; enter the password, not a PIN, at the Windows credential prompt. The account must permit batch logon and a non-elevated token. A password change requires updating the task credentials or re-registering. A separate on-demand task lets an opted-in automatic update finish after stopping the worker.
+
+The CLI and automatic updater replace only the **per-user** binary. The tray runs a private copy so an update can't replace its image mid-session; exit and reopen it to use the updated UI. Only the protected boot launcher is administrator-managed: exit the tray, stop the service, and replace the protected copy from a verified release when upgrading it. `devtunnelsvc run` does not start a competing foreground service in this mode.
+
+**Return to sign-in startup:** exit the tray and run `devtunnelsvc stop`. As administrator run `.\install-windows-service.ps1 -Account 'CONTOSO\alex' -Remove`. Then run `devtunnelsvc install` and `devtunnelsvc start` as the user. Removal leaves the sign-in and mappings intact. Remove the protected copy only when no other user's service uses it.
 
 For build, test and release instructions, see [AGENTS.md](AGENTS.md).

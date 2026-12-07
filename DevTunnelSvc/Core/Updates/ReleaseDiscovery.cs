@@ -1,13 +1,19 @@
 namespace DevTunnelSvc.Updates;
 
-internal sealed class ReleaseDiscovery(Func<CancellationToken, Task<ReleaseInfo?>> findNewer)
+internal interface ITrayReleases
+{
+    string? AvailableTag { get; }
+    Task<string?> CheckAsync(CancellationToken ct);
+}
+
+internal sealed class ReleaseDiscovery(Func<CancellationToken, Task<ReleaseInfo?>> findNewer) : ITrayReleases
 {
     private readonly Lock gate = new();
     private long nextCheck, lastCompleted;
     private volatile string? availableTag;
-    internal string? AvailableTag => availableTag;
+    public string? AvailableTag => availableTag;
 
-    internal async Task<string?> CheckAsync(CancellationToken ct)
+    public async Task<string?> CheckAsync(CancellationToken ct)
     {
         var check = Interlocked.Increment(ref nextCheck);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);

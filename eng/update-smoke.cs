@@ -16,7 +16,7 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
 {
     private readonly string pipe = "DevTunnelSvc-smoke-" + Path.GetFileName(state);
     private readonly string image = Environment.ProcessPath!;
-    private readonly WindowsPlatform platform = new();
+    private readonly WindowsPlatform platform = new(() => null, _ => throw new InvalidOperationException("Unexpected interactive launch."));
 
     internal async Task<int> RunAsync(string[] args)
     {
@@ -56,7 +56,7 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, ct);
         var background = new AutoUpdateActions(new CliApplication(platform).RequireSingleFileUpdate,
             t => new ReleaseUpdate(http).FindNewerAsync(CliApplication.Version, t),
-            (pid, t) => AutoUpdateLauncher.LaunchAsync(platform.AutoUpdateProcess(image, pid.ToString(CultureInfo.InvariantCulture)), t), Task.Delay);
+            (pid, t) => AutoUpdateLauncher.LaunchAsync(WindowsPlatform.AutoUpdateProcess(image, pid.ToString(CultureInfo.InvariantCulture)), t), Task.Delay);
         await ServiceLifetime.RunAsync(log, pipe, state, background, platform.Credentials, lifetime.Token, SmokeTray.RecordNotifications(state));
     }
 }
@@ -72,8 +72,8 @@ internal static class SmokeTray
             }, (_, _, _) => { });
 
     internal static Command Command(HttpClient http, Func<UpdateInstallation> installation, string state) =>
-        TrayUpdateUI.Command((pid, selected, worker, ct) => TrayApplication.RunAsync(() =>
-            new TrayUpdateUI(http, installation, (content, action) => Inspect(state, content, action)).RunAsync(pid, selected, worker, ct)));
+        TrayUpdateUI.Command((pid, selected, worker, trayPid, ct) => TrayApplication.RunAsync(() =>
+            new TrayUpdateUI(http, installation, (content, action) => Inspect(state, content, action)).RunAsync(pid, selected, worker, ct, trayPid)));
 
     private static Task<bool> Inspect(string state, TrayDialogContent content, string? action)
     {

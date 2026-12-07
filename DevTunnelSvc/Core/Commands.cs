@@ -16,7 +16,10 @@ internal sealed record LocalActions(
     Func<CancellationToken, Task<string>> Start,
     Func<bool, CancellationToken, Task<string>> Install,
     Func<TextWriter, CancellationToken, Task> Run,
-    params Command[] PlatformCommands);
+    params Command[] PlatformCommands)
+{
+    internal Func<CancellationToken, Task<string>>? Stop { get; init; }
+}
 
 internal sealed class Commands(TextReader input, TextWriter output, TextWriter error, Func<Request, CancellationToken, Task<string>> send, LocalActions localActions)
 {
@@ -171,7 +174,8 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         install.Options.Add(refresh);
         root.Subcommands.Add(install);
         root.Subcommands.Add(Action("start", (_, ct) => localActions.Start(ct), "Start the per-user service in the background."));
-        root.Subcommands.Add(Action("stop", (_, ct) => send(new("shutdown"), ct), "Stop the service without forgetting its mappings or sign-in."));
+        root.Subcommands.Add(Action("stop", (_, ct) => localActions.Stop is { } stop ? stop(ct) : send(new("shutdown"), ct),
+            "Stop the service without forgetting its mappings or sign-in."));
         var run = new Command("run", "Run the service in the foreground.");
         run.SetAction((_, ct) => localActions.Run(error, ct));
         root.Subcommands.Add(run);

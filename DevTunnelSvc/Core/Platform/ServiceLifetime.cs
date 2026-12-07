@@ -10,7 +10,7 @@ internal static class ServiceLifetime
 {
     internal static async Task RunAsync(TextWriter log, string name, string stateDirectory, AutoUpdateActions backgroundUpdates,
         CredentialProtection credentials, CancellationToken ct, TrayLifetime.Factory? createTray = null,
-        Func<CancellationTokenSource, IDisposable?>? registerShutdown = null)
+        Func<CancellationTokenSource, IDisposable?>? registerShutdown = null, bool serveDesktop = false)
     {
         var events = new AppLog(stateDirectory, "service", log.WriteLine);
         events.Write($"Starting DevTunnelSvc {CliApplication.Version}.");
@@ -19,7 +19,7 @@ internal static class ServiceLifetime
             using var instance = InstanceLease.Acquire(stateDirectory);
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
             using var term = registerShutdown?.Invoke(lifetime);
-            await ServiceHost.RunAsync(name, stateDirectory, log, events.Write, backgroundUpdates, credentials, createTray, lifetime);
+            await ServiceHost.RunAsync(name, stateDirectory, log, events.Write, backgroundUpdates, credentials, createTray, lifetime, serveDesktop);
         }
         catch (Exception ex) { events.Write($"Service failed: {AppLog.ErrorCode(ex)}"); throw; }
         events.Write("Service stopped.");

@@ -10,6 +10,16 @@ namespace DevTunnelSvc.Platform;
 internal sealed record TrayDialogContent(string Title, string Text, bool Scrollable = false);
 internal delegate Task TrayMappingChange(Request request, Action<LocalStatus> refresh, CancellationToken closed);
 
+internal readonly record struct TrayUpdateTarget(int ServicePid, int? TrayPid)
+{
+    internal int NotificationPid => TrayPid ?? ServicePid;
+    internal string[] Arguments(params string[] selection)
+    {
+        string[] args = [TrayMenu.UpdateWorker, ServicePid.ToString(CultureInfo.InvariantCulture), .. selection];
+        return TrayPid is { } pid ? [.. args, "--tray-pid", pid.ToString(CultureInfo.InvariantCulture)] : args;
+    }
+}
+
 internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries, Func<string, Process> launchUpdate,
     Func<LocalStatus, TrayMappingChange, TrayStatusTarget> openManage, Action<TrayDialogContent> show, Action notifyUpToDate, Action<string> writeEvent) : IDisposable
 {
@@ -24,6 +34,12 @@ internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries
     internal bool CanOpenManage => PendingManage.IsCompleted && PendingMappingChange.IsCompleted;
     internal Task PendingConfiguration { get; private set; } = Task.CompletedTask;
     internal Task PendingUpdate { get; private set; } = Task.CompletedTask;
+    internal Task PendingRefresh { get; private set; } = Task.CompletedTask;
+    internal Task RefreshAsync(CancellationToken ct)
+    {
+        if (PendingRefresh.IsCompleted && queries.Refresh is { } refresh) PendingRefresh = WithFeedbackAsync(() => refresh(ct), ct);
+        return PendingRefresh;
+    }
 
     internal Task SelectAsync(Command command, CancellationToken ct)
     {
@@ -123,9 +139,9 @@ internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries
         updater = launchUpdate(latest);
     }
 
-    internal static Process StartWorker(string executable, int servicePid, string tag, Func<ProcessStartInfo, Process?> start)
+    internal static Process StartWorker(string executable, int servicePid, string tag, Func<ProcessStartInfo, Process?> start, int? trayPid = null)
     {
-        var info = new ProcessStartInfo(executable, (string[])[UpdateWorker, servicePid.ToString(CultureInfo.InvariantCulture), tag]) { CreateNoWindow = true };
+        var info = new ProcessStartInfo(executable, new TrayUpdateTarget(servicePid, trayPid).Arguments(tag)) { CreateNoWindow = true };
         return start(info) ?? throw new InvalidOperationException("Could not start the update helper.");
     }
 

@@ -15,6 +15,13 @@ if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) || RuntimeInform
 }
 
 var eng = (string)AppContext.GetData("EntryPointFileDirectoryPath")!;
+var bootInstaller = Path.Combine(Directory.GetParent(eng)!.FullName, "install-windows-service.ps1");
+if (args is ["--windows-service"] && OperatingSystem.IsWindows())
+{
+    await TestBootRegistrationAsync(bootInstaller);
+    return 0;
+}
+if (args.Length != 0) { Console.Error.WriteLine("Usage: dotnet eng/test-install.cs [--windows-service (Windows only)]"); return 2; }
 var work = Directory.CreateTempSubdirectory("devtunnel-install-test-");
 try
 {
@@ -27,6 +34,7 @@ try
         await TestInstallAsync(work.CreateSubdirectory(arch), installer, cli, tools);
         Console.WriteLine($"Streamed {Path.GetFileName(installer)}: {arch} passed.");
     }
+    if (windows) await TestBootRegistrationAsync(bootInstaller);
     return 0;
 }
 finally { work.Delete(recursive: true); }
@@ -163,6 +171,79 @@ static ProcessStartInfo WindowsPowerShell(string command)
     // A driver launched from pwsh must not pass PowerShell 7 modules to the 5.1 child.
     host.Environment["PSModulePath"] = Path.Combine(psHome, "Modules");
     return host;
+}
+
+static async Task TestBootRegistrationAsync(string installer)
+{
+    var ps = WindowsPowerShell("""
+        $ast = [Management.Automation.Language.Parser]::ParseFile($env:INSTALL_TEST_SERVICE, [ref]$null, [ref]$null)
+        # Load the shipped registration procedures, not the elevated entry point. The only
+        # real scheduler object creates in-memory definitions; never obtain a real task folder.
+        foreach ($fn in 'Get-WorkerArguments','Register-WorkerTask','Install-BootService') {
+            $definition = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fn }, $true)
+            . ([ScriptBlock]::Create($definition.Extent.Text))
+        }
+        $scheduler = New-Object -ComObject Schedule.Service
+        $scheduler.Connect()
+        $sid = [Security.Principal.SecurityIdentifier]'S-1-5-21-111-222-333-1001'
+        $name = 'DevTunnelSvc-' + $sid.Value
+        $account = 'fixture\user'
+        $worker = "C:\user path's\devtunnelsvc.exe"
+        $image = '"C:\protected fixture\devtunnelsvc.exe" __scm ' + $sid.Value
+        $key = 'fixture-key'
+        $credential = [Management.Automation.PSCredential]::new($account, (ConvertTo-SecureString 'fixture-only' -AsPlainText -Force))
+        $calls = [Collections.Generic.List[string]]::new()
+        function Get-LauncherSid { 'S-1-5-80-1-2-3-4-5' }
+        function New-Service($Name,$DisplayName,$BinaryPathName,$Credential,$DependsOn,$StartupType) {
+            if ($BinaryPathName -cne $image -or $Credential.UserName -ne 'NT AUTHORITY\LocalService' -or
+                $DependsOn -ne 'Schedule' -or $StartupType -ne 'Disabled') { throw 'Unsafe initial service configuration.' }
+            $calls.Add('create')
+        }
+        function Invoke-ServiceConfig([string[]] $Arguments) {
+            if ($Arguments[1] -ne $name) { throw 'Unexpected SCM target.' }
+            if ($Arguments[0] -eq 'privs' -and $Arguments[2] -ne 'SeChangeNotifyPrivilege') { throw 'Unexpected privileges.' }
+            if ($Arguments[0] -eq 'sdset' -and !$Arguments[2].Contains("(A;;CCLCRPWPRC;;;$($sid.Value))")) { throw 'Wrong CLI access.' }
+            $calls.Add($Arguments[0])
+        }
+        function New-ItemProperty($LiteralPath,$Name,$PropertyType,$Value) {
+            if ($LiteralPath -ne $key) { throw 'Unexpected registry target.' }
+            $calls.Add($Name)
+        }
+        function Set-Service($Name,$StartupType) {
+            if ($StartupType -ne 'Automatic') { throw 'Expected boot startup.' }
+            $calls.Add('enable')
+        }
+        $folder = [PSCustomObject]@{}
+        $folder | Add-Member ScriptMethod RegisterTaskDefinition {
+            param($taskName,$definition,$flags,$user,$password,$logon,$acl)
+            $update = $taskName -eq "$name-Update"
+            if ($failUpdate -and $update) { throw 'Fixture task conflict.' }
+            $runner = if ($update) { $sid.Value } else { Get-LauncherSid }
+            $mode = if ($update) { '__scheduled-update' } else { '__tunnel-worker' }
+            $action = $definition.Actions.Item(1)
+            if ($flags -ne 0x12 -or $user -ne $account -or $password -ne 'fixture-only' -or $logon -ne 1 -or
+                $definition.RegistrationInfo.Source -ne $name -or $definition.Principal.RunLevel -ne 0 -or $definition.Settings.ExecutionTimeLimit -ne 'PT0S' -or
+                !$acl.EndsWith("(A;;GRGX;;;$runner)") -or $action.Arguments.Contains($password) -or
+                $action.Arguments.Contains($worker) -or !$action.Arguments.Contains("& `$w $mode;") -or
+                !$action.Arguments.Contains('IsInRole') -or !$action.Arguments.Contains('exit 5')) { throw 'Unsafe credentialed task.' }
+            $calls.Add($mode)
+        }
+        $folder | Add-Member ScriptMethod DeleteTask { param($taskName,$flags) $calls.Add("remove:$taskName") }
+        $failUpdate = $false
+        Install-BootService
+        if (($calls -join ',') -cne 'create,sidtype,privs,__tunnel-worker,__scheduled-update,DevTunnelSvcWorker,Environment,sdset,enable') {
+            throw "Unexpected registration: $calls"
+        }
+        $calls.Clear()
+        $failUpdate = $true
+        try { Install-BootService; throw 'Replaced a conflicting task.' }
+        catch { if (!$_.Exception.ToString().Contains('Fixture task conflict.')) { throw } }
+        if (($calls -join ',') -cne "create,sidtype,privs,__tunnel-worker,remove:$name,delete") { throw "Incorrect rollback: $calls" }
+        Write-Output 'Verified rollback of only the service and task created by this installation.'
+        """);
+    ps.Environment["INSTALL_TEST_SERVICE"] = installer;
+    await RunAsync(ps);
+    Console.WriteLine("Windows Service task registration and rollback passed.");
 }
 
 static void WriteMetadata(string root, string payload, string assetName, bool badDigest = false, string version = "1.2.3")

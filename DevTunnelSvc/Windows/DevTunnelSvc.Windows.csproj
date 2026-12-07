@@ -26,6 +26,7 @@
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" PrivateAssets="all" Publish="true" />
     <PackageReference Include="System.Drawing.Common" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" />
   </ItemGroup>
 
   <!-- The unpackaged XAML application must own its manifest and PRI. Test and demo hosts

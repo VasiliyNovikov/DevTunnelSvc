@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.IO.Pipes;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Tests;
@@ -24,7 +26,7 @@ public sealed class WindowsUiTests
     [TestMethod]
     public void LoginUsesTheRegisteredHttpsHandlerAndSystemClipboard()
     {
-        var desktop = new WindowsPlatform().Desktop;
+        var desktop = Cli.Interactive.Desktop;
         var page = new Uri("https://github.com/login/device");
         var launcher = desktop.Browser(page);
         Assert.IsNotNull(launcher);
@@ -48,7 +50,7 @@ public sealed class WindowsUiTests
         Assert.AreEqual("run", launched.ArgumentList.Single());
         Assert.IsTrue(launched.UseShellExecute);
         Assert.AreEqual(ProcessWindowStyle.Hidden, launched.WindowStyle);
-        var worker = new WindowsPlatform().AutoUpdateProcess(exe, "42");
+        var worker = WindowsPlatform.AutoUpdateProcess(exe, "42");
         Assert.AreEqual(exe, worker.FileName);
         Assert.IsTrue(worker.StartDetached);
         Assert.AreEqual("__auto-update,42", string.Join(',', worker.ArgumentList));
@@ -67,6 +69,126 @@ public sealed class WindowsUiTests
         string? written = null;
         WindowsPlatform.RegisterStartup(exe, true, existing, (_, value) => written = value);
         Assert.AreEqual(shouldWrite ? $"\"{exe}\" start" : null, written);
+    }
+
+    [TestMethod]
+    public async Task RegisteredWindowsServiceHandlesStartAndStopWithoutLaunchingAnInteractiveHost()
+    {
+        const string image = @"C:\user bin\devtunnelsvc.exe";
+        List<bool> changes = [];
+        var registration = new WindowsServiceRegistration(image, (start, _) => { changes.Add(start); return Task.CompletedTask; });
+        var platform = new WindowsPlatform(() => registration, _ => throw new AssertFailedException("Launched a second host."));
+        Assert.IsFalse(platform.ProbeBeforeLaunch);
+        Assert.ThrowsExactly<InvalidOperationException>(platform.RequireForegroundAllowed);
+        var actions = Cli.NoLocalActions with
+        {
+            Start = ct => ServiceLifetime.StartAsync(platform.ProbeBeforeLaunch, _ => Task.FromResult("ready"), platform.LaunchServiceAsync, ct),
+            Stop = ct => platform.StopAsync(_ => throw new AssertFailedException("Stopped an interactive host."), ct)
+        };
+        using var output = new StringWriter();
+        foreach (var name in new[] { "start", "stop" })
+            Assert.AreEqual(0, await Cli.RunAsync([name], output, TextWriter.Null, actions: actions));
+        Assert.IsTrue(changes.SequenceEqual([true, false]));
+        Assert.Contains("ready", output.ToString());
+        string? value = null;
+        WindowsPlatform.RegisterStartup(image, true, $"\"{image}\" start", (_, command) => value = command, desktopOnly: true);
+        Assert.AreEqual($"\"{image}\" tray", value);
+        Assert.ThrowsExactly<InvalidOperationException>(() => platform.IsPublished(WindowsServiceRegistration.BootExecutable));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ScmAndGuardedPipeStopsBothDrainTheTunnelWorker(bool stopFromScm)
+    {
+        using var link = new TestPipe(10);
+        using var controls = new TestPipe(10);
+        using var launcher = link.Listen();
+        using var client = await ConnectLinkAsync(launcher, link);
+        using var stopping = new CancellationTokenSource();
+        var state = Directory.CreateTempSubdirectory("devtunnel-boot-");
+        try
+        {
+            var worker = BootLink.RunAsync(client, ct => ServiceLifetime.RunAsync(TextWriter.Null, controls.Name, state.FullName,
+                Cli.NoBackgroundUpdates, Cli.Credentials, ct, serveDesktop: true), controls.Token);
+            await BootLink.ExpectReadyAsync(launcher, link.Token);
+            var supervising = BootLink.SuperviseAsync(launcher, stopping.Token);
+            var tray = new DesktopQueries(controls.Name);
+            await tray.RefreshAsync(controls.Token);
+            Assert.Contains("signed out", await controls.SendAsync(new("status")));
+            if (stopFromScm) await stopping.CancelAsync();
+            else await controls.SendAsync(new("shutdown-for-update", ServicePid: tray.ServicePid));
+            await Task.WhenAll(supervising, worker).WaitAsync(link.Token);
+            using var lease = InstanceLease.Acquire(state.FullName);
+            Assert.IsTrue(lease.CanWrite);
+        }
+        finally { state.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task LostLauncherCancelsTheWorkerAndWaitsForCleanup()
+    {
+        using var link = new TestPipe(8);
+        using var server = link.Listen();
+        using var client = await ConnectLinkAsync(server, link);
+        var cleaned = false;
+        var worker = BootLink.RunAsync(client, async ct =>
+        {
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { cleaned = true; }
+        }, link.Token);
+        await BootLink.ExpectReadyAsync(server, link.Token);
+        server.Dispose();
+        await Assert.ThrowsAsync<IOException>(() => worker.WaitAsync(link.Token));
+        Assert.IsTrue(cleaned);
+    }
+
+    private static async Task<NamedPipeClientStream> ConnectLinkAsync(NamedPipeServerStream server, TestPipe link)
+    {
+        var client = new NamedPipeClientStream(".", link.Name, PipeDirection.InOut, Control.Options);
+        try { await Task.WhenAll(server.WaitForConnectionAsync(link.Token), client.ConnectAsync(link.Token)); return client; }
+        catch { client.Dispose(); throw; }
+    }
+
+    [TestMethod]
+    public async Task ScheduledUpdaterReceivesOnlyTheSelectedInstanceAndOutlivesTheHandoff()
+    {
+        using var pipe = new TestPipe(8);
+        var result = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? updating = null;
+        var selected = 0;
+        await WindowsScheduledUpdate.LaunchAsync(pipe.Name, 317, _ =>
+        {
+            updating = WindowsScheduledUpdate.ReceiveAsync(pipe.Name, (pid, _) => { selected = pid; return result.Task; }, pipe.Token);
+            return Task.CompletedTask;
+        }, pipe.Token);
+        Assert.IsNotNull(updating);
+        Assert.IsFalse(updating.IsCompleted);
+        result.SetResult("updated");
+        await updating;
+        Assert.AreEqual(317, selected);
+    }
+
+    [TestMethod]
+    public async Task OpenDesktopKeepsItsOwnBundleWhileTheInstalledWorkerChanges()
+    {
+        var root = Directory.CreateTempSubdirectory("devtunnel-private-tray-");
+        try
+        {
+            var worker = Path.Combine(root.FullName, "devtunnelsvc.exe");
+            var cache = Path.Combine(root.FullName, "desktop-3");
+            File.WriteAllText(worker, "original bundle");
+            await WindowsDesktopClient.RunPrivateImageAsync(worker, cache, (info, _) =>
+            {
+                Assert.AreEqual("__desktop-client", info.ArgumentList.Single());
+                File.WriteAllText(worker, "replacement bundle");
+                Assert.AreEqual("original bundle", File.ReadAllText(info.FileName));
+                return Task.FromResult(0);
+            }, CancellationToken.None);
+            Assert.IsEmpty(Directory.GetFiles(cache));
+            Assert.AreEqual("replacement bundle", File.ReadAllText(worker));
+        }
+        finally { root.Delete(true); }
     }
 
     [TestMethod]

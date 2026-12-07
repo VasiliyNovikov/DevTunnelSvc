@@ -46,8 +46,7 @@ internal sealed class TunnelService : IAsyncDisposable
 
     private Func<Task<string>> ResolveCommand(Request request, CancellationToken ct)
     {
-        if (request.Version != Control.ProtocolVersion)
-            throw new InvalidDataException("Incompatible control protocol.");
+        request.RequireCompatible();
         return request.Command switch
         {
             "login" => () => LoginAsync(request.SignIn, ct),

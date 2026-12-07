@@ -1,22 +1,32 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using DevTunnelSvc.Auth;
+using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 using Microsoft.Win32;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed class WindowsPlatform : IHostPlatform
-{
 #if !WINDOWS_FIXTURE
+internal static class WindowsEntry
+{
     private static Task<int> Main(string[] args)
     {
-        var app = new CliApplication(new WindowsPlatform());
+        var app = new CliApplication(new WindowsPlatform(WindowsServiceRegistration.Find,
+            _ => WindowsPlatform.LaunchAsync(ServiceLifetime.ApplicationExecutable(), info => Process.Start(info)!.Dispose())));
         return app.RunAsync(args, (name, log, queries, stopped) => new TrayIcon(name, log, queries, stopped, app.RequireSingleFileUpdate),
-            TrayUpdateUI.Command(app.GetUpdateInstallation), PowerShellCompletion.Command());
+            [TrayUpdateUI.Command(app.GetUpdateInstallation), PowerShellCompletion.Command(),
+                .. WindowsServiceCommands.Create(ct => app.RunServiceAsync(Console.Error, ct, serveDesktop: true),
+                    ct => WindowsDesktopClient.LaunchAsync(Control.PipeName, InstanceLease.DefaultDirectory, ct),
+                    ct => WindowsDesktopClient.RunAsync(Control.PipeName, InstanceLease.DefaultDirectory, ct),
+                    ct => WindowsScheduledUpdate.ReceiveAsync(Control.PipeName, app.RunScheduledUpdateAsync, ct))]);
     }
+}
 #endif
 
+internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registration, Func<CancellationToken, Task> launchInteractive) : IHostPlatform
+{
     public CredentialProtection Credentials { get; } = new("github.dpapi",
         bytes => ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser),
         bytes => ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser));
@@ -24,11 +34,27 @@ internal sealed class WindowsPlatform : IHostPlatform
     public LoginDesktop Desktop { get; } = new(page => new ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true },
         () => (ProcessStartInfo[])[new(Path.Combine(Environment.SystemDirectory, "clip.exe"))]);
 
-    public bool IsPublished(string executable) => WindowsBundle.IsPublished(executable);
+    public bool IsPublished(string executable)
+    {
+        registration()?.RequireWorker(UpdateWorker.OriginalImage(executable) ?? executable);
+        return WindowsBundle.IsPublished(executable);
+    }
 
-    public bool ProbeBeforeLaunch => true;
-    public Task LaunchServiceAsync(CancellationToken ct) =>
-        LaunchAsync(ServiceLifetime.ApplicationExecutable(), info => Process.Start(info)!.Dispose());
+    public bool ProbeBeforeLaunch => registration() is null;
+    public Task LaunchServiceAsync(CancellationToken ct) => registration() is { } scm ? scm.ChangeAsync(true, ct) : launchInteractive(ct);
+
+    public async Task<string> StopAsync(Func<CancellationToken, Task<string>> stopForeground, CancellationToken ct)
+    {
+        if (registration() is not { } scm) return await stopForeground(ct);
+        await scm.ChangeAsync(false, ct);
+        return "Windows Service stopped.";
+    }
+
+    public void RequireForegroundAllowed()
+    {
+        if (registration() is not null)
+            throw new InvalidOperationException("Windows Service mode is installed. Use 'start' for the service or 'tray' for the desktop client.");
+    }
 
     internal static Task LaunchAsync(string executable, Action<ProcessStartInfo> start)
     {
@@ -42,8 +68,10 @@ internal sealed class WindowsPlatform : IHostPlatform
 
     public Task InstallAsync(string executable, bool refreshOnly, CancellationToken ct)
     {
+        var scm = registration();
+        if (!refreshOnly) scm?.RequireWorker(executable);
         InstallForUser(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify),
-            () => RegisterRunKey(executable, refreshOnly), ct);
+            () => RegisterRunKey(executable, refreshOnly, scm), ct);
         return Task.CompletedTask;
     }
 
@@ -54,21 +82,35 @@ internal sealed class WindowsPlatform : IHostPlatform
         PowerShellCompletion.Install(documents);
     }
 
-    private static void RegisterRunKey(string executable, bool refreshOnly)
+    private static void RegisterRunKey(string executable, bool refreshOnly, WindowsServiceRegistration? registration)
+    {
+        if (registration is not null && !string.Equals(registration.Worker, executable, StringComparison.OrdinalIgnoreCase)) return;
+        WriteRunKey(executable, refreshOnly, registration is not null);
+    }
+
+    private static void WriteRunKey(string executable, bool refreshOnly, bool desktopOnly)
     {
         using var key = refreshOnly ? Registry.CurrentUser.OpenSubKey(RunKey, writable: true) : Registry.CurrentUser.CreateSubKey(RunKey);
         if (key is not null)
             RegisterStartup(executable, refreshOnly, key.GetValue(StartupValue, null, RegistryValueOptions.DoNotExpandEnvironmentNames) as string,
-                (name, value) => key.SetValue(name, value));
+                (name, value) => key.SetValue(name, value), desktopOnly);
     }
 
-    internal static void RegisterStartup(string executable, bool refreshOnly, string? existing, Action<string, string> setValue)
+    internal static void RegisterStartup(string executable, bool refreshOnly, string? existing, Action<string, string> setValue, bool desktopOnly = false)
     {
-        var startup = new StartupCommand($"\"{executable}\"", "start");
+        var startup = new StartupCommand($"\"{executable}\"", desktopOnly ? "tray" : "start");
         if ((!refreshOnly || startup.Owns(existing, StringComparison.OrdinalIgnoreCase)) && existing != startup.CommandLine)
             setValue(StartupValue, startup.CommandLine);
     }
 
-    public ProcessStartInfo AutoUpdateProcess(string executable, string pid) =>
+    internal static ProcessStartInfo AutoUpdateProcess(string executable, string pid) =>
         new(executable, (string[])[AutoUpdates.Worker, pid]) { StartDetached = true };
+
+    public Task LaunchAutoUpdateAsync(string executable, int pid, CancellationToken ct)
+    {
+        if (registration() is null)
+            return AutoUpdateLauncher.LaunchAsync(AutoUpdateProcess(executable, pid.ToString(CultureInfo.InvariantCulture)), ct);
+        var task = WindowsServiceRegistration.NameFor(WindowsServiceRegistration.CurrentUser()) + "-Update";
+        return WindowsScheduledUpdate.LaunchAsync(Control.PipeName, pid, t => WindowsBootService.StartTaskAsync(task, t), ct);
+    }
 }

@@ -3,7 +3,10 @@ using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed record TrayQueries(Func<bool> AutoUpdateEnabled, ReleaseDiscovery Releases, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> ListTunnels);
+internal sealed record TrayQueries(Func<bool> AutoUpdateEnabled, ITrayReleases Releases, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> ListTunnels)
+{
+    internal Func<CancellationToken, Task>? Refresh { get; init; }
+}
 
 internal sealed class TrayLifetime : IDisposable
 {

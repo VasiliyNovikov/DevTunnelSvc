@@ -62,14 +62,17 @@ internal static class UpdateWorker
 
     internal static string InstalledPath(string worker)
     {
-        var directory = new FileInfo(worker).Directory!;
-        if (!directory.Name.StartsWith(Prefix, StringComparison.Ordinal) ||
-            !Guid.TryParseExact(directory.Name.AsSpan(Prefix.Length), "N", out _) || directory.Parent is null)
-            throw new InvalidOperationException("The update worker must run from its private copy.");
-        StateFile.RejectLink(directory.FullName);
-        var installed = Path.Combine(directory.Parent.FullName, Path.GetFileName(worker));
+        var installed = OriginalImage(worker) ?? throw new InvalidOperationException("The update worker must run from its private copy.");
+        StateFile.RejectLink(Path.GetDirectoryName(worker)!);
         VerifyImage(worker, installed);
         return installed;
+    }
+
+    internal static string? OriginalImage(string worker)
+    {
+        var directory = new FileInfo(worker).Directory!;
+        return directory.Name.StartsWith(Prefix, StringComparison.Ordinal) && Guid.TryParseExact(directory.Name.AsSpan(Prefix.Length), "N", out _)
+            && directory.Parent is { } parent ? Path.Combine(parent.FullName, Path.GetFileName(worker)) : null;
     }
 
     internal static void VerifyImage(string worker, string installed)

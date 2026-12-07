@@ -30,14 +30,18 @@ internal sealed class TrayIcon : IDisposable
             using var flyout = new TrayFlyout();
             using var icon = new NotificationArea(flyout, title, tryShowToast, shutdown.Token);
             using var actions = new TrayMenu(pipe, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, icon.NotifyUpToDate, log);
-            icon.MenuRequested += point => flyout.Show(point, () => Popup(actions, shutdown.Token));
+            icon.MenuRequested += async point =>
+            {
+                await actions.RefreshAsync(shutdown.Token);
+                if (!shutdown.IsCancellationRequested) flyout.Show(point, () => Popup(actions, shutdown.Token));
+            };
             initialize(icon, actions, windows);
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var queue = DispatcherQueue.GetForCurrentThread();
             using var stop = shutdown.Token.Register(() => queue.TryEnqueue(() => { flyout.Dismiss(); finished.TrySetResult(); }));
             ready.SetResult();
             await finished.Task;
-            await Task.WhenAll(actions.PendingManage, actions.PendingMappingChange, actions.PendingConfiguration, actions.PendingUpdate);
+            await Task.WhenAll(actions.PendingManage, actions.PendingMappingChange, actions.PendingConfiguration, actions.PendingUpdate, actions.PendingRefresh);
             return 0;
         });
         try { Task.WhenAny(ready.Task, pump).GetAwaiter().GetResult().GetAwaiter().GetResult(); }

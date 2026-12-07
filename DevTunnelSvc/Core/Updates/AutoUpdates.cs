@@ -41,7 +41,7 @@ internal sealed class AutoUpdates : IAsyncDisposable
     internal Task<string> DispatchAsync(Request request, Func<Request, CancellationToken, Task<string>> execute, CancellationToken ct)
     {
         if (request.Command is not (AutoUpdateConsent.Status or AutoUpdateConsent.Enable or AutoUpdateConsent.Disable or Shutdown)) return execute(request, ct);
-        if (request.Version != Control.ProtocolVersion) throw new InvalidDataException("Incompatible control protocol.");
+        request.RequireCompatible();
         ct.ThrowIfCancellationRequested();
         return request.Command switch
         {
