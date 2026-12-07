@@ -98,10 +98,13 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
 
     internal static void RegisterStartup(string executable, bool refreshOnly, string? existing, Action<string, string> setValue, bool desktopOnly = false)
     {
-        var startup = new StartupCommand($"\"{executable}\"", desktopOnly ? "tray" : "start");
+        var startup = SignInCommand(executable, desktopOnly);
         if ((!refreshOnly || startup.Owns(existing, StringComparison.OrdinalIgnoreCase)) && existing != startup.CommandLine)
             setValue(StartupValue, startup.CommandLine);
     }
+
+    private static StartupCommand SignInCommand(string executable, bool desktopOnly) =>
+        new($"\"{executable}\"", desktopOnly ? "tray" : "start");
 
     internal static ProcessStartInfo AutoUpdateProcess(string executable, string pid) =>
         new(executable, (string[])[AutoUpdates.Worker, pid]) { StartDetached = true };
