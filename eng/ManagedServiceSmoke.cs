@@ -34,7 +34,13 @@ internal sealed class ManagedServiceSmoke
         File.Copy(archive, Path.Combine(Feed, "asset.zip"));
         var oldZip = Path.Combine(root, "initial.zip");
         using (var zip = ZipFile.Open(oldZip, ZipArchiveMode.Create)) zip.CreateEntryFromFile(oldImage, "devtunnelsvc.exe");
-        var create = Shell("$p=ConvertTo-SecureString $env:DTS_PASSWORD -AsPlainText -Force; (New-LocalUser -Name $env:DTS_USER -Password $p).SID.Value");
+        var create = Shell("""
+            $p=ConvertTo-SecureString $env:DTS_PASSWORD -AsPlainText -Force
+            $u=New-LocalUser -Name $env:DTS_USER -Password $p
+            $group=Get-LocalGroup -SID 'S-1-5-32-545'
+            if (!(Get-LocalGroupMember $group | Where-Object { $_.SID -eq $u.SID })) { Add-LocalGroupMember $group -Member $u }
+            $u.SID.Value
+            """);
         create.Environment["DTS_PASSWORD"] = password;
         sid = Execute(create);
         try
@@ -48,6 +54,7 @@ internal sealed class ManagedServiceSmoke
                 Execute(new ProcessStartInfo("icacls.exe", [dir, "/grant", $"*{sid}:(OI)(CI)M"]));
                 Install(oldZip);
                 try { Exercise(automatic, archive, rid); }
+                catch { ShowServiceDiagnostic(); throw; }
                 finally
                 {
                     Execute(Shell("Stop-Service -Name $env:DTS_SERVICE -ErrorAction Stop; & $env:DTS_INSTALLER -Account $env:DTS_ACCOUNT -Remove"));
@@ -108,6 +115,13 @@ internal sealed class ManagedServiceSmoke
 
     private bool Running() => Execute(Shell("(Get-Service -Name $env:DTS_SERVICE).Status.ToString()")) == "Running";
 
+    private void ShowServiceDiagnostic()
+    {
+        Console.Error.WriteLine(Execute(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"), ["queryex", Service])));
+        var log = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(ServiceImage))!, "data", "app.log");
+        if (File.Exists(log)) Console.Error.WriteLine(string.Join('\n', File.ReadLines(log).TakeLast(20)));
+    }
+
     private string User(string[] args, bool success = true, string? input = null)
     {
         var dir = Path.GetDirectoryName(client)!;
@@ -122,8 +136,10 @@ internal sealed class ManagedServiceSmoke
 
     private ProcessStartInfo Shell(string command)
     {
-        var p = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+        var psHome = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0");
+        var p = new ProcessStartInfo(Path.Combine(psHome, "powershell.exe"),
             ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; " + command]);
+        p.Environment["PSModulePath"] = Path.Combine(psHome, "Modules");
         p.Environment["DTS_USER"] = user;
         p.Environment["DTS_ACCOUNT"] = Account;
         p.Environment["DTS_SERVICE"] = Service;

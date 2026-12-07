@@ -28,9 +28,9 @@ try
     var archive = Path.Combine(work.FullName, "payload.zip");
     using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
         zip.CreateEntryFromFile(newImage, "devtunnelsvc.exe");
+    if (args is ["--managed-ci"]) ManagedServiceSmoke.Run(oldImage, archive, rid);
     foreach (var scenario in Enum.GetValues<Scenario>())
         TestUpdate(work, scenario, oldImage, newImage, archive, rid);
-    if (args is ["--managed-ci"]) ManagedServiceSmoke.Run(oldImage, archive, rid);
     return 0;
 }
 finally { work.Delete(recursive: true); }
