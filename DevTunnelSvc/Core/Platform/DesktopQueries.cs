@@ -22,8 +22,16 @@ internal sealed class DesktopQueries(ControlPipe name) : ITrayReleases
     internal async Task RefreshAsync(CancellationToken ct)
     {
         status = null;
-        var current = JsonSerializer.Deserialize(await SendAsync(State, ct), StatusJson.Default.DesktopStatus);
-        status = current is { ServicePid: > 0 } ? current : throw new InvalidDataException("Invalid tray status.");
+        // Opening and authenticating the pipe also does synchronous Windows work. Publish
+        // the resulting snapshot back on the caller's dispatcher, not on the I/O thread.
+        status = await Task.Run(() => ReadStatusAsync(ct), ct);
+    }
+
+    private async Task<DesktopStatus> ReadStatusAsync(CancellationToken ct)
+    {
+        var message = await Control.ExchangeAsync(new(State), name.Child("-desktop"), 1500, TimeSpan.FromSeconds(2), ct);
+        var current = JsonSerializer.Deserialize(message, StatusJson.Default.DesktopStatus);
+        return current is { ServicePid: > 0 } ? current : throw new InvalidDataException("Invalid tray status.");
     }
 
     public async Task<string?> CheckAsync(CancellationToken ct)

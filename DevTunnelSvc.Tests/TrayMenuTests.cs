@@ -89,6 +89,25 @@ public sealed class TrayMenuTests
     }
 
     [TestMethod]
+    public async Task PendingMenuRefreshIsSharedAndAFailureCanBeRetriedWithoutOpeningADialog()
+    {
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        var queries = NoQueries with { Refresh = _ => ++reads == 1 ? first.Task : Task.CompletedTask };
+        List<string> events = [];
+        using var menu = Menu("unused", () => Assert.Fail(), dialogs.Add, events.Add, queries);
+        var pending = menu.RefreshAsync(CancellationToken.None);
+        Assert.AreSame(pending, menu.RefreshAsync(CancellationToken.None));
+        first.SetException(new IOException("private service details"));
+        Assert.IsFalse(await pending);
+        Assert.IsEmpty(dialogs);
+        Assert.Contains("IOException", events.Single());
+        Assert.DoesNotContain("private service details", events.Single());
+        Assert.IsTrue(await menu.RefreshAsync(CancellationToken.None));
+        Assert.AreEqual(2, reads);
+    }
+
+    [TestMethod]
     public async Task TrayRequiresTheSameConsentAsTheCliAndOptOutNeedsNoDialog()
     {
         var state = Directory.CreateTempSubdirectory("devtunnel-tray-consent-");

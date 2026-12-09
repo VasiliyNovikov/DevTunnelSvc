@@ -38,17 +38,18 @@ internal sealed class DemoState(string scenario)
             _ => scenario == "offline" ? throw new IOException("Demo cloud is offline.") : Task.FromResult<IReadOnlyList<TunnelSummary>>(Cloud));
         var controls = ControlServer.RunAsync(pipe, Dispatch, TextWriter.Null, _ => { }, lifetime.Token);
         var server = DesktopQueries.ServeAsync(pipe, local, controls, TextWriter.Null, _ => { }, lifetime);
-        var queries = new DesktopQueries(pipe).Queries;
+        var firstReply = args is ["--test"] ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
         var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
+            var queries = await MenuQueriesAsync(firstReply, local.Releases, lifetime.Token);
             using var tray = new DevTunnelSvc.Platform.TrayIcon(pipe, Console.WriteLine, queries, stopped.SetResult,
                 "DevTunnelSvc Demo", StartUpdate, ShellIconData.TryShowToast, (icon, actions, windows) =>
                 {
                     if (args is not ["--test"]) icon.Show();
                     DispatcherQueue.GetForCurrentThread().TryEnqueue(async () =>
                     {
-                        try { await DemoUI.OpenAsync(args, actions, windows, icon, lifetime.Token); }
+                        try { await DemoUI.OpenAsync(args, actions, windows, icon, firstReply, lifetime.Token); }
                         catch (Exception ex)
                         {
                             stopped.TrySetResult(ex);
@@ -61,6 +62,14 @@ internal sealed class DemoState(string scenario)
             return 0;
         }
         finally { await lifetime.CancelAsync(); await server; }
+    }
+
+    private async Task<TrayQueries> MenuQueriesAsync(TaskCompletionSource? firstReply, ITrayReleases releases, CancellationToken ct)
+    {
+        var remote = new DesktopQueries(pipe);
+        if (firstReply is null) return remote.Queries;
+        await releases.CheckAsync(ct);
+        return remote.Queries with { Refresh = async token => { await firstReply.Task.WaitAsync(token); await remote.RefreshAsync(token); } };
     }
 
     private Task<string> Dispatch(Request request, CancellationToken ct)
@@ -114,9 +123,9 @@ internal static class DemoUpdate
 
 internal static class DemoUI
 {
-    internal static async Task OpenAsync(string[] args, TrayMenu menu, TrayWindows windows, NotificationArea icon, CancellationToken ct)
+    internal static async Task OpenAsync(string[] args, TrayMenu menu, TrayWindows windows, NotificationArea icon, TaskCompletionSource? firstReply, CancellationToken ct)
     {
-        if (args is ["--test"]) await OpenFromTrayMenu(menu, windows, icon);
+        if (firstReply is not null) await OpenFromTrayMenu(menu, windows, icon, firstReply);
         else await menu.SelectAsync(TrayMenu.Command.Manage, ct);
         var view = windows.Manage ?? throw new InvalidOperationException("No Manage window.");
         view.Title = "DevTunnelSvc Demo - synthetic tunnels";
@@ -138,17 +147,16 @@ internal static class DemoUI
         {
             await DemoTheme.CheckAsync(view, icon);
             await CheckMappings(root);
-            await CheckMenu(menu, ct);
+            await CheckMenu(menu, icon, ct);
             Console.WriteLine("Isolated WinUI tray passed.");
         }
         await menu.SelectAsync(TrayMenu.Command.Exit, ct);
     }
 
-    private static async Task OpenFromTrayMenu(TrayMenu menu, TrayWindows windows, NotificationArea icon)
+    private static async Task OpenFromTrayMenu(TrayMenu menu, TrayWindows windows, NotificationArea icon, TaskCompletionSource firstReply)
     {
         var flyout = icon.Flyout;
-        DemoCapture.ActivateTray(icon, 100, 100, keyboard: false);
-        await DemoCapture.PresenterAsync(flyout);
+        await CheckDelayedMenuAsync(icon, firstReply);
         var popup = flyout.Current!;
         Require(popup.ReadLocalValue(MenuFlyout.MenuFlyoutPresenterStyleProperty) == DependencyProperty.UnsetValue,
             "The tray menu overrides WinUI's default presenter style.");
@@ -159,6 +167,28 @@ internal static class DemoUI
         ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
         await WaitFor(() => windows.Manage is not null && menu.PendingManage.IsCompleted && flyout.Current is null,
             "The tray menu did not open Manage and dismiss.");
+    }
+
+    private static async Task CheckDelayedMenuAsync(NotificationArea icon, TaskCompletionSource firstReply)
+    {
+        var flyout = icon.Flyout;
+        var firstClick = Stopwatch.StartNew();
+        DemoCapture.ActivateTray(icon, 100, 100, keyboard: false);
+        await DemoCapture.PresenterAsync(flyout);
+        Console.WriteLine($"First notification-area menu visible in {firstClick.ElapsedMilliseconds} ms.");
+        var popup = flyout.Current!;
+        var commands = popup.Items.OfType<MenuFlyoutItem>().ToArray();
+        var automatic = popup.Items.OfType<ToggleMenuFlyoutItem>().Single();
+        var update = commands.Single(item => item.AccessKey == "U");
+        Require(commands.Where(item => item.Text is "Manage" or "About" or "Exit").All(item => item.IsEnabled) && !automatic.IsEnabled && !update.IsEnabled,
+            "The menu must allow local actions without guessing the service's auto-update setting.");
+        flyout.Dismiss();
+        await WaitFor(() => flyout.Current is null, "A pending refresh prevented dismissal.");
+        DemoCapture.ActivateTray(icon, 100, 100, keyboard: true);
+        await DemoCapture.PresenterAsync(flyout);
+        firstReply.SetResult();
+        await WaitFor(() => automatic.IsEnabled && update.IsEnabled && update.Text == "Update to v99.0.0",
+            "The open menu did not reflect the service reply.");
     }
 
     private static async Task CheckMappings(FrameworkElement root)
@@ -180,12 +210,14 @@ internal static class DemoUI
         Require(mappingsList.Items.Count == 3, "Disconnect did not refresh the table.");
     }
 
-    private static async Task CheckMenu(TrayMenu menu, CancellationToken ct)
+    private static async Task CheckMenu(TrayMenu menu, NotificationArea icon, CancellationToken ct)
     {
         await menu.ConfigureAutoUpdateAsync(true, (question, _) => Task.FromResult(question == AutoUpdateConsent.Question), ct);
-        await menu.RefreshAsync(ct);
-        var popup = TrayPopup.Create(menu, ct);
-        Require(popup.Items.OfType<ToggleMenuFlyoutItem>().Any(item => item.IsChecked && item.Text == "Auto-update"), "Menu consent state missing.");
+        DemoCapture.ActivateTray(icon, 100, 100, keyboard: true);
+        await DemoCapture.PresenterAsync(icon.Flyout);
+        var automatic = icon.Flyout.Menu.Items.OfType<ToggleMenuFlyoutItem>().Single();
+        await WaitFor(() => automatic.IsEnabled && automatic.IsChecked, "Menu consent state missing on reopen.");
+        icon.Flyout.Dismiss();
         await menu.ConfigureAutoUpdateAsync(false, (_, _) => throw new InvalidOperationException("Opt-out prompted."), ct);
         await menu.RefreshAsync(ct);
         await menu.SelectAsync(TrayMenu.Command.About, ct);

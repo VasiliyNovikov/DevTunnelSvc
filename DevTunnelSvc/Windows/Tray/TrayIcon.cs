@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Drawing;
 using DevTunnelSvc.Service;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Controls;
@@ -30,11 +31,8 @@ internal sealed class TrayIcon : IDisposable
             using var flyout = new TrayFlyout();
             using var icon = new NotificationArea(flyout, title, tryShowToast, shutdown.Token);
             using var actions = new TrayMenu(pipe, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, icon.NotifyUpToDate, log);
-            icon.MenuRequested += async point =>
-            {
-                await actions.RefreshAsync(shutdown.Token);
-                if (!shutdown.IsCancellationRequested) flyout.Show(point, () => TrayPopup.Create(actions, shutdown.Token));
-            };
+            var popup = new TrayPopup(flyout, actions, shutdown.Token);
+            icon.MenuRequested += popup.Show;
             initialize(icon, actions, windows);
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var queue = DispatcherQueue.GetForCurrentThread();
@@ -66,44 +64,82 @@ internal sealed class TrayIcon : IDisposable
     }
 }
 
-internal static class TrayPopup
+internal sealed class TrayPopup
 {
-    internal static MenuFlyout Create(TrayMenu actions, CancellationToken token)
+    private readonly TrayFlyout flyout;
+    private readonly TrayMenu actions;
+    private readonly CancellationToken token;
+    private readonly MenuFlyoutItem manage, update;
+    private readonly ToggleMenuFlyoutItem automatic;
+    private readonly SymbolIcon updateIcon = new(Symbol.Refresh);
+    private string? selectedTag;
+    private bool autoEnabled;
+    private long opening;
+
+    internal TrayPopup(TrayFlyout flyout, TrayMenu actions, CancellationToken token)
     {
-        static MenuFlyoutItem Item(string text, string key, IconElement icon, Func<Task> click, bool enabled = true)
-        {
-            var item = new MenuFlyoutItem { Text = text, AccessKey = key, Icon = icon, IsEnabled = enabled };
-            item.Click += async (_, _) => await click();
-            return item;
-        }
-        const string infoGlyph = "\uE946";
-        var tag = actions.AvailableTag;
-        var (updateText, updateSymbol) = tag is null ? ("Check for updates", Symbol.Refresh) : ($"Update to {tag}", Symbol.Download);
-        var automatic = actions.AutoUpdateEnabled;
-        var optIn = new ToggleMenuFlyoutItem
-        {
-            Text = "Auto-update",
-            AccessKey = "D",
-            Icon = new SymbolIcon(Symbol.Sync),
-            IsChecked = automatic,
-            IsEnabled = actions.PendingConfiguration.IsCompleted
-        };
-        optIn.Click += async (_, _) => await actions.ConfigureAutoUpdateAsync(!automatic,
+        this.flyout = flyout;
+        this.actions = actions;
+        this.token = token;
+        manage = Item("Manage", "M", new SymbolIcon(Symbol.Setting), () => actions.SelectAsync(TrayMenu.Command.Manage, token));
+        update = Item("Check for updates", "U", updateIcon, () => actions.SelectUpdateAsync(selectedTag, token));
+        automatic = new() { Text = "Auto-update", AccessKey = "D", Icon = new SymbolIcon(Symbol.Sync) };
+        automatic.Click += async (_, _) => await actions.ConfigureAutoUpdateAsync(!autoEnabled,
             (text, ct) => TrayDialog.PromptAsync(new("DevTunnelSvc Auto-update", text), "Enable", ct), token);
-        return new MenuFlyout
-        {
-            Items =
-            {
-                Item("Manage", "M", new SymbolIcon(Symbol.Setting), () => actions.SelectAsync(TrayMenu.Command.Manage, token), actions.CanOpenManage),
-                Item(updateText, "U", new SymbolIcon(updateSymbol), () => actions.SelectUpdateAsync(tag, token), !actions.Updating && actions.PendingUpdate.IsCompleted),
-                optIn,
-                Item("About", "A", new FontIcon { Glyph = infoGlyph }, () => actions.SelectAsync(TrayMenu.Command.About, token)),
-                new MenuFlyoutSeparator(),
-                Item("Exit", "X", new SymbolIcon(Symbol.Cancel), () => actions.SelectAsync(TrayMenu.Command.Exit, token))
-            }
-        };
+        var items = flyout.Menu.Items;
+        items.Add(manage);
+        items.Add(update);
+        items.Add(automatic);
+        items.Add(Item("About", "A", new FontIcon { Glyph = "\uE946" }, () => actions.SelectAsync(TrayMenu.Command.About, token)));
+        items.Add(new MenuFlyoutSeparator());
+        items.Add(Item("Exit", "X", new SymbolIcon(Symbol.Cancel), () => actions.SelectAsync(TrayMenu.Command.Exit, token)));
+        if (actions.NeedsRefresh) flyout.Menu.Opened += async (_, _) => await RefreshOpenMenuAsync();
     }
 
+    private static MenuFlyoutItem Item(string text, string key, IconElement icon, Func<Task> click)
+    {
+        var item = new MenuFlyoutItem { Text = text, AccessKey = key, Icon = icon };
+        item.Click += async (_, _) => await click();
+        return item;
+    }
+
+    internal void Show(Point point)
+    {
+        if (flyout.Current is not null) return;
+        opening++;
+        manage.IsEnabled = actions.CanOpenManage;
+        if (actions.NeedsRefresh) DisableUpdates("Reading service status...");
+        else ApplyUpdateState();
+        flyout.Show(point);
+    }
+
+    private async Task RefreshOpenMenuAsync()
+    {
+        var requested = opening;
+        if (token.IsCancellationRequested) return;
+        var ready = await actions.RefreshAsync(token);
+        if (!StillOpen(requested)) return;
+        if (ready) ApplyUpdateState();
+        else DisableUpdates("Service status unavailable");
+    }
+
+    private bool StillOpen(long requested) => requested == opening && flyout.Current is not null && !token.IsCancellationRequested;
+
+    private void DisableUpdates(string reason)
+    {
+        update.Text = reason;
+        update.IsEnabled = automatic.IsEnabled = false;
+    }
+
+    private void ApplyUpdateState()
+    {
+        selectedTag = actions.AvailableTag;
+        (update.Text, updateIcon.Symbol) = selectedTag is null ? ("Check for updates", Symbol.Refresh) : ($"Update to {selectedTag}", Symbol.Download);
+        update.IsEnabled = !actions.Updating && actions.PendingUpdate.IsCompleted;
+        autoEnabled = actions.AutoUpdateEnabled;
+        automatic.IsChecked = autoEnabled;
+        automatic.IsEnabled = actions.PendingConfiguration.IsCompleted;
+    }
 }
 
 internal sealed class TrayWindows : IDisposable

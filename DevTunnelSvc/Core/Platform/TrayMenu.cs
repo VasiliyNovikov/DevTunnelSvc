@@ -34,10 +34,12 @@ internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries qu
     internal bool CanOpenManage => PendingManage.IsCompleted && PendingMappingChange.IsCompleted;
     internal Task PendingConfiguration { get; private set; } = Task.CompletedTask;
     internal Task PendingUpdate { get; private set; } = Task.CompletedTask;
-    internal Task PendingRefresh { get; private set; } = Task.CompletedTask;
-    internal Task RefreshAsync(CancellationToken ct)
+    internal bool NeedsRefresh => queries.Refresh is not null;
+    internal Task<bool> PendingRefresh { get; private set; } = Task.FromResult(true);
+    internal Task<bool> RefreshAsync(CancellationToken ct)
     {
-        if (PendingRefresh.IsCompleted && queries.Refresh is { } refresh) PendingRefresh = WithFeedbackAsync(() => refresh(ct), ct);
+        if (PendingRefresh.IsCompleted && queries.Refresh is { } refresh)
+            PendingRefresh = WithFeedbackAsync(() => refresh(ct), ct, showError: false);
         return PendingRefresh;
     }
 
@@ -67,7 +69,7 @@ internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries qu
         }, ct);
     }
 
-    private Task ExecuteAsync(Command command, CancellationToken ct) => WithFeedbackAsync(async () =>
+    private Task<bool> ExecuteAsync(Command command, CancellationToken ct) => WithFeedbackAsync(async () =>
     {
         writeEvent($"Tray menu: {command}.");
         switch (command)
@@ -105,15 +107,16 @@ internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries qu
         }, token);
     }
 
-    private async Task WithFeedbackAsync(Func<Task> action, CancellationToken ct)
+    private async Task<bool> WithFeedbackAsync(Func<Task> action, CancellationToken ct, bool showError = true)
     {
-        try { await action(); }
+        try { await action(); return true; }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { /* The tray is closing. */ }
         catch (Exception ex) when (IsMenuFailure(ex))
         {
             writeEvent($"Tray menu failed: {AppLog.ErrorCode(ex)}");
-            if (!ct.IsCancellationRequested) show(new("DevTunnelSvc", AppLog.Detail(ex), Scrollable: true));
+            if (showError && !ct.IsCancellationRequested) show(new("DevTunnelSvc", AppLog.Detail(ex), Scrollable: true));
         }
+        return false;
     }
 
     private static bool IsMenuFailure(Exception ex) => ex is Win32Exception or IOException or HttpRequestException or

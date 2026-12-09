@@ -12,6 +12,7 @@ internal sealed partial class TrayFlyout : IDisposable
 {
     private readonly Grid anchor = new();
     private readonly Window window;
+    internal MenuFlyout Menu { get; } = new() { ShouldConstrainToRootBounds = false };
     internal MenuFlyout? Current { get; private set; }
     internal nint Handle => WinRT.Interop.WindowNative.GetWindowHandle(window);
 
@@ -29,20 +30,18 @@ internal sealed partial class TrayFlyout : IDisposable
         window.AppWindow.IsShownInSwitchers = false;
         anchor.Loaded += (_, _) => ShowAtAnchor();
         window.Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) Dismiss(); };
-    }
-
-    internal void Show(Point point, Func<MenuFlyout> create)
-    {
-        if (Current is not null) return;
-        var menu = create();
-        Current = menu;
-        menu.ShouldConstrainToRootBounds = false;
-        menu.Closed += (_, _) =>
+        Menu.Closed += (_, _) =>
         {
-            if (Current != menu) return;
+            if (Current is null) return;
             Current = null;
             window.AppWindow.Hide();
         };
+    }
+
+    internal void Show(Point point)
+    {
+        if (Current is not null) return;
+        Current = Menu;
         window.AppWindow.MoveAndResize(new RectInt32(point.X, point.Y, 1, 1));
         window.Activate();
         _ = SetForegroundWindow(Handle);
