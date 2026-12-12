@@ -37,7 +37,7 @@ internal sealed class DemoState(string scenario)
         var server = ControlServer.RunAsync(pipe, Dispatch, TextWriter.Null, _ => { }, lifetime.Token);
         var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var queries = new TrayQueries(() => autoUpdate, new(_ => Task.FromResult<ReleaseInfo?>(scenario == "current" ? null : new("v99.0.0", []))),
-            _ => scenario == "offline" ? throw new IOException("Demo cloud is offline.") : Task.FromResult<IReadOnlyList<TunnelSummary>>(Cloud));
+            _ => scenario == "offline" ? throw new IOException("Demo cloud is offline.") : Task.FromResult(new TunnelListing(Cloud)));
         try
         {
             using var tray = new DevTunnelSvc.Platform.TrayIcon(pipe, Console.WriteLine, queries, stopped.SetResult,

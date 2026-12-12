@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > This repository is **100% vibe-coded**.
 
-DevTunnelSvc forwards TCP traffic through private Microsoft Dev Tunnels on Windows and Linux. A per-user service keeps tunnels running after you close the CLI.
+DevTunnelSvc forwards TCP traffic through private Microsoft Dev Tunnels or your own OpenSSH relay on Windows and Linux. A per-user service keeps tunnels running after you close the CLI.
 
 ## Install
 
@@ -64,7 +64,7 @@ devtunnelsvc connect TUNNEL:8080
 
 Connect to `localhost:8080` on the client to reach the host app. Both commands use the tunnel port locally by default. Append `:LOCAL_PORT` to `TUNNEL:PORT` only if the host target or client listener needs a different port. The client listens only on loopback and maps each tunnel port once; an occupied listen port is an error.
 
-`devtunnelsvc list` shows cloud tunnels, connection counts, UTC expiration and registered ports (`-` means unreported). `devtunnelsvc status` shows local mappings, including those still restoring.
+`devtunnelsvc list` shows available tunnels, connection counts, UTC expiration and registered ports (`-` means unreported). `devtunnelsvc status` shows local mappings, including those still restoring.
 
 <details>
 <summary>Choosing a region, setting a protocol, or hosting multiple ports</summary>
@@ -74,6 +74,64 @@ Connect to `localhost:8080` on the client to reach the host app. Both commands u
 - **Multiple ports:** Run `host` once per tunnel port, each with its own target. Ports share a host connection; removing one leaves the others up. If that connection drops, the service restores the routes together without displacing another reported active host.
 
 </details>
+
+### Use your own SSH relay
+
+Use a Linux OpenSSH server with SFTP and Unix-socket forwarding. No DevTunnelSvc installation or GitHub login is needed on the relay. Register the **same SSH account** on the host and client; use the same local server name (`lab` below) to see identical tunnel IDs. Each machine can use its own key; only its **public** key goes on the server. First verify the server's host-key fingerprint with its administrator and add the verified key to the user's `~/.ssh/known_hosts` on **each** machine. Unknown or changed host keys are rejected, including during automatic recovery.
+
+For SSH-only use on the host and client, [download the binary](#manual-download), then run `devtunnelsvc install` and `devtunnelsvc start`. Unlike the bootstrap scripts, these commands don't start a GitHub sign-in.
+
+```shell
+# On each machine; defaults to SSH port 22 and ~/.ssh/id_rsa
+devtunnelsvc server add lab tunnel@relay.example.net
+# Alternatively, register with an explicit identity and SSH port:
+# devtunnelsvc server add lab tunnel@relay.example.net --key ~/.ssh/lab_ed25519 --port 2222
+
+# Host: create a named tunnel in the shared catalog, then publish the application on port 3000
+devtunnelsvc create web --server lab
+devtunnelsvc host ssh/lab/web:8080:3000
+
+# Client: discover the published port and forward local port 5000 to it
+devtunnelsvc list
+devtunnelsvc connect ssh/lab/web:8080:5000
+```
+
+`list` and the Windows **Manage** dialog show the same shared names and ports even when signed out of GitHub. `list --server lab` queries just that relay. `status`, `unhost`, `disconnect`, and `delete` use the same commands as Microsoft tunnels. SSH forwards raw TCP only: HTTP and HTTPS applications work, but there is no public web-forwarding URL or `--protocol http|https` setting. SSH does not report cloud connection counts or expiration. `server list` shows local registrations; `server remove lab` forgets only the local registration after its mappings are removed. `logout` forgets mappings, not registered servers or SSH key files.
+
+Use an OpenSSH-format private key readable by the service user without a passphrase prompt. If your usual key requires a prompt, use a dedicated relay key rather than removing its protection. No password, agent fallback, or key copying is used. DevTunnelSvc saves the registration and key **path**, not the key material.
+
+Named tunnels live in the SSH account's private `~/.devtunnelsvc` directory. Each logical port points to a private Unix socket, so two tunnels can both have port `8080` without opening a TCP port on the relay. All machines authorized as that Unix account share the catalog and its permissions; use separate accounts for separate trust groups.
+
+#### Set up the relay with a coding agent
+
+Give this prompt to an agent with administrative access to the **relay**, substituting your account and public keys:
+
+```text
+Configure this Linux OpenSSH server as a DevTunnelSvc relay. Use a dedicated, non-sudo Unix account
+with a short home path. Ask me for the host and client PUBLIC keys only; never request private keys,
+passwords, or tokens. Install those public keys in its authorized_keys with appropriate ownership
+and permissions; the account needs a writable home and a private ~/.devtunnelsvc directory (0700).
+
+Keep my current admin session open. Back up the configuration and preserve all other users' policies.
+Ensure the global sftp subsystem is available (don't add a duplicate). Under Match User for the
+relay account, require AuthenticationMethods publickey and PubkeyAuthentication yes, disable password
+and keyboard-interactive authentication, and use ForceCommand internal-sftp. Allow at least one
+session for SFTP. Set AllowStreamLocalForwarding yes, StreamLocalBindUnlink yes and StreamLocalBindMask
+0177. Keep GatewayPorts no. Stock OpenSSH also gates socket forwarding on AllowTcpForwarding yes;
+scope this to the dedicated account, never the whole server. Its key holders must be trusted to
+forward to services reachable by that account. If that is not acceptable, use an isolated relay.
+Disable agent and X11 forwarding, tunnels, user RC files and PTYs. Do not use DisableForwarding yes,
+MaxSessions 0, or an authorized_keys option that disables forwarding: these also block socket
+forwarding or SFTP. Expose only the existing SSH port; do not open application ports in the firewall.
+
+Validate with sshd -t and sshd -T -C for BOTH the relay and admin accounts before reloading sshd.
+Show me the relay host public key and its SHA256 fingerprint so I can verify it out of band and enroll
+it in known_hosts on each machine (use [hostname]:port for a non-default SSH port). Don't ask clients
+to disable host-key checking. Verify SFTP and the documented host/list/connect example before closing
+the admin session. If any step would change admin access, stop instead of applying it.
+```
+
+An unclean disconnect can leave a published port reserved for its original registration. Restarting that host reclaims its socket. If the host is permanently lost, verify it is stopped before an administrator removes that port's symlink from the remote tunnel directory. `delete` never recursively removes another machine's published ports.
 
 ## Saved sign-in
 
@@ -96,7 +154,7 @@ Successful mappings are saved separately from credentials in the per-user `DevTu
 | `run` | Run in the foreground for diagnostics. |
 | `unhost TUNNEL:PORT` | Close connections and forget only the host mapping. |
 | `disconnect TUNNEL:PORT` | Close connections and forget only the client mapping. |
-| `delete TUNNEL` | Delete the cloud tunnel. |
+| `delete TUNNEL` | Delete the tunnel from its provider. Unhost all published ports before deleting an SSH tunnel. |
 
 For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` prefix from `status` is optional.
 

@@ -12,12 +12,17 @@ namespace DevTunnelSvc.Service;
 
 internal sealed record Request(string Command, string? Tunnel = null, int TunnelPort = 0, int LocalPort = 0,
     GitHubCredential? SignIn = null, int Version = Control.ProtocolVersion, int? ServicePid = null, string? Region = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Server = null)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SshRegistration? Registration { get; init; }
+
     // Older services identified clients by listen port. Never let one disconnect the wrong mapping.
     internal static Request RemoveMapping(bool host, string reference) =>
         new(host ? "unhost" : "disconnect-tunnel-port", Mapping.NameOf(host, reference));
 }
+internal sealed record SshRegistration(string Name, string Destination, int Port, string? Key);
 internal sealed record Reply(bool Success, string Message, int Version = Control.ProtocolVersion);
 
 [JsonSerializable(typeof(Request))]
@@ -62,9 +67,19 @@ internal static class Control
         return JsonSerializer.Deserialize(body, type) ?? throw new InvalidDataException("Empty control message.");
     }
 
-    internal static async Task WriteAsync<T>(Stream stream, T value, JsonTypeInfo<T> type, CancellationToken ct)
+    internal static Task WriteAsync<T>(Stream stream, T value, JsonTypeInfo<T> type, CancellationToken ct) =>
+        WriteFrameAsync(stream, JsonSerializer.SerializeToUtf8Bytes(value, type), ct);
+
+    internal static Task WriteReplyAsync(Stream stream, Reply reply, CancellationToken ct)
     {
-        var body = JsonSerializer.SerializeToUtf8Bytes(value, type);
+        var body = JsonSerializer.SerializeToUtf8Bytes(reply, ControlJson.Default.Reply);
+        if (body.Length > MaxFrame)
+            return WriteAsync(stream, new Reply(false, "Service result exceeds the control message size limit. For catalogs, try 'list --server NAME'."), ControlJson.Default.Reply, ct);
+        return WriteFrameAsync(stream, body, ct);
+    }
+
+    private static async Task WriteFrameAsync(Stream stream, byte[] body, CancellationToken ct)
+    {
         if (body.Length > MaxFrame)
             throw new InvalidDataException("Control message is too large.");
         var header = new byte[sizeof(int)];

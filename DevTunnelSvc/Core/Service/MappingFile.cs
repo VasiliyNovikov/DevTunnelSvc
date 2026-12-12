@@ -21,6 +21,7 @@ internal sealed record SavedMappings(int Version, SavedMapping[] Mappings);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(SavedMappings))]
+[JsonSerializable(typeof(ServerRegistrations))]
 internal sealed partial class MappingJson : JsonSerializerContext;
 
 internal sealed class MappingFile(string stateDirectory)
@@ -31,13 +32,10 @@ internal sealed class MappingFile(string stateDirectory)
     internal Mapping[] Read()
     {
         StateFile.EnsureDirectory(stateDirectory);
-        StateFile.RejectLink(path);
         try
         {
-            using var file = StateFile.OpenSnapshot(path);
-            StateFile.RequirePrivateFile(file, "Saved mappings must have mode 0600.");
-            if (file.Length > MaxBytes) throw new InvalidDataException("Saved mappings exceed the storage limit.");
-            return Decode(JsonSerializer.Deserialize(file, MappingJson.Default.SavedMappings));
+            return Decode(StateFile.ReadPrivateJson(path, MappingJson.Default.SavedMappings, MaxBytes,
+                "Saved mappings must have mode 0600.", "Saved mappings exceed the storage limit."));
         }
         catch (FileNotFoundException) { return []; }
         catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidDataException)

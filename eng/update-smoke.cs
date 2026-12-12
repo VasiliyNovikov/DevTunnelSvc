@@ -57,7 +57,7 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
         var background = new AutoUpdateActions(new CliApplication(platform).RequireSingleFileUpdate,
             t => new ReleaseUpdate(http).FindNewerAsync(CliApplication.Version, t),
             (pid, t) => AutoUpdateLauncher.LaunchAsync(platform.AutoUpdateProcess(image, pid.ToString(CultureInfo.InvariantCulture)), t), Task.Delay);
-        await ServiceLifetime.RunAsync(log, pipe, state, background, platform.Credentials, lifetime.Token, SmokeTray.RecordNotifications(state));
+        await ServiceLifetime.RunAsync(log, pipe, state, state, background, platform.Credentials, lifetime.Token, SmokeTray.RecordNotifications(state));
     }
 }
 

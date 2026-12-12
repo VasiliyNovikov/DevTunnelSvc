@@ -2,9 +2,10 @@ using System.Text.Json.Serialization;
 
 namespace DevTunnelSvc.Service;
 
-internal sealed record LocalStatus(bool SignedIn, LocalMappingStatus[] Mappings)
+internal sealed record LocalStatus(bool SignedIn, LocalMappingStatus[] Mappings, bool HasSshServers = false)
 {
     internal const string Command = "status-details";
+    [JsonIgnore] internal bool CanList => SignedIn || HasSshServers;
 }
 
 internal sealed record LocalMappingStatus(bool Host, string Tunnel, int TunnelPort, int LocalPort, string State)

@@ -23,9 +23,25 @@ public sealed class TrayMenuTests
 
     private static Task ClickManage(TrayMenu menu, CancellationToken ct) => menu.SelectAsync(TrayMenu.Command.Manage, ct);
 
+    [TestMethod]
+    public async Task ManageShowsTheSharedSshCatalogWhileSignedOutOfGitHub()
+    {
+        using var pipe = new TestPipe(5);
+        using var server = pipe.Listen();
+        var tunnel = new TunnelSummary("ssh/lab/sample", null, null, null, [8080]);
+        var reader = new TrayStatusReader(pipe.Name, _ => Task.FromResult(new TunnelListing([tunnel], "Other relay offline.")), _ => { });
+        var result = new TaskCompletionSource<(TunnelSummary, string?)>();
+        var open = reader.ShowAsync(_ => new((rows, warning) => result.SetResult((rows.Single(), warning)), CancellationToken.None), pipe.Token);
+        Assert.AreEqual(LocalStatus.Command, (await pipe.ReadRequestAsync(server)).Command);
+        var report = new LocalStatus(false, [], HasSshServers: true);
+        await Control.WriteAsync(server, new Reply(true, JsonSerializer.Serialize(report, StatusJson.Default.LocalStatus)), ControlJson.Default.Reply, pipe.Token);
+        await open;
+        Assert.AreEqual((tunnel, "Other relay offline."), await result.Task.WaitAsync(pipe.Token));
+    }
+
     private TrayMenu ManageMenu(TestPipe pipe, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> list,
         Func<LocalStatus, TrayMappingChange, TrayStatusTarget> open) =>
-        Menu(pipe.Name, () => Assert.Fail("Unexpected tray exit."), dialogs.Add, _ => { }, NoQueries with { ListTunnels = list }, open);
+        Menu(pipe.Name, () => Assert.Fail("Unexpected tray exit."), dialogs.Add, _ => { }, NoQueries with { ListTunnels = async ct => new(await list(ct)) }, open);
 
     [TestMethod]
     public async Task StatusProbeDiscardsLargeOutputAndReturnsTheInstalledClisExitCode()
@@ -63,7 +79,7 @@ public sealed class TrayMenuTests
         var state = Directory.CreateTempSubdirectory("devtunnel-tray-consent-");
         using var pipe = new TestPipe(8);
         var actions = Cli.NoBackgroundUpdates with { RequireSupported = () => { }, FindNewer = _ => Task.FromResult<ReleaseInfo?>(null) };
-        var server = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, state.FullName, actions, Cli.Credentials, pipe.Token);
+        var server = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, state.FullName, state.FullName, actions, Cli.Credentials, pipe.Token);
         try
         {
             using var menu = Menu(pipe.Name, () => Assert.Fail(), _ => Assert.Fail(), _ => { });
@@ -191,7 +207,7 @@ public sealed class TrayMenuTests
             reading.SetResult();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
             finally { cancelled = ct.IsCancellationRequested; }
-            return [];
+            return new([]);
         }
         };
         var opened = false;

@@ -61,7 +61,7 @@ internal sealed class TrayMenu(string pipeName, Action exit, TrayQueries queries
                     local => openManage(local, (request, refresh, closed) => SubmitMappingChange(request, refresh, closed, ct)), ct);
                 break;
             case Command.About:
-                show(new("About DevTunnelSvc", $"DevTunnelSvc {CliApplication.Version}\r\n\r\nHosts and forwards Microsoft Dev Tunnels for your Windows user."));
+                show(new("About DevTunnelSvc", $"DevTunnelSvc {CliApplication.Version}\r\n\r\nHosts and forwards Microsoft Dev Tunnels and custom SSH tunnels for your Windows user."));
                 break;
             case Command.Exit:
                 exit();

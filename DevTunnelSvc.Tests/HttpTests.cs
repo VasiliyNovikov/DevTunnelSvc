@@ -540,7 +540,7 @@ public sealed class HttpTests
         var asset = Package(replacement);
         var digest = validDigest ? Digest(asset) : "sha256:invalid";
         using var http = ReleaseClient(() => Metadata("v2.0.0", asset, digest), _ => Download(asset));
-        var server = force ? ServiceLifetime.RunAsync(TextWriter.Null, pipe, state, Cli.NoBackgroundUpdates, Cli.Credentials, limit.Token) : Task.CompletedTask;
+        var server = force ? ServiceLifetime.RunAsync(TextWriter.Null, pipe, state, state, Cli.NoBackgroundUpdates, Cli.Credentials, limit.Token) : Task.CompletedTask;
         try
         {
             File.WriteAllText(installed, "original");

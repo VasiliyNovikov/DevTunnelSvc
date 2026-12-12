@@ -6,23 +6,23 @@ namespace DevTunnelSvc.Platform;
 
 internal sealed record TrayStatusTarget(Action<IReadOnlyList<TunnelSummary>, string?> SetTunnels, CancellationToken Closed);
 
-internal sealed class TrayStatusReader(string pipeName, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> listTunnels, Action<string> writeEvent)
+internal sealed class TrayStatusReader(string pipeName, Func<CancellationToken, Task<TunnelListing>> listTunnels, Action<string> writeEvent)
 {
     internal async Task ShowAsync(Func<LocalStatus, TrayStatusTarget> open, CancellationToken ct)
     {
         var local = await ReadLocalAsync(pipeName, ct);
         ct.ThrowIfCancellationRequested();
         var view = open(local);
-        if (!local.SignedIn) return;
+        if (!local.CanList) return;
 
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, view.Closed);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
-        IReadOnlyList<TunnelSummary> tunnels;
+        TunnelListing listing;
         try
         {
             // The management query must not monopolize either the STA or the serialized control pipe.
-            tunnels = await Task.Run(() => listTunnels(deadline.Token), deadline.Token);
+            listing = await Task.Run(() => listTunnels(deadline.Token), deadline.Token);
         }
         catch (Exception ex)
         {
@@ -32,7 +32,7 @@ internal sealed class TrayStatusReader(string pipeName, Func<CancellationToken, 
             view.SetTunnels([], $"Could not list tunnels: {reason}");
             return;
         }
-        if (!lifetime.IsCancellationRequested) view.SetTunnels(tunnels, null);
+        if (!lifetime.IsCancellationRequested) view.SetTunnels(listing.Tunnels, listing.Error);
     }
 
     internal static async Task<LocalStatus> ReadLocalAsync(string pipeName, CancellationToken ct)

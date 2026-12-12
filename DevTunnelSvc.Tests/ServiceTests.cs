@@ -30,7 +30,8 @@ public sealed class ServiceTests : IDisposable
 
     public void Dispose() { credential?.Dispose(); stateDirectory?.Delete(true); }
 
-    private TunnelService CreateService(ITunnelBackend backend) => new(backend, credential, mappings, events.Enqueue);
+    private TunnelService CreateService(ICloudTunnelProvider backend) => new(new(backend, () => credential.IsSignedIn, new(stateDirectory.FullName),
+        _ => throw new AssertFailedException("Unexpected SSH connection.")), credential, mappings, events.Enqueue);
 
     private static Task<string> SignInAsync(TunnelService service, string token, CancellationToken ct = default) =>
         service.ExecuteAsync(new("login", SignIn: new(token)), ct);
@@ -153,7 +154,7 @@ public sealed class ServiceTests : IDisposable
         }
         Assert.IsTrue(first.Sessions.All(s => s.Disposed));
         var next = new TestBackend();
-        await using (var service = new TunnelService(next, credential, new MappingFile(stateDirectory.FullName), events.Enqueue))
+        await using (var service = CreateService(next))
         {
             var status = await service.ExecuteAsync(new("status"), ct);
             while (status.Contains("Restoring", StringComparison.Ordinal))
@@ -425,6 +426,121 @@ public sealed class ServiceTests : IDisposable
     }
 
     [TestMethod]
+    public async Task RegisteredSshMappingsUseTheSameServiceWithoutDependingOnGitHub()
+    {
+        var servers = new SshServers(stateDirectory.FullName);
+        var ssh = new TestBackend();
+        await using var service = new TunnelService(new(backend, () => credential.IsSignedIn, servers, _ => ssh), credential, mappings, events.Enqueue);
+        Task<(int Code, string Output, string Error)> Run(params string[] args) => Cli.CaptureAsync(args, service.ExecuteAsync);
+        Assert.Contains("Registered SSH server lab", (await Run("server", "add", "lab", "relay@example.test")).Output);
+        var saved = new SshServers(stateDirectory.FullName).Get("lab");
+        Assert.AreEqual(Path.Combine(stateDirectory.FullName, ".ssh", "id_rsa"), saved.IdentityFile(stateDirectory.FullName));
+        Assert.AreEqual(22, saved.Port);
+        Assert.Contains("already exists", (await Run("server", "add", "lab", "other@example.test")).Error);
+        Assert.Contains("relay@example.test", (await Run("server", "list")).Output);
+        const string id = "ssh/lab/sample";
+        ssh.Tunnels.Add(new(id, null, null, null, [8080]));
+        Assert.Contains(id, (await Run("list")).Output);
+        Assert.AreEqual(0, (await Run("host", id + ":8080:3000")).Code);
+        Assert.AreEqual(0, (await Run("connect", id + ":8080:5000")).Code);
+        Assert.AreEqual(1, (await Run("server", "remove", "lab")).Code);
+        Assert.IsEmpty(backend.Sessions);
+        await SignInAsync(service, "synthetic");
+        Assert.HasCount(2, mappings.Read());
+        backend.Tunnels.Add(new("cloud-tunnel.use2", null, null, null, []));
+        var combined = await Run("list");
+        Assert.Contains("cloud-tunnel.use2", combined.Output);
+        Assert.Contains(id, combined.Output);
+        backend.ListError = new IOException("cloud unavailable");
+        var partial = await Run("list");
+        Assert.AreEqual(1, partial.Code);
+        Assert.Contains(id, partial.Error);
+        Assert.Contains("cloud unavailable", partial.Error);
+        Assert.AreEqual(0, (await Run("list", "--server", "lab")).Code);
+        Assert.AreEqual(0, (await Run("disconnect", id + ":8080")).Code);
+        Assert.AreEqual(0, (await Run("unhost", id + ":8080")).Code);
+        Assert.Contains("Removed local SSH server registration lab", (await Run("server", "remove", "lab")).Output);
+        Assert.Contains("No SSH servers", (await Run("server", "list")).Output);
+        Assert.Contains("server list", (await Run("server", "remove", "lab")).Error);
+        Assert.IsEmpty(new SshServers(stateDirectory.FullName).All);
+    }
+
+    [TestMethod]
+    [DataRow("missing-user", 22)]
+    [DataRow("@host.example", 22)]
+    [DataRow("relay@host/name", 22)]
+    [DataRow("relay\nname@host.example", 22)]
+    [DataRow("relay@host.example", 0)]
+    [DataRow("relay@host.example", 65536)]
+    public async Task InvalidSshRegistrationsLeaveOtherServersIntact(string destination, int port)
+    {
+        await using var service = CreateService(backend);
+        Assert.AreEqual(0, (await AddServerAsync(service, "first", "relay@first.example")).Code);
+        var result = await AddServerAsync(service, "invalid", destination, "--port", port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.AreNotEqual(0, result.Code);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(result.Error));
+        var registrations = new SshServers(stateDirectory.FullName);
+        Assert.AreEqual("first", registrations.All.Single().Name);
+        Assert.ThrowsExactly<ArgumentException>(() => registrations.Get("invalid"));
+    }
+
+    [TestMethod]
+    public async Task MultipleSshIdentitiesKeepTheirOwnAddressKeyAndPortAcrossRestart()
+    {
+        await using var service = CreateService(backend);
+        async Task Register(string name, string address, string port, string key) =>
+            Assert.AreEqual(0, (await AddServerAsync(service, name, address, "--port", port, "--key", key)).Code);
+        await Register("first", "one@[::1]", "1", "~/relay-key");
+        var identity = Path.Combine(stateDirectory.FullName, "second-key");
+        await Register("second", "two@relay.example", "65535", identity);
+        var servers = new SshServers(stateDirectory.FullName);
+        var first = servers.Get("first");
+        Assert.AreEqual(("one", "::1"), first.Address());
+        Assert.AreEqual(Path.Combine(stateDirectory.FullName, "relay-key"), first.IdentityFile(stateDirectory.FullName));
+        Assert.AreEqual(1, first.Port);
+        Assert.Contains("two@relay.example  port 65535", servers.List());
+        Assert.AreNotEqual(first.Owner, servers.Get("second").Owner);
+        servers.Remove("first");
+        var remaining = new SshServers(stateDirectory.FullName).All.Single();
+        Assert.AreEqual(("two", "relay.example"), remaining.Address());
+        Assert.AreEqual(identity, remaining.IdentityFile(stateDirectory.FullName));
+    }
+
+    private static Task<(int Code, string Output, string Error)> AddServerAsync(TunnelService service, string name, string destination, params string[] options) =>
+        Cli.CaptureAsync(["server", "add", name, destination, .. options], service.ExecuteAsync);
+
+    [TestMethod]
+    public void FullSshRegistryRemainsReadableAndRejectsAnAdditionalRegistration()
+    {
+        var registry = new SshServers(stateDirectory.FullName);
+        var server = new SshServer("extra", "relay@host", 22, null, Guid.NewGuid());
+        for (var i = 0; i < 32; i++) registry.Add(server with { Name = $"s{i}" });
+        var reloaded = new SshServers(stateDirectory.FullName);
+        Assert.Contains("limit", Assert.ThrowsExactly<InvalidOperationException>(() => reloaded.Add(server)).Message);
+        Assert.HasCount(32, new SshServers(stateDirectory.FullName).All);
+    }
+
+    [TestMethod]
+    public void InvalidPersistedSshIdentitiesCannotRedirectRestoredMappings()
+    {
+        var registry = new SshServers(stateDirectory.FullName);
+        var valid = new SshServer("lab", "relay@localhost", 22, null, Guid.NewGuid());
+        registry.Add(valid);
+        var path = Path.Combine(stateDirectory.FullName, "ssh-servers.json");
+        void Write(int version, params SshServer[] servers) =>
+            File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(new ServerRegistrations(version, servers), MappingJson.Default.ServerRegistrations));
+        Write(2, valid);
+        Assert.ThrowsExactly<InvalidDataException>(() => new SshServers(stateDirectory.FullName));
+        Write(1, valid, valid with { Destination = "another@localhost" });
+        Assert.Contains("Duplicate", Assert.ThrowsExactly<InvalidDataException>(() => new SshServers(stateDirectory.FullName)).Message);
+        foreach (var invalid in new[] { valid with { Key = "relative-private-key" }, valid with { Owner = Guid.Empty }, valid with { Name = "../other" } })
+        {
+            Write(1, invalid);
+            Assert.ThrowsExactly<ArgumentException>(() => new SshServers(stateDirectory.FullName));
+        }
+    }
+
+    [TestMethod]
     public async Task RegionsAndRegionalCreatesRequireSignInAndReachTheBackend()
     {
         var backend = new TestBackend
@@ -511,6 +627,17 @@ public sealed class ServiceTests : IDisposable
         var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(() => Control.WriteAsync(Stream.Null,
             request with { Tunnel = request.Tunnel + "x" }, ControlJson.Default.Request, CancellationToken.None));
         Assert.Contains("too large", error.Message);
+    }
+
+    [TestMethod]
+    public async Task OversizedCatalogReturnsABoundedErrorInsteadOfBreakingThePipe()
+    {
+        using var wire = new MemoryStream();
+        await Control.WriteReplyAsync(wire, new(true, new string('x', 32 * 1024)), CancellationToken.None);
+        wire.Position = 0;
+        var reply = await Control.ReadAsync(wire, ControlJson.Default.Reply, CancellationToken.None);
+        Assert.IsFalse(reply.Success);
+        Assert.Contains("list --server", reply.Message);
     }
 
     [TestMethod]
@@ -620,20 +747,22 @@ public sealed class ServiceTests : IDisposable
             Assert.DoesNotContain(privateText, history);
     }
 
-    private sealed class TestBackend : ITunnelBackend
+    private sealed class TestBackend : ICloudTunnelProvider
     {
         public List<TestSession> Sessions { get; } = [];
         public List<TunnelSummary> Tunnels { get; } = [];
         public List<TunnelRegion> Regions { get; } = [];
         public List<string?> CreatedRegions { get; } = [];
         public bool Fail { get; init; }
+        public IOException? ListError { get; set; }
         public Func<Mapping, CancellationToken, Task<ILiveTunnel>>? Open { get; init; }
         public Task<string> CreateAsync(string? tunnelId, string? region, CancellationToken ct)
         {
             CreatedRegions.Add(region);
             return Task.FromResult($"{tunnelId ?? "blue-tunnel"}.{region ?? "use2"}");
         }
-        public Task<IReadOnlyList<TunnelSummary>> ListAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<TunnelSummary>>(Tunnels);
+        public Task<IReadOnlyList<TunnelSummary>> ListAsync(CancellationToken ct) => ListError is null
+            ? Task.FromResult<IReadOnlyList<TunnelSummary>>(Tunnels) : throw ListError;
         public Task<IReadOnlyList<TunnelRegion>> ListRegionsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<TunnelRegion>>(Regions);
         public Task<bool> DeleteAsync(TunnelKey key, CancellationToken ct) => Task.FromResult(key.Id != "missing-tunnel");
         public Task<ILiveTunnel> OpenAsync(Mapping map, CancellationToken ct)

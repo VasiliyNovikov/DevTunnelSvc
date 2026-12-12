@@ -1,9 +1,9 @@
-using DevTunnelSvc.Tunnels;
+using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed record TrayQueries(Func<bool> AutoUpdateEnabled, ReleaseDiscovery Releases, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> ListTunnels);
+internal sealed record TrayQueries(Func<bool> AutoUpdateEnabled, ReleaseDiscovery Releases, Func<CancellationToken, Task<TunnelListing>> ListTunnels);
 
 internal sealed class TrayLifetime : IDisposable
 {

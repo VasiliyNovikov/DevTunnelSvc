@@ -71,7 +71,7 @@ public sealed class LifetimeTests : IDisposable
     }
 
     private Task RunService(TestPipe pipe, TrayLifetime.Factory? tray = null, TextWriter? log = null) =>
-        ServiceLifetime.RunAsync(log ?? TextWriter.Null, pipe.Name, directory.FullName, Cli.NoBackgroundUpdates, Cli.Credentials, pipe.Token, tray);
+        ServiceLifetime.RunAsync(log ?? TextWriter.Null, pipe.Name, directory.FullName, directory.FullName, Cli.NoBackgroundUpdates, Cli.Credentials, pipe.Token, tray);
 
     [TestMethod]
     [DataRow(false)]
@@ -82,7 +82,7 @@ public sealed class LifetimeTests : IDisposable
         async Task RunOnce(Func<Task> commands, bool cancel = false)
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(pipe.Token);
-            var service = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, directory.FullName, Cli.NoBackgroundUpdates, Cli.Credentials, stop.Token);
+            var service = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, directory.FullName, directory.FullName, Cli.NoBackgroundUpdates, Cli.Credentials, stop.Token);
             try
             {
                 await commands();

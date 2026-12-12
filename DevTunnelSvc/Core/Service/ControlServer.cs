@@ -48,7 +48,7 @@ internal static class ControlServer
         }
         using var writeTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         writeTimeout.CancelAfter(TimeSpan.FromSeconds(5));
-        await Control.WriteAsync(pipe, reply, ControlJson.Default.Reply, writeTimeout.Token);
+        await Control.WriteReplyAsync(pipe, reply, writeTimeout.Token);
         return reply.Success && request.Command is "shutdown" or "shutdown-for-update" or AutoUpdates.Shutdown;
     }
 

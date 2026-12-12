@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
 namespace DevTunnelSvc.Service;
 
 internal static class StateFile
@@ -24,6 +27,16 @@ internal static class StateFile
     }
 
     internal static FileStream OpenSnapshot(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+
+    internal static T? ReadPrivateJson<T>(string path, JsonTypeInfo<T> type, int maxBytes,
+        string permissionError, string sizeError)
+    {
+        RejectLink(path);
+        using var file = OpenSnapshot(path);
+        RequirePrivateFile(file, permissionError);
+        if (file.Length > maxBytes) throw new InvalidDataException(sizeError);
+        return JsonSerializer.Deserialize(file, type);
+    }
 
     internal static FileStream OpenOrCreate(string path, FileShare share)
     {
