@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Tests;
@@ -10,6 +11,41 @@ public sealed class SshRelayTests
 {
     [TestMethod]
     public Task IndependentMachinesDiscoverAndForwardThroughAnUnmodifiedOpenSshServer() => WithRelayAsync(ForwardAsync);
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task DefaultRsaPemIdentityCanCreateAndDiscoverATunnel(bool pkcs8) => WithRelayAsync(async (relay, ct) =>
+    {
+        await relay.UseRsaPemAsync(pkcs8, ct);
+        var host = relay.Provider(useDefaultKey: true);
+        var id = await host.CreateAsync("pem-app", null, ct);
+        Assert.AreEqual("ssh/relay/pem-app", id);
+        Assert.AreEqual(id, (await relay.Provider(useDefaultKey: false).ListAsync(ct)).Single().Tunnel);
+    });
+
+    [TestMethod]
+    public async Task MissingEncryptedAndPublicOnlyIdentitiesFailLocallyWithAnActionableError()
+    {
+        var directory = Directory.CreateTempSubdirectory("devtunnel-key-tests-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "id_rsa");
+            Task Connect() => SshFileIdentity.WithKeyAsync<bool>(path, _ => throw new AssertFailedException("Tried connecting with an unusable key."), CancellationToken.None);
+            Assert.Contains(path, (await Assert.ThrowsExactlyAsync<FileNotFoundException>(Connect)).Message);
+            using var rsa = RSA.Create(2048);
+            var encrypted = rsa.ExportEncryptedPkcs8PrivateKeyPem("fixture-only", new(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 1000));
+            foreach (var unusable in new[] { encrypted, rsa.ExportSubjectPublicKeyInfoPem(), "invalid fixture identity" })
+            {
+                await File.WriteAllTextAsync(path, unusable);
+                var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(Connect);
+                Assert.Contains("unencrypted", error.Message);
+                Assert.Contains(path, error.Message);
+                Assert.DoesNotContain(unusable, error.Message);
+            }
+        }
+        finally { directory.Delete(true); }
+    }
 
     [TestMethod]
     public Task RelayRejectsUntrustedHostsKeysAndCatalogs() => WithRelayAsync(async (relay, ct) =>
@@ -191,9 +227,26 @@ internal sealed class LoopbackSshd : IDisposable
         }
     }
 
-    private static async Task KeygenAsync(string path, string kind, CancellationToken ct)
+    internal async Task UseRsaPemAsync(bool pkcs8, CancellationToken ct)
     {
-        using var generator = Start("ssh-keygen", "-q", "-t", kind, "-N", "", "-f", path);
+        // Change only the encoding of this fixture's generated key; sshd keeps the same authorized public key.
+        var path = PathOf("host/.ssh/id_rsa");
+        await RunKeygenAsync(["-q", "-p", "-m", "PEM", "-P", "", "-N", "", "-f", path], ct);
+        if (!pkcs8) return;
+        using var rsa = RSA.Create();
+        rsa.ImportFromPem(await File.ReadAllTextAsync(path, ct));
+        await File.WriteAllTextAsync(path, rsa.ExportPkcs8PrivateKeyPem(), ct);
+    }
+
+    private static Task KeygenAsync(string path, string kind, CancellationToken ct)
+    {
+        string[] size = kind == "rsa" ? ["-b", "2048"] : [];
+        return RunKeygenAsync(["-q", "-t", kind, .. size, "-N", "", "-f", path], ct);
+    }
+
+    private static async Task RunKeygenAsync(string[] arguments, CancellationToken ct)
+    {
+        using var generator = Start("ssh-keygen", arguments);
         await generator.WaitForExitAsync(ct);
         Assert.AreEqual(0, generator.ExitCode, await generator.StandardError.ReadToEndAsync(ct));
     }

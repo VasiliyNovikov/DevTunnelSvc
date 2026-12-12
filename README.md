@@ -100,7 +100,9 @@ devtunnelsvc connect ssh/lab/web:8080:5000
 
 `list` and the Windows **Manage** dialog show the same shared names and ports even when signed out of GitHub. `list --server lab` queries just that relay. `status`, `unhost`, `disconnect`, and `delete` use the same commands as Microsoft tunnels. SSH forwards raw TCP only: HTTP and HTTPS applications work, but there is no public web-forwarding URL or `--protocol http|https` setting. SSH does not report cloud connection counts or expiration. `server list` shows local registrations; `server remove lab` forgets only the local registration after its mappings are removed. `logout` forgets mappings, not registered servers or SSH key files.
 
-Use an OpenSSH-format private key readable by the service user without a passphrase prompt. If your usual key requires a prompt, use a dedicated relay key rather than removing its protection. No password, agent fallback, or key copying is used. DevTunnelSvc saves the registration and key **path**, not the key material.
+Use a private key readable by the service user without a passphrase prompt: an OpenSSH-format key (`BEGIN OPENSSH PRIVATE KEY`) or an RSA PEM key (PKCS#1 `BEGIN RSA PRIVATE KEY` or PKCS#8 `BEGIN PRIVATE KEY`). If your usual key requires a prompt, use a dedicated relay key rather than removing its protection. No password, agent fallback, or key copying is used. DevTunnelSvc saves the registration and key **path**, not the key material.
+
+**v0.1.39 troubleshooting:** That release reads only OpenSSH-format private keys and can report `publickey` as *skipped* for a valid RSA PEM file. The name `id_rsa` does not identify its format. This is a client-side file-format issue: the same key pair has the same authorized public key regardless of how its private key is encoded.
 
 **What is on the relay?** The administrator sets up stock `sshd`, a dedicated non-sudo Unix account, its `authorized_keys`, and the account-specific SFTP and socket-forwarding settings below. Only the machines' **public** keys go there; their private keys stay on the host and client. There is no DevTunnelSvc daemon, database, or GitHub credential on the relay.
 

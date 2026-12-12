@@ -5,7 +5,7 @@ namespace DevTunnelSvc.Tunnels;
 
 internal sealed class SshTunnelProvider(SshServer server, SshKeyHome home) : ITunnelProvider
 {
-    private SshClient Client()
+    private SshClient Client(PrivateKeyCredential identity)
     {
         var (user, host) = server.Address();
         return new(new SshClientSettings
@@ -13,7 +13,7 @@ internal sealed class SshTunnelProvider(SshServer server, SshKeyHome home) : ITu
             HostName = host,
             Port = server.Port,
             UserName = user,
-            Credentials = [new PrivateKeyCredential(home.IdentityFile(server))],
+            Credentials = [identity],
             UserKnownHostsFilePaths = [home.KnownHosts],
             GlobalKnownHostsFilePaths = [],
             ConnectTimeout = TimeSpan.FromSeconds(10),
@@ -21,6 +21,9 @@ internal sealed class SshTunnelProvider(SshServer server, SshKeyHome home) : ITu
             AutoConnect = false,
         });
     }
+
+    private Task<SshPeer> ConnectPeerAsync(CancellationToken ct) =>
+        SshFileIdentity.WithKeyAsync(home.IdentityFile(server), identity => SshPeer.ConnectAsync(Client(identity), server, ct), ct);
 
     public Task<string> CreateAsync(string? tunnelId, string? region, CancellationToken cancellation)
     {
@@ -36,7 +39,7 @@ internal sealed class SshTunnelProvider(SshServer server, SshKeyHome home) : ITu
 
     private async Task<T> WithCatalogAsync<T>(Func<SshCatalog, CancellationToken, Task<T>> action, CancellationToken ct)
     {
-        using var peer = await SshPeer.ConnectAsync(Client(), server, ct);
+        using var peer = await ConnectPeerAsync(ct);
         return await action(peer.Catalog, ct);
     }
 
@@ -50,7 +53,7 @@ internal sealed class SshTunnelProvider(SshServer server, SshKeyHome home) : ITu
 
     private async Task<SshForward> ConnectAsync(Mapping map, CancellationToken ct)
     {
-        var peer = await SshPeer.ConnectAsync(Client(), server, ct);
+        var peer = await ConnectPeerAsync(ct);
         try { return await peer.ForwardAsync(map, ct); }
         catch { peer.Dispose(); throw; }
     }
