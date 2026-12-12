@@ -26,9 +26,11 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     public async Task<int> InvokeAsync(string[] args)
     {
         var root = new RootCommand("Control the per-user Dev Tunnels service.");
-        foreach (var name in new[] { "list", "regions", "status", "logout" })
+        foreach (var name in new[] { "regions", "status", "logout" })
             root.Subcommands.Add(Action(name, (_, ct) => send(new(name), ct)));
+        root.Subcommands.Add(List());
         root.Subcommands.Add(Create());
+        root.Subcommands.Add(Server());
         root.Subcommands.Add(Login());
         root.Subcommands.Add(RemoveMapping(host: true));
         root.Subcommands.Add(RemoveMapping(host: false));
@@ -90,19 +92,60 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
 
     internal static Option<string?> WorkerTagOption() => new(UpdateWorker.TagOption) { Hidden = true };
 
+    private Command List()
+    {
+        var server = ServerOption();
+        var list = Action("list", (r, ct) => send(r.GetValue(server) is { } name ? new("list-ssh", Server: SshServer.RequireName(name)) : new("list"), ct));
+        list.Options.Add(server);
+        return list;
+    }
+
+    private static Option<string> ServerOption() => new("--server") { Description = "Use this registered SSH server." };
+
+    private Command Server()
+    {
+        var servers = new Command("server", "Manage local SSH server registrations.");
+        var name = new Argument<string>("name");
+        var destination = new Argument<string>("user@host");
+        var key = new Option<string>("--key") { Description = "OpenSSH private key path. Defaults to ~/.ssh/id_rsa." };
+        var port = new Option<int>("--port") { DefaultValueFactory = _ => 22, Description = "SSH server port." };
+        var add = Action("add", (r, ct) => send(new("server-add")
+        {
+            Registration = new(SshServer.RequireName(r.GetRequiredValue(name)), r.GetRequiredValue(destination), r.GetValue(port), SshServer.FromCli(r.GetValue(key)))
+        }, ct));
+        add.Arguments.Add(name);
+        add.Arguments.Add(destination);
+        add.Options.Add(key);
+        add.Options.Add(port);
+        servers.Subcommands.Add(add);
+        servers.Subcommands.Add(Action("list", (_, ct) => send(new("server-list"), ct)));
+        var alias = new Argument<string>("name");
+        var remove = Action("remove", (r, ct) => send(new("server-remove", Server: r.GetRequiredValue(alias)), ct));
+        remove.Arguments.Add(alias);
+        servers.Subcommands.Add(remove);
+        return servers;
+    }
+
     private Command Create()
     {
         var id = new Argument<string?>("tunnel-id") { Arity = ArgumentArity.ZeroOrOne, Description = "Choose the tunnel ID without its cluster suffix. Omit it to generate an ID." };
         var region = new Option<string>("--region") { Description = "Create the tunnel in this region instead of the recommended one. Run 'regions' to compare them." };
+        var server = ServerOption();
         var command = Action("create", (r, ct) =>
         {
             var selectedRegion = r.GetValue(region);
+            if (r.GetValue(server) is { } alias)
+            {
+                if (selectedRegion is not null) throw new ArgumentException("Choose either --server or --region, not both.");
+                return send(new("create-ssh", r.GetValue(id), Server: SshServer.RequireName(alias)), ct);
+            }
             if (r.GetValue(id) is { } tunnelId)
                 return send(new("create-with-id", TunnelKey.RequireId(tunnelId), Region: selectedRegion), ct);
             return send(selectedRegion is null ? new("create") : new("create-in-region", Region: selectedRegion), ct);
         });
         command.Arguments.Add(id);
         command.Options.Add(region);
+        command.Options.Add(server);
         return command;
     }
 

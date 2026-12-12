@@ -12,16 +12,20 @@ internal interface ILiveTunnel : IAsyncDisposable
     Task ReconnectAsync(CancellationToken ct);
 }
 
-internal interface ITunnelBackend
+internal interface ITunnelProvider
 {
     Task<string> CreateAsync(string? tunnelId, string? region, CancellationToken cancellation);
     Task<IReadOnlyList<TunnelSummary>> ListAsync(CancellationToken cancellation);
-    Task<IReadOnlyList<TunnelRegion>> ListRegionsAsync(CancellationToken cancellation);
     Task<bool> DeleteAsync(TunnelKey key, CancellationToken cancellation);
     Task<ILiveTunnel> OpenAsync(Mapping map, CancellationToken cancellation);
 }
 
-internal sealed class TunnelBackend : ITunnelBackend, IAsyncDisposable
+internal interface ICloudTunnelProvider : ITunnelProvider
+{
+    Task<IReadOnlyList<TunnelRegion>> ListRegionsAsync(CancellationToken cancellation);
+}
+
+internal sealed class TunnelBackend : ICloudTunnelProvider, IAsyncDisposable
 {
     private readonly TunnelManagementClient management;
     private readonly RegionCatalog regions;

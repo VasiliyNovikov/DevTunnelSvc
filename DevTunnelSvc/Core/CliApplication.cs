@@ -35,9 +35,11 @@ internal sealed class CliApplication(IHostPlatform platform)
           stop                            Stop the service and keep saved mappings and sign-in
           login [--no-browser] [--no-clipboard]  Sign in with GitHub
           logout                          Forget all mappings and remove the saved GitHub sign-in
-          create [<tunnel-id>] [--region <region>]  Create a private tunnel with a chosen or generated ID
+          server add <name> <user@host> [--port <port>] [--key <path>]  Register an SSH relay (default key: ~/.ssh/id_rsa)
+          server list | server remove <name>   List or remove local SSH relay registrations
+          create [<tunnel-id>] [--region <region> | --server <name>]  Create a Microsoft or SSH tunnel
           delete <tunnel>                 Delete an owned tunnel
-          list                            Show your tunnels' host and client counts, expiration, and ports
+          list [--server <name>]          List available tunnels, or only one SSH server's shared catalog
           regions                         Compare regions by latency from this machine and recommendation
           host <tunnel>:<port>[:<target-port>] [--protocol auto|http|https]
           connect <tunnel>:<port>[:<listen-port>]
@@ -69,7 +71,7 @@ internal sealed class CliApplication(IHostPlatform platform)
     }
 
     public Task RunServiceAsync(TextWriter log, CancellationToken ct, TrayLifetime.Factory? tray = null, bool serveDesktop = false) =>
-        ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory, BackgroundUpdates, platform.Credentials,
+        ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory, ServiceLifetime.UserHome, BackgroundUpdates, platform.Credentials,
             ct, tray, platform.RegisterShutdown, serveDesktop);
 
     internal static async Task<int> RunAsync(string[] args, TextReader input, TextWriter output, TextWriter error,

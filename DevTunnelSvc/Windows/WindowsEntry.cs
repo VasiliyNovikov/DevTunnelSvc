@@ -46,7 +46,7 @@ internal sealed class WindowsEntry(HttpClient http, Func<WindowsServiceRegistrat
     }
 
     private static bool ShouldCatchUp(string[] args) => args is ["start" or "status" or "login" or "logout" or "tray" or "host" or "connect" or
-        "auto-update" or "disconnect" or "unhost" or "list" or "regions" or "create" or "delete", ..] && !args.Contains("--help", StringComparer.Ordinal);
+        "auto-update" or "disconnect" or "unhost" or "list" or "regions" or "create" or "delete" or "server", ..] && !args.Contains("--help", StringComparer.Ordinal);
 
     private Task<string> RunUpdateAsync(UpdateOptions options, CancellationToken ct) =>
         Client(RequireManaged()).CliAsync(options, ct);

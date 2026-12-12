@@ -37,7 +37,8 @@ internal sealed class ManagedServiceHost(ManagedInstance instance, HttpClient ht
             ct => new ReleaseUpdate(http).FindNewerAsync(CliApplication.Version, ct),
             (pid, ct) => ManagedMaintenance.LaunchAutomaticAsync(instance, pid, ct), Task.Delay)
         { PrepareMaintenance = id => ManagedMaintenance.Launch(instance, id) };
-        return ServiceLifetime.RunAsync(Console.Error, instance.Pipe, instance.State, background, credentials, lifetime.Token, serveDesktop: true);
+        return ServiceLifetime.RunAsync(Console.Error, instance.Pipe, instance.State, new(instance.State, ServiceOwned: true),
+            background, credentials, lifetime.Token, serveDesktop: true);
     }
 
     private async Task EndWhenWorkerExitsAsync(Task task)

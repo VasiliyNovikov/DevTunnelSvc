@@ -7,7 +7,6 @@ internal sealed record TunnelSummary(string Tunnel, ulong? HostConnections, ulon
 {
     private static readonly string[] Header = ["TUNNEL", "HOSTS", "CLIENTS", "EXPIRES", "PORTS"];
 
-    // Dev Tunnels allows 10 tunnels per user and 10 ports per tunnel, so the table fits in one control reply.
     public static string FormatTable(IReadOnlyCollection<TunnelSummary> tunnels) => tunnels.Count == 0
         ? "No tunnels found. Run 'create' to create one."
         : TextTable.Format(Header, Ordered(tunnels).Select(t => t.Cells()));

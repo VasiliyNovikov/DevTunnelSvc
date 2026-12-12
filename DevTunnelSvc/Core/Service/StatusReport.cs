@@ -4,9 +4,10 @@ using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
 
-internal sealed record LocalStatus(bool SignedIn, LocalMappingStatus[] Mappings)
+internal sealed record LocalStatus(bool SignedIn, LocalMappingStatus[] Mappings, bool HasSshServers = false)
 {
     internal const string Command = "status-details";
+    [JsonIgnore] internal bool CanList => SignedIn || HasSshServers;
 }
 
 internal sealed record LocalMappingStatus(bool Host, string Tunnel, int TunnelPort, int LocalPort, string State)
@@ -18,5 +19,6 @@ internal sealed record LocalMappingStatus(bool Host, string Tunnel, int TunnelPo
 [JsonSourceGenerationOptions(RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(LocalStatus))]
 [JsonSerializable(typeof(DesktopStatus))]
+[JsonSerializable(typeof(TunnelListing))]
 [JsonSerializable(typeof(TunnelSummary[]))]
 internal sealed partial class StatusJson : JsonSerializerContext;

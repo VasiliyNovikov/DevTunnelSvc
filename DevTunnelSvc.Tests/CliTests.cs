@@ -49,6 +49,21 @@ public sealed class CliTests
     }
 
     [TestMethod]
+    public async Task SshRegistrationAndCreateUseDistinctRequestsAndKeepTheSelectedKey()
+    {
+        var requests = new List<Request>();
+        Task<string> Record(Request r, CancellationToken ct) { requests.Add(r); return Task.FromResult("ok"); }
+        var add = await Cli.CaptureAsync(["server", "add", "lab", "tunnel@[::1]", "--key", "relay.key", "--port", "2222"], Record);
+        Assert.AreEqual(0, add.Code, add.Error);
+        Assert.AreEqual(new SshRegistration("lab", "tunnel@[::1]", 2222, Path.GetFullPath("relay.key")), requests.Single().Registration);
+        Assert.AreEqual(0, (await Cli.CaptureAsync(["create", "demo", "--server", "lab"], Record)).Code);
+        Assert.AreEqual(new Request("create-ssh", "demo", Server: "lab"), requests[1]);
+        Assert.AreNotEqual(0, (await Cli.CaptureAsync(["create", "--server", "lab", "--region", "euw"], Record)).Code);
+        Assert.AreNotEqual(0, (await Cli.CaptureAsync(["connect", "ssh/lab/..:80"], Record)).Code);
+        Assert.HasCount(2, requests);
+    }
+
+    [TestMethod]
     [DataRow(false, false)]
     [DataRow(false, true)]
     [DataRow(true, false)]

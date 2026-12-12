@@ -6,5 +6,7 @@
     <PackageReference Include="Microsoft.AspNetCore.WebUtilities" />
     <PackageReference Include="Microsoft.DevTunnels.Connections" />
     <PackageReference Include="System.CommandLine" />
+    <!-- A stock OpenSSH relay needs SFTP, stream-local forwarding, and known_hosts verification. -->
+    <PackageReference Include="Tmds.Ssh" />
   </ItemGroup>
 </Project>

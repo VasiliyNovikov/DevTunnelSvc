@@ -63,19 +63,19 @@ public sealed partial class TrayManageDialog : Window
 
     private void SetLocal(LocalStatus local, bool reload)
     {
-        SignIn.Text = local.SignedIn ? "Service running; signed in." : "Service running; signed out.";
-        RefreshCloudStatus(local.SignedIn, reload);
+        SignIn.Text = local.SignedIn ? "Service running; signed in." : "Service running; signed out of GitHub.";
+        RefreshCloudStatus(local.CanList, reload);
         picker.SetLocalMappings(local.Mappings);
         LocalHeading.Text = local.Mappings.Length == 0 ? $"{Local} (none)" : Local;
         localTable.Fill(local.Mappings, MappingCells);
         UpdateActions();
     }
 
-    private void RefreshCloudStatus(bool signedIn, bool reload)
+    private void RefreshCloudStatus(bool canList, bool reload)
     {
-        if (signedIn && !reload) return;
+        if (canList && !reload) return;
         SetTunnels([], null);
-        CloudHeading.Text = signedIn ? $"{Cloud} (loading...)" : $"{Cloud} (sign in to view)";
+        CloudHeading.Text = canList ? $"{Cloud} (loading...)" : $"{Cloud} (sign in or register an SSH server)";
     }
 
     internal void SetTunnels(IReadOnlyList<TunnelSummary> rows, string? error)

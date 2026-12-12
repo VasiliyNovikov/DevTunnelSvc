@@ -35,7 +35,7 @@ internal sealed class DemoState(string scenario)
     {
         using var lifetime = new CancellationTokenSource();
         var local = new TrayQueries(() => autoUpdate, new ReleaseDiscovery(_ => Task.FromResult<ReleaseInfo?>(scenario == "current" ? null : new("v99.0.0", []))),
-            _ => scenario == "offline" ? throw new IOException("Demo cloud is offline.") : Task.FromResult<IReadOnlyList<TunnelSummary>>(Cloud));
+            _ => scenario == "offline" ? throw new IOException("Demo cloud is offline.") : Task.FromResult(new TunnelListing(Cloud)));
         var controls = ControlServer.RunAsync(pipe, Dispatch, TextWriter.Null, _ => { }, lifetime.Token);
         var server = DesktopQueries.ServeAsync(pipe, local, controls, TextWriter.Null, _ => { }, lifetime);
         var firstReply = args is ["--test"] ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;

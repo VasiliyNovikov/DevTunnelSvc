@@ -53,7 +53,7 @@ internal static class ControlServer
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        await Control.WriteAsync(pipe, reply, ControlJson.Default.Reply, timeout.Token);
+        await Control.WriteReplyAsync(pipe, reply, timeout.Token);
     }
 
     internal static string ErrorMessage(Exception error) => error is HttpRequestException http

@@ -68,6 +68,8 @@ The CLI sends bounded, versioned messages to a same-user named pipe. `TunnelServ
 
 The invoking CLI, not the service, owns the browser and clipboard interaction. Only GitHub's `user_code` may be copied, never the `device_code` or access token. Login tests use a substitute clipboard, not the developer's desktop.
 
+Keep custom `ssh/SERVER/NAME` tunnels behind the same provider, mapping-session and catalog interfaces as Microsoft tunnels. Register only the SSH key path locally. Verify `known_hosts`; publish named ports through SFTP and private OpenSSH stream-local forwards, not server shell commands or public TCP listeners. In a disposable Linux environment with `openssh-server`, `ssh-keygen`, and `/run/sshd` available, set `DEVTUNNELSVC_TEST_SSHD=1` to exercise real forwarding and recovery with temporary keys, separate client homes, and a loopback-only daemon. CI enables this fixture; never use the developer's keys or live server in tests.
+
 The service owns the saved GitHub grant. Serialize refresh, replacement, and logout: GitHub invalidates the previous grant on rotation. Persist the new pair atomically before giving its token to the SDK. Shutdown disposes mappings but must not delete the grant; logout must. Use temporary credential directories and synthetic tokens in tests, never a developer's real store. Wire real per-user resources (the control pipe, state directory, and local CLI actions) only in `Main` and the public production overloads; internals that tests call take them as required arguments. Stryker removes the left operand of `testValue ?? realDefault`, so such a fallback lets a local mutation run drive the developer's running service and overwrite their saved sign-in.
 
 ```shell

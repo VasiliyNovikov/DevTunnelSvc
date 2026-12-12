@@ -3,17 +3,20 @@ using Microsoft.DevTunnels.Contracts;
 
 namespace DevTunnelSvc.Tunnels;
 
-internal sealed record TunnelKey(string Id, string Cluster)
+internal sealed record TunnelKey(string Id, string? Cluster, string? Server = null)
 {
     public static TunnelKey Parse(string? value)
     {
+        if (value?.Split('/') is ["ssh", var server, var name]) return Ssh(server, name);
         if (value?.Split('.') is not [var id, var cluster] ||
             !TunnelConstraints.IsValidNewTunnelId(id) || !TunnelConstraints.IsValidClusterId(cluster))
-            throw new ArgumentException("Expected a tunnel ID and cluster, for example my-tunnel.use2.");
+            throw new ArgumentException("Expected a tunnel ID and cluster (my-tunnel.use2) or ssh/SERVER/NAME.");
         return new(id, cluster);
     }
 
-    public override string ToString() => $"{Id}.{Cluster}";
+    internal static TunnelKey Ssh(string server, string id) => new(SshServer.RequireName(id), null, SshServer.RequireName(server));
+
+    public override string ToString() => Server is null ? $"{Id}.{Cluster}" : $"ssh/{Server}/{Id}";
 
     internal static string RequireId(string? id) => id is not null && TunnelConstraints.IsValidNewTunnelId(id) ? id :
         throw new ArgumentException("Expected a valid tunnel ID without a cluster suffix, for example build-vm.");

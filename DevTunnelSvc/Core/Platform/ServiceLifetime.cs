@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
+using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
 using Microsoft.Win32.SafeHandles;
 
@@ -8,7 +9,10 @@ namespace DevTunnelSvc.Platform;
 
 internal static class ServiceLifetime
 {
-    internal static async Task RunAsync(TextWriter log, ControlPipe name, string stateDirectory, AutoUpdateActions backgroundUpdates,
+    internal static SshKeyHome UserHome => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { } home && Path.IsPathFullyQualified(home)
+        ? new(home) : throw new InvalidOperationException("A per-user home directory is required.");
+
+    internal static async Task RunAsync(TextWriter log, ControlPipe name, string stateDirectory, SshKeyHome home, AutoUpdateActions backgroundUpdates,
         CredentialProtection credentials, CancellationToken ct, TrayLifetime.Factory? createTray = null,
         Func<CancellationTokenSource, IDisposable?>? registerShutdown = null, bool serveDesktop = false)
     {
@@ -19,7 +23,7 @@ internal static class ServiceLifetime
             using var instance = InstanceLease.Acquire(stateDirectory);
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
             using var term = registerShutdown?.Invoke(lifetime);
-            await ServiceHost.RunAsync(name, stateDirectory, log, events.Write, backgroundUpdates, credentials, createTray, lifetime, serveDesktop);
+            await ServiceHost.RunAsync(name, stateDirectory, home, log, events.Write, backgroundUpdates, credentials, createTray, lifetime, serveDesktop);
         }
         catch (Exception ex) { events.Write($"Service failed: {AppLog.ErrorCode(ex)}"); throw; }
         events.Write("Service stopped.");

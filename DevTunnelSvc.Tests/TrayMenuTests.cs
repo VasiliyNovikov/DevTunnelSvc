@@ -24,15 +24,11 @@ public sealed class TrayMenuTests
     [TestMethod]
     public async Task SeparateDesktopReadsServiceOwnedStateWithoutBlockingTheControlPipe()
     {
-        using var pipe = new TestPipe(10);
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(pipe.Token);
-        var pendingList = new TaskCompletionSource<IReadOnlyList<TunnelSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pendingList = new TaskCompletionSource<TunnelListing>(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var model = new TrayQueries(() => true, new ReleaseDiscovery(_ => Task.FromResult<ReleaseInfo?>(new("v2.0.0", []))),
             ct => { entered.SetResult(); return pendingList.Task.WaitAsync(ct); });
-        var controls = ControlServer.RunAsync(pipe.Name, (r, _) => Task.FromResult(r.Command), TextWriter.Null, _ => { }, lifetime.Token);
-        var serving = DesktopQueries.ServeAsync(pipe.Name, model, controls, TextWriter.Null, _ => { }, lifetime);
-        try
+        await WithDesktopAsync(model, async (pipe, serving) =>
         {
             var client = new DesktopQueries(pipe.Name);
             await client.RefreshAsync(pipe.Token);
@@ -42,21 +38,62 @@ public sealed class TrayMenuTests
             var listing = client.Queries.ListTunnels(pipe.Token);
             await entered.Task.WaitAsync(pipe.Token);
             Assert.AreEqual("status", await pipe.SendAsync(new("status")));
-            pendingList.SetResult([new("cloud.euw", 1, 0, null, [443, 8080])]);
-            Assert.IsTrue((await listing).Single().TunnelPorts.SequenceEqual([443, 8080]));
+            pendingList.SetResult(new([new("ssh/lab/web", null, null, null, [443, 8080])], "Another relay is offline."));
+            var report = await listing;
+            Assert.IsTrue(report.Tunnels.Single().TunnelPorts.SequenceEqual([443, 8080]));
+            Assert.AreEqual("Another relay is offline.", report.Error);
             await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Control.SendAsync(new("shutdown"), pipe.Name + "-desktop", pipe.Token));
             Assert.IsFalse(serving.IsCompleted);
             await pipe.SendAsync(new("shutdown"));
             await serving.WaitAsync(pipe.Token);
-        }
-        finally { await lifetime.CancelAsync(); await serving; }
+        });
     }
 
     private static Task ClickManage(TrayMenu menu, CancellationToken ct) => menu.SelectAsync(TrayMenu.Command.Manage, ct);
 
+    [TestMethod]
+    public async Task DesktopWithoutCatalogCapabilityUsesTheLegacyArray()
+    {
+        var catalog = new TunnelListing([new("cloud.euw", 1, 0, null, [443])]);
+        var model = NoQueries with { ListTunnels = _ => Task.FromResult(catalog) };
+        await WithDesktopAsync(model, async (pipe, _) =>
+        {
+            var oldWire = new DesktopQueries(pipe.Name).Queries;
+            Assert.AreEqual("cloud.euw", (await oldWire.ListTunnels(pipe.Token)).Tunnels.Single().Tunnel);
+            catalog = catalog with { Error = "Relay offline." };
+            Assert.Contains("Relay offline", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => oldWire.ListTunnels(pipe.Token))).Message);
+        });
+    }
+
+    private static async Task WithDesktopAsync(TrayQueries model, Func<TestPipe, Task, Task> exercise)
+    {
+        using var pipe = new TestPipe(10);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(pipe.Token);
+        var controls = ControlServer.RunAsync(pipe.Name, (r, _) => Task.FromResult(r.Command), TextWriter.Null, _ => { }, lifetime.Token);
+        var serving = DesktopQueries.ServeAsync(pipe.Name, model, controls, TextWriter.Null, _ => { }, lifetime);
+        try { await exercise(pipe, serving); }
+        finally { await lifetime.CancelAsync(); await serving; }
+    }
+
+    [TestMethod]
+    public async Task ManageShowsTheSharedSshCatalogWhileSignedOutOfGitHub()
+    {
+        using var pipe = new TestPipe(5);
+        using var server = pipe.Listen();
+        var tunnel = new TunnelSummary("ssh/lab/sample", null, null, null, [8080]);
+        var reader = new TrayStatusReader(pipe.Name, _ => Task.FromResult(new TunnelListing([tunnel], "Other relay offline.")), _ => { });
+        var result = new TaskCompletionSource<(TunnelSummary, string?)>();
+        var open = reader.ShowAsync(_ => new((rows, warning) => result.SetResult((rows.Single(), warning)), CancellationToken.None), pipe.Token);
+        Assert.AreEqual(LocalStatus.Command, (await pipe.ReadRequestAsync(server)).Command);
+        var report = new LocalStatus(false, [], HasSshServers: true);
+        await Control.WriteAsync(server, new Reply(true, JsonSerializer.Serialize(report, StatusJson.Default.LocalStatus)), ControlJson.Default.Reply, pipe.Token);
+        await open;
+        Assert.AreEqual((tunnel, "Other relay offline."), await result.Task.WaitAsync(pipe.Token));
+    }
+
     private TrayMenu ManageMenu(TestPipe pipe, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> list,
         Func<LocalStatus, TrayMappingChange, TrayStatusTarget> open) =>
-        Menu(pipe.Name, () => Assert.Fail("Unexpected tray exit."), dialogs.Add, _ => { }, NoQueries with { ListTunnels = list }, open);
+        Menu(pipe.Name, () => Assert.Fail("Unexpected tray exit."), dialogs.Add, _ => { }, NoQueries with { ListTunnels = async ct => new(await list(ct)) }, open);
 
     [TestMethod]
     public async Task StatusProbeDiscardsLargeOutputAndReturnsTheInstalledClisExitCode()
@@ -113,7 +150,7 @@ public sealed class TrayMenuTests
         var state = Directory.CreateTempSubdirectory("devtunnel-tray-consent-");
         using var pipe = new TestPipe(8);
         var actions = Cli.NoBackgroundUpdates with { RequireSupported = () => { }, FindNewer = _ => Task.FromResult<ReleaseInfo?>(null) };
-        var server = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, state.FullName, actions, Cli.Credentials, pipe.Token);
+        var server = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, state.FullName, new(state.FullName), actions, Cli.Credentials, pipe.Token);
         try
         {
             using var menu = Menu(pipe.Name, () => Assert.Fail(), _ => Assert.Fail(), _ => { });
@@ -241,7 +278,7 @@ public sealed class TrayMenuTests
             reading.SetResult();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
             finally { cancelled = ct.IsCancellationRequested; }
-            return [];
+            return new([]);
         }
         };
         var opened = false;

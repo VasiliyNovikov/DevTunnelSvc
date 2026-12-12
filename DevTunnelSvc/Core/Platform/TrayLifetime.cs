@@ -1,9 +1,9 @@
-using DevTunnelSvc.Tunnels;
+using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed record TrayQueries(Func<bool> AutoUpdateEnabled, ITrayReleases Releases, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> ListTunnels)
+internal sealed record TrayQueries(Func<bool> AutoUpdateEnabled, ITrayReleases Releases, Func<CancellationToken, Task<TunnelListing>> ListTunnels)
 {
     internal Func<CancellationToken, Task>? Refresh { get; init; }
 }

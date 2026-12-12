@@ -1,17 +1,16 @@
 using System.Text.Json;
 using DevTunnelSvc.Service;
-using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed record DesktopStatus(int ServicePid, bool Automatic, string? AvailableTag);
+internal sealed record DesktopStatus(int ServicePid, bool Automatic, string? AvailableTag, bool SupportsCatalog = false);
 
-// Slow read-only cloud queries have their own bounded, same-user pipe. Mutations
+// Slow read-only catalog queries have their own bounded, authenticated pipe. Mutations
 // still use the CLI control pipe and remain serialized by the service.
 internal sealed class DesktopQueries(ControlPipe name) : ITrayReleases
 {
-    private const string State = "tray-state", List = "tray-list", Check = "tray-check-update";
+    private const string State = "tray-state", List = "tray-list", Catalog = "tray-catalog", Check = "tray-check-update";
     private DesktopStatus? status;
     internal int ServicePid => status?.ServicePid ?? throw new InvalidOperationException("The selected service is not available.");
     public string? AvailableTag => status?.AvailableTag;
@@ -42,9 +41,14 @@ internal sealed class DesktopQueries(ControlPipe name) : ITrayReleases
         return AvailableTag;
     }
 
-    private async Task<IReadOnlyList<TunnelSummary>> ListAsync(CancellationToken ct) =>
-        JsonSerializer.Deserialize(await SendAsync(List, ct), StatusJson.Default.TunnelSummaryArray)
-            ?? throw new InvalidDataException("Invalid tunnel list.");
+    private async Task<TunnelListing> ListAsync(CancellationToken ct)
+    {
+        if (status?.SupportsCatalog == true)
+            return JsonSerializer.Deserialize(await SendAsync(Catalog, ct), StatusJson.Default.TunnelListing)
+                ?? throw new InvalidDataException("Invalid tunnel catalog.");
+        return new(JsonSerializer.Deserialize(await SendAsync(List, ct), StatusJson.Default.TunnelSummaryArray)
+            ?? throw new InvalidDataException("Invalid tunnel list."));
+    }
 
     internal static async Task ServeAsync(ControlPipe name, TrayQueries queries, Task controls, TextWriter errors, Action<string> log, CancellationTokenSource lifetime)
     {
@@ -58,11 +62,16 @@ internal sealed class DesktopQueries(ControlPipe name) : ITrayReleases
         request.RequireCompatible();
         return request.Command switch
         {
-            State => JsonSerializer.Serialize(new DesktopStatus(Environment.ProcessId, queries.AutoUpdateEnabled(), queries.Releases.AvailableTag),
+            State => JsonSerializer.Serialize(new DesktopStatus(Environment.ProcessId, queries.AutoUpdateEnabled(), queries.Releases.AvailableTag, SupportsCatalog: true),
                 StatusJson.Default.DesktopStatus),
-            List => JsonSerializer.Serialize((await queries.ListTunnels(ct)).ToArray(), StatusJson.Default.TunnelSummaryArray),
+            Catalog => JsonSerializer.Serialize(await queries.ListTunnels(ct), StatusJson.Default.TunnelListing),
+            List => LegacyList(await queries.ListTunnels(ct)),
             Check => await queries.Releases.CheckAsync(ct) ?? "",
             _ => throw new ArgumentException("Unknown desktop query.")
         };
     }
+
+    // Older desktop clients expect an array; never send them the new catalog envelope.
+    private static string LegacyList(TunnelListing listing) => listing.Error is { } error ? throw new InvalidOperationException(error) :
+        JsonSerializer.Serialize(listing.Tunnels.ToArray(), StatusJson.Default.TunnelSummaryArray);
 }
