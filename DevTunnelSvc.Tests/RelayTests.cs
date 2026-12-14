@@ -505,19 +505,23 @@ public sealed class RelayTests
         var dashboard = await browser.GetStringAsync("/", ct);
         Assert.Contains("test-user", dashboard);
         Assert.DoesNotContain("test-only", dashboard);
+        Assert.DoesNotContain("role=\"alert\"", dashboard);
         using var denied = await browser.GetAsync(RelayApi.Tunnels, ct);
         Assert.AreEqual(HttpStatusCode.Unauthorized, denied.StatusCode);
         using var forged = await browser.PostAsync("/?handler=Create", null, ct);
         Assert.AreEqual(HttpStatusCode.BadRequest, forged.StatusCode);
         var verification = dashboard.Split("name=\"__RequestVerificationToken\"", StringSplitOptions.None)[1].Split("value=\"")[1].Split('"')[0];
-        async Task Submit(string handler, HttpStatusCode expected = HttpStatusCode.Redirect)
+        async Task<string> Submit(string handler, HttpStatusCode expected = HttpStatusCode.Redirect)
         {
             using var content = new FormUrlEncodedContent(new Dictionary<string, string> { ["name"] = "dash", ["__RequestVerificationToken"] = verification });
             using var result = await browser.PostAsync($"/?handler={handler}", content, ct);
             Assert.AreEqual(expected, result.StatusCode);
+            return await result.Content.ReadAsStringAsync(ct);
         }
         await Submit("Create");
-        await Submit("Create", HttpStatusCode.Conflict);
+        var duplicate = await Submit("Create", HttpStatusCode.Conflict);
+        Assert.Contains("role=\"alert\"", duplicate);
+        Assert.Contains("This tunnel already exists.", duplicate);
         Assert.Contains("dash", await browser.GetStringAsync("/?handler=Catalog", ct));
         await Submit("Delete");
         Assert.IsEmpty(relay.Registry.List(42));

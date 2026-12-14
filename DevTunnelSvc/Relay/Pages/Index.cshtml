@@ -48,7 +48,10 @@ else
         </form>
         <span id="status" role="status">Loading tunnels...</span>
     </section>
-    <div asp-validation-summary="All" role="alert"></div>
+    @if (ViewData.ModelState.ErrorCount > 0)
+    {
+        <div asp-validation-summary="All" role="alert"></div>
+    }
     <div id="tunnels"></div>
     <template id="tunnel">
         <article>
