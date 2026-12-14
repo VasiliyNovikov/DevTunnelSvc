@@ -6,12 +6,14 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>DevTunnelSvc Relay</title>
-    <link rel="stylesheet" href="/relay.css" />
+    <link rel="icon" href="/devtunnelsvc.png" />
+    <link rel="stylesheet" href="/relay.css" asp-append-version="true" />
 </head>
 <body>
 <header>
-    <strong>DevTunnelSvc <span>Relay</span></strong>
+    <strong><img src="/devtunnelsvc.png" width="24" height="24" alt="" />DevTunnelSvc Relay</strong>
     @if (User.Identity?.IsAuthenticated == true)
     {
         <form method="post" asp-page-handler="Logout">
@@ -24,10 +26,9 @@
 @if (User.Identity?.IsAuthenticated != true)
 {
     <section class="welcome">
-        <p class="label">Private TCP forwarding</p>
-        <h1>Connect your machines.</h1>
+        <h1>Connect your machines</h1>
         <p>Use the same GitHub account on both machines. Only you can see and connect to your tunnels.</p>
-        <a class="primary" href="/login">Sign in with GitHub</a>
+        <footer><a class="primary" href="/login">Sign in with GitHub</a></footer>
     </section>
 }
 else
@@ -35,10 +36,15 @@ else
     <h1>My tunnels</h1>
     <p>Only your account can access these ports. Hosts restore tunnels after a relay restart.</p>
     <details class="setup">
-        <summary>Set up a machine</summary>
-        <p>Run both commands on each machine. The examples use the local server name <code>azure</code>.</p>
-        <code>devtunnelsvc server add azure https://@Request.Host</code>
-        <code>devtunnelsvc login --server azure</code>
+        <summary>
+            <svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="11" rx="2" /><path d="M10 14v3M6 17h8" /></svg>
+            Set up a machine
+        </summary>
+        <div class="commands">
+            <p>Run both commands on each machine. The examples use the local server name <code>azure</code>.</p>
+            <code>devtunnelsvc server add azure https://@Request.Host</code>
+            <code>devtunnelsvc login --server azure</code>
+        </div>
     </details>
     <section class="toolbar">
         <form method="post" asp-page-handler="Create">
@@ -68,7 +74,13 @@ else
                 <div><dt>TCP connections</dt><dd class="connections"></dd></div>
                 <div><dt>Traffic</dt><dd class="traffic"></dd></div>
             </dl>
-            <details><summary>CLI commands</summary><div class="commands"></div></details>
+            <details>
+                <summary>
+                    <svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2" /><path d="m5 7 3 3-3 3m5 0h4" /></svg>
+                    CLI commands
+                </summary>
+                <div class="commands"></div>
+            </details>
         </article>
     </template>
     <p>Unhosted names expire after 15 minutes. Traffic totals reset with the relay.</p>
