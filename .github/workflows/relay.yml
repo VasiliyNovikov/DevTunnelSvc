@@ -34,6 +34,7 @@ jobs:
         env:
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
           RELAY_APP_NAME: ${{ vars.RELAY_APP_NAME }}
+          RELAY_LOCATION: ${{ vars.RELAY_LOCATION }}
           RELAY_ALLOWED_GITHUB_USER_IDS: ${{ vars.RELAY_ALLOWED_GITHUB_USER_IDS }}
           RELAY_GITHUB_CLIENT_SECRET: ${{ secrets.RELAY_GITHUB_CLIENT_SECRET }}
         run: |
@@ -41,7 +42,8 @@ jobs:
           : "${RELAY_APP_NAME:?Set RELAY_APP_NAME in the relay environment}"
           : "${RELAY_GITHUB_CLIENT_SECRET:?Set the RELAY_GITHUB_CLIENT_SECRET environment secret}"
 
-          az group show --name "$AZURE_RESOURCE_GROUP" --output none --only-show-errors
+          group_location=$(az group show --name "$AZURE_RESOURCE_GROUP" --query location --output tsv --only-show-errors)
+          export RELAY_LOCATION="${RELAY_LOCATION:-$group_location}"
           az deployment group create \
             --resource-group "$AZURE_RESOURCE_GROUP" \
             --parameters eng/relay.bicepparam \

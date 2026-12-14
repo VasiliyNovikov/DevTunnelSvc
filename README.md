@@ -123,7 +123,7 @@ Set `RELAY_ALLOWED_GITHUB_USER_IDS` to one positive numeric GitHub account ID or
 
 #### Deploy to Azure with GitHub Actions
 
-The manual [Deploy relay](.github/workflows/relay.yml) workflow tests and publishes the relay, applies [eng/relay.bicep](eng/relay.bicep) in an **existing resource group**, then deploys the code. It stops if the group is missing or inaccessible. It provisions a **billable** single-instance B2 Linux App Service in the group's region with HTTPS, Always On and `/healthz`. Use a dedicated app: each run reapplies its settings and interrupts active streams.
+The manual [Deploy relay](.github/workflows/relay.yml) workflow tests and publishes the relay, applies [eng/relay.bicep](eng/relay.bicep) in an **existing resource group**, then deploys the code. It stops if the group is missing or inaccessible. It provisions a **billable** single-instance B2 Linux App Service with HTTPS, Always On and `/healthz`. Use a dedicated app: each run reapplies its settings and interrupts active streams.
 
 1. In GitHub **Settings > Environments > relay**, limit deployments to the trusted `main` branch. Add `RELAY_GITHUB_CLIENT_SECRET` as an **environment secret**. The workflow passes it to Bicep's secure parameter, which sets `GitHub__ClientSecret` on the app. Rotate it by updating the environment secret and rerunning the workflow.
 2. In Azure **Microsoft Entra ID > App registrations > New registration**, create a single-tenant deployment identity, e.g. `DevTunnelSvc-deploy`. Leave the redirect URI blank. This is separate from the GitHub OAuth App. You do not need an Azure client secret.
@@ -138,6 +138,7 @@ The manual [Deploy relay](.github/workflows/relay.yml) workflow tests and publis
 | `AZURE_SUBSCRIPTION_ID` | Azure subscription ID |
 | `AZURE_RESOURCE_GROUP` | Name of the existing resource group, e.g. `rg-devtunnelsvc` |
 | `RELAY_APP_NAME` | Globally unique App Service name, e.g. `devtunnelsvc-relay-abc123` |
+| `RELAY_LOCATION` | Optional Azure region for both the app and its plan, e.g. `northeurope`. Defaults to the resource group's region. Choose before first deployment; changing this does not move an existing app. |
 | `RELAY_ALLOWED_GITHUB_USER_IDS` | GitHub user IDs separated by commas, or `*` for all authenticated accounts. Rerun the workflow after changing it. |
 
 Once the workflow is on the default branch, choose **Actions > Deploy relay > Run workflow** on `main`. Copy the exact **GitHub OAuth redirect URI** from the run summary into your GitHub OAuth App's **Redirect URIs**. Open the **Relay URL** to sign in, and use that URL with `devtunnelsvc server add`. Pushes alone do not deploy.
