@@ -22,6 +22,7 @@ internal sealed record SavedMappings(int Version, SavedMapping[] Mappings);
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(SavedMappings))]
 [JsonSerializable(typeof(ServerRegistrations))]
+[JsonSerializable(typeof(RelayRegistrations))]
 internal sealed partial class MappingJson : JsonSerializerContext;
 
 internal sealed class MappingFile(string stateDirectory)

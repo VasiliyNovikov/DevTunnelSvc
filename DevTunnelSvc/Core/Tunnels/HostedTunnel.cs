@@ -1,18 +1,23 @@
-using Microsoft.DevTunnels.Connections;
-
 namespace DevTunnelSvc.Tunnels;
+
+internal interface IHostedConnection : IAsyncDisposable
+{
+    string State { get; }
+    bool Disconnected { get; }
+    Task ConnectionLost { get; }
+    Task AddRouteAsync(Mapping map, CancellationToken ct);
+    Task RemoveRouteAsync(int tunnelPort);
+}
 
 // The relay accepts one host connection per tunnel. The first host mapping opens it, later ones add routes to it,
 // and removing the last route closes it. A mapping added after the connection ended reconnects every route.
 // Each tunnel has its own gate, so an offline tunnel never blocks another.
-internal sealed class HostedTunnel(Func<Mapping, CancellationToken, Task> configure, Func<Mapping[], bool, CancellationToken, Task<MappedHost>> connect)
+internal sealed class HostedTunnel(Func<Mapping, CancellationToken, Task>? configure, Func<Mapping[], bool, CancellationToken, Task<IHostedConnection>> connect)
     : IAsyncDisposable
 {
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly Dictionary<int, Mapping> routes = [];
-    private volatile MappedHost? host;
-
-    private string State => (host?.ConnectionStatus ?? ConnectionStatus.Disconnected).ToString();
+    private volatile IHostedConnection? host;
 
     internal async Task<ILiveTunnel> AddRouteAsync(Mapping map, CancellationToken ct)
     {
@@ -20,9 +25,9 @@ internal sealed class HostedTunnel(Func<Mapping, CancellationToken, Task> config
         try
         {
             // The SDK does not reconnect a host the relay disconnected, for example after another host connected.
-            if (host is { ConnectionStatus: not ConnectionStatus.Disconnected } live)
+            if (host is { Disconnected: false } live)
             {
-                await configure(map, ct);
+                if (configure is not null) await configure(map, ct);
                 await live.AddRouteAsync(map, ct);
             }
             else await ReconnectAsync([.. routes.Values, map], recovering: false, ct);
@@ -38,7 +43,7 @@ internal sealed class HostedTunnel(Func<Mapping, CancellationToken, Task> config
         try
         {
             // Another route may already have restored the shared connection while we waited.
-            if (host is null or { ConnectionStatus: ConnectionStatus.Disconnected })
+            if (host is null or { Disconnected: true })
                 await ReconnectAsync([.. routes.Values], recovering: true, ct);
         }
         finally { gate.Release(); }
@@ -81,7 +86,7 @@ internal sealed class HostedTunnel(Func<Mapping, CancellationToken, Task> config
 
     private sealed class Route(HostedTunnel tunnel, int tunnelPort) : ILiveTunnel
     {
-        public string State => tunnel.State;
+        public string State => tunnel.host?.State ?? "Disconnected";
         public Task ConnectionLost => tunnel.host?.ConnectionLost ?? Task.CompletedTask;
         public Task ReconnectAsync(CancellationToken ct) => tunnel.RestoreRoutesAsync(ct);
         public ValueTask DisposeAsync() => new(tunnel.RemoveRouteAsync(tunnelPort));

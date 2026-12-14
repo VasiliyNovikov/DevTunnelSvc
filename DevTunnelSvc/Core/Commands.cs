@@ -1,13 +1,14 @@
 using System.CommandLine;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc;
 
-internal readonly record struct LoginOptions(bool OpenBrowser, bool CopyToClipboard);
+internal readonly record struct LoginOptions(bool OpenBrowser, bool CopyToClipboard, bool Relay = false);
 internal readonly record struct UpdateOptions(bool CheckOnly, bool Force, string? WorkerTag = null, int? AutoServicePid = null);
 
 internal sealed record LocalActions(
@@ -95,24 +96,22 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command List()
     {
         var server = ServerOption();
-        var list = Action("list", (r, ct) => send(r.GetValue(server) is { } name ? new("list-ssh", Server: SshServer.RequireName(name)) : new("list"), ct));
+        var list = Action("list", (r, ct) => send(r.GetValue(server) is { } name ? new("list-ssh", Server: TunnelKey.RequireName(name)) : new("list"), ct));
         list.Options.Add(server);
         return list;
     }
 
-    private static Option<string> ServerOption() => new("--server") { Description = "Use this registered SSH server." };
+    private static Option<string> ServerOption() => new("--server") { Description = "Use this registered server." };
 
     private Command Server()
     {
-        var servers = new Command("server", "Manage local SSH server registrations.");
+        var servers = new Command("server", "Manage local SSH and HTTPS relay registrations.");
         var name = new Argument<string>("name");
-        var destination = new Argument<string>("user@host");
+        var destination = new Argument<string>("destination") { Description = "An SSH user@host or trusted relay https://host." };
         var key = new Option<string>("--key") { Description = "OpenSSH private key path. Defaults to ~/.ssh/id_rsa." };
-        var port = new Option<int>("--port") { DefaultValueFactory = _ => 22, Description = "SSH server port." };
-        var add = Action("add", (r, ct) => send(new("server-add")
-        {
-            Registration = new(SshServer.RequireName(r.GetRequiredValue(name)), r.GetRequiredValue(destination), r.GetValue(port), SshServer.FromCli(r.GetValue(key)))
-        }, ct));
+        var port = new Option<int?>("--port") { Description = "SSH server port (default: 22)." };
+        var add = Action("add", (r, ct) => send(Register(TunnelKey.RequireName(r.GetRequiredValue(name)),
+            r.GetRequiredValue(destination), r.GetValue(port), r.GetValue(key)), ct));
         add.Arguments.Add(name);
         add.Arguments.Add(destination);
         add.Options.Add(key);
@@ -126,6 +125,16 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         return servers;
     }
 
+    private static Request Register(string name, string destination, int? port, string? key)
+    {
+        if (destination.Contains("://", StringComparison.Ordinal))
+        {
+            if (port.HasValue || key is not null) throw new ArgumentException("--port and --key apply only to SSH servers.");
+            return new("relay-add", Server: name) { RelayOrigin = RelayServer.RequireOrigin(destination).AbsoluteUri };
+        }
+        return new("server-add") { Registration = new(name, destination, port ?? 22, SshServer.FromCli(key)) };
+    }
+
     private Command Create()
     {
         var id = new Argument<string?>("tunnel-id") { Arity = ArgumentArity.ZeroOrOne, Description = "Choose the tunnel ID without its cluster suffix. Omit it to generate an ID." };
@@ -137,7 +146,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
             if (r.GetValue(server) is { } alias)
             {
                 if (selectedRegion is not null) throw new ArgumentException("Choose either --server or --region, not both.");
-                return send(new("create-ssh", r.GetValue(id), Server: SshServer.RequireName(alias)), ct);
+                return send(new("create-ssh", r.GetValue(id), Server: TunnelKey.RequireName(alias)), ct);
             }
             if (r.GetValue(id) is { } tunnelId)
                 return send(new("create-with-id", TunnelKey.RequireId(tunnelId), Region: selectedRegion), ct);
@@ -151,15 +160,25 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
 
     private Command Login()
     {
+        var server = new Option<string>("--server") { Description = "Sign in to this registered HTTPS relay instead of Microsoft Dev Tunnels." };
         var noBrowser = new Option<bool>("--no-browser") { Description = "Print the GitHub URL and one-time code without opening a browser." };
         var noClipboard = new Option<bool>("--no-clipboard") { Description = "Leave the clipboard unchanged during sign-in." };
         var command = Action("login", async (r, ct) =>
         {
-            await send(new("status"), ct);
-            var options = new LoginOptions(OpenBrowser: !r.GetValue(noBrowser), CopyToClipboard: !r.GetValue(noClipboard));
+            var alias = r.GetValue(server);
+            string? origin = null;
+            if (alias is null) await send(new("status"), ct);
+            else
+            {
+                origin = await send(new("relay-origin", Server: TunnelKey.RequireName(alias)), ct);
+                output.WriteLine($"Authorize only if you trust {origin} to receive this app's GitHub access token.");
+            }
+            var options = new LoginOptions(!r.GetValue(noBrowser), !r.GetValue(noClipboard), Relay: alias is not null);
             var signIn = await localActions.Login(output, options, ct);
-            return await send(new("login", SignIn: signIn), ct);
+            return await send(alias is null ? new("login", SignIn: signIn) :
+                new("relay-login", SignIn: signIn, Server: alias) { RelayOrigin = origin }, ct);
         });
+        command.Options.Add(server);
         command.Options.Add(noBrowser);
         command.Options.Add(noClipboard);
         return command;

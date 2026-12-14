@@ -11,7 +11,7 @@ using Microsoft.DevTunnels.Ssh.Tcp.Events;
 namespace DevTunnelSvc.Tunnels;
 
 // The relay accepts one host connection per tunnel, so each host mapping of a tunnel is a route on that connection.
-internal sealed class MappedHost : TunnelRelayTunnelHost
+internal sealed class MappedHost : TunnelRelayTunnelHost, IHostedConnection
 {
     private readonly Lock gate = new();
     // Serializes v2 forwards, so a reconnect and an added route never forward the same tunnel port twice.
@@ -25,29 +25,21 @@ internal sealed class MappedHost : TunnelRelayTunnelHost
         ForwardedPortConnecting += BridgeClientChannel;
     }
 
-    internal Task ConnectionLost { get; }
-
-    // The relay picks the protocol and gates v2 hosting (microsoft/dev-tunnels#656). Its default v1 gives each client
-    // a separate SSH session, to which the SDK forwards every port listed on the tunnel.
-    private bool PerClient => ConnectionProtocol == WebSocketSubProtocol;
-
-    internal static async Task ConfigurePortAsync(ITunnelManagementClient management, Tunnel tunnel, Mapping map, CancellationToken ct)
-    {
-        var existing = tunnel.Ports?.FirstOrDefault(p => p.PortNumber == map.TunnelPort);
-        // The SDK updates non-null fields. Send only the protocol, not the port's ACLs or other settings.
-        var port = new TunnelPort { PortNumber = (ushort)map.TunnelPort, Protocol = map.PortProtocol ?? TunnelProtocol.Auto };
-        if (existing is null)
-            await management.CreateTunnelPortAsync(tunnel, port, options: null, ct);
-        else if (map.PortProtocol is not null && !string.Equals(existing.Protocol ?? TunnelProtocol.Auto, map.PortProtocol, StringComparison.OrdinalIgnoreCase))
-            await management.UpdateTunnelPortAsync(tunnel, port, options: null, ct);
-    }
+    public Task ConnectionLost { get; }
+    string IHostedConnection.State => ConnectionStatus.ToString();
+    bool IHostedConnection.Disconnected => ConnectionStatus == ConnectionStatus.Disconnected;
 
     protected override void SubscribeSessionEvents(SshClientSession session)
     {
         base.SubscribeSessionEvents(session);
         // A v1 relay session has no port forwarding of its own; the SDK restricts each client session it carries.
-        session.GetService<PortForwardingService>()?.AcceptRemoteConnectionsForNonForwardedPorts = false;
+        if (session.GetService<PortForwardingService>() is { } forwarding)
+            forwarding.AcceptRemoteConnectionsForNonForwardedPorts = false;
     }
+
+    // The relay picks the protocol and gates v2 hosting (microsoft/dev-tunnels#656). Its default v1 gives each client
+    // a separate SSH session, to which the SDK forwards every port listed on the tunnel.
+    private bool PerClient => ConnectionProtocol == WebSocketSubProtocol;
 
     protected override async Task ConfigureSessionAsync(Stream stream, bool isReconnect, TunnelConnectionOptions? options, CancellationToken cancellation)
     {
@@ -63,7 +55,7 @@ internal sealed class MappedHost : TunnelRelayTunnelHost
     }
 
     // Adds a port without interrupting the others: v1 lists it for current and future client sessions; v2 forwards it.
-    internal async Task AddRouteAsync(Mapping map, CancellationToken ct)
+    public async Task AddRouteAsync(Mapping map, CancellationToken ct)
     {
         var route = new Route(map.LocalPort, DisposeToken);
         lock (gate) routes.Add(map.TunnelPort, route);
@@ -80,7 +72,7 @@ internal sealed class MappedHost : TunnelRelayTunnelHost
     }
 
     // Stops forwarding a port and closes its open connections without interrupting the others or waiting for the relay.
-    internal async Task RemoveRouteAsync(int tunnelPort)
+    public async Task RemoveRouteAsync(int tunnelPort)
     {
         Route? route;
         RemotePortForwarder? forwarder;

@@ -26,11 +26,11 @@ internal sealed class HttpStub(Func<HttpRequestMessage, CancellationToken, Task<
         return Json(metadata());
     });
 
-    internal static async Task<NameValueCollection> GitHubFormAsync(HttpRequestMessage request, CancellationToken ct)
+    internal static async Task<NameValueCollection> GitHubFormAsync(HttpRequestMessage request, CancellationToken ct, string? clientId = null)
     {
         Assert.AreEqual(HttpMethod.Post, request.Method);
         var fields = System.Web.HttpUtility.ParseQueryString(await request.Content!.ReadAsStringAsync(ct));
-        Assert.AreEqual(Microsoft.DevTunnels.Contracts.TunnelServiceProperties.Production.GitHubAppClientId, fields["client_id"]);
+        Assert.AreEqual(clientId ?? Microsoft.DevTunnels.Contracts.TunnelServiceProperties.Production.GitHubAppClientId, fields["client_id"]);
         return fields;
     }
 }

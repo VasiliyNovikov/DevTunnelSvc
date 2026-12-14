@@ -18,7 +18,7 @@ internal sealed class RelayConnections(ITunnelManagementClient management, ITunn
         if (map.Host)
         {
             var group = hosted.GetOrAdd(map.Tunnel, _ => new(
-                async (route, ct) => await MappedHost.ConfigurePortAsync(management, await getTunnel(ct), route, ct),
+                async (route, ct) => await ConfigurePortAsync(await getTunnel(ct), route, ct),
                 (routes, recovering, ct) => ConnectHostAsync(routes, recovering, getTunnel, ct)));
             return await group.AddRouteAsync(map, cancellation);
         }
@@ -31,14 +31,25 @@ internal sealed class RelayConnections(ITunnelManagementClient management, ITunn
         return client;
     }
 
-    private async Task<MappedHost> ConnectHostAsync(Mapping[] routes, bool recovering, Func<CancellationToken, Task<Tunnel>> getTunnel, CancellationToken ct)
+    private async Task<IHostedConnection> ConnectHostAsync(Mapping[] routes, bool recovering, Func<CancellationToken, Task<Tunnel>> getTunnel, CancellationToken ct)
     {
         var tunnel = await getTunnel(ct);
         if (recovering && tunnel.Status?.HostConnectionCount?.Current > 0)
             throw new InvalidOperationException("A host is already connected to this tunnel.");
         foreach (var route in routes)
-            await MappedHost.ConfigurePortAsync(management, tunnel, route, ct);
+            await ConfigurePortAsync(tunnel, route, ct);
         return await ConnectAsync(new MappedHost(management, trace, routes), tunnel, "host", ct);
+    }
+
+    private async Task ConfigurePortAsync(Tunnel tunnel, Mapping map, CancellationToken ct)
+    {
+        var existing = tunnel.Ports?.FirstOrDefault(p => p.PortNumber == map.TunnelPort);
+        // The SDK updates non-null fields. Send only the protocol, not the port's ACLs or other settings.
+        var port = new TunnelPort { PortNumber = (ushort)map.TunnelPort, Protocol = map.PortProtocol ?? TunnelProtocol.Auto };
+        if (existing is null)
+            await management.CreateTunnelPortAsync(tunnel, port, options: null, ct);
+        else if (map.PortProtocol is not null && !string.Equals(existing.Protocol ?? TunnelProtocol.Auto, map.PortProtocol, StringComparison.OrdinalIgnoreCase))
+            await management.UpdateTunnelPortAsync(tunnel, port, options: null, ct);
     }
 
     private async Task<T> ConnectAsync<T>(T connection, Tunnel tunnel, string role, CancellationToken cancellation) where T : TunnelRelayConnection

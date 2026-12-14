@@ -59,7 +59,7 @@ internal sealed class TunnelService : IAsyncDisposable
             "login-with-mappings" => () => EnrollAsync(request, ct),
             "status" => () => Task.FromResult(Status()),
             LocalStatus.Command => () => Task.FromResult(JsonSerializer.Serialize(
-                new LocalStatus(credential.IsSignedIn, [.. sessions.Values.Select(LocalMappingStatus.From)], providers.Servers.All.Count != 0), StatusJson.Default.LocalStatus)),
+                new LocalStatus(credential.IsSignedIn, [.. sessions.Values.Select(LocalMappingStatus.From)], providers.Servers.All.Count != 0, providers.HasRelays), StatusJson.Default.LocalStatus)),
             "service-pid" => () => Task.FromResult(Environment.ProcessId.ToString(CultureInfo.InvariantCulture)),
             "logout" => () => EndSessionAsync(logout: true),
             "host" or "host-with-protocol" or "connect" => () => OpenAsync(request, ct),
@@ -82,28 +82,37 @@ internal sealed class TunnelService : IAsyncDisposable
         // Distinct commands keep older services from silently ignoring the requested provider, ID or region.
         "create-in-region" => () => providers.Cloud.CreateAsync(tunnelId: null, request.Region ?? throw new ArgumentException("Missing region."), ct),
         "create-with-id" => () => providers.Cloud.CreateAsync(TunnelKey.RequireId(request.Tunnel), request.Region, ct),
-        "create-ssh" => () => providers.For(SshServer.RequireName(request.Server)).CreateAsync(request.Tunnel, null, ct),
-        "server-add" => () => Task.FromResult(AddServer(request.Registration)),
-        "server-remove" => () => Task.FromResult(RemoveServer(SshServer.RequireName(request.Server))),
-        "server-list" => () => Task.FromResult(providers.Servers.List()),
+        "create-ssh" => () => providers.Named(request.Server).CreateAsync(request.Tunnel, null, ct),
+        "server-add" => () => Task.FromResult(providers.Register(request.Registration)),
+        "relay-add" => () => Task.FromResult(providers.RegisterRelay(request.Server, request.RelayOrigin)),
+        "relay-origin" => () => Task.FromResult(providers.Relays.Get(request.Server).Server.Origin.AbsoluteUri),
+        "relay-login" => () => LoginRelayAsync(request, ct),
+        "server-remove" => () => RemoveServerAsync(TunnelKey.RequireName(request.Server), ct),
+        "server-list" => () => Task.FromResult(providers.Registered()),
         "list" => () => ListAsync(ct),
-        "list-ssh" => async () => TunnelSummary.FormatTable(await providers.For(SshServer.RequireName(request.Server)).ListAsync(ct)),
+        "list-ssh" => async () => TunnelSummary.FormatTable(await providers.Named(request.Server).ListAsync(ct)),
         "regions" => () => RegionsAsync(ct),
         "delete" => () => DeleteAsync(TunnelKey.Parse(request.Tunnel), ct),
         _ => throw new ArgumentException("Unknown service command."),
     };
 
-    private string AddServer(SshRegistration? registration)
+    private async Task<string> LoginRelayAsync(Request request, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(registration);
-        return providers.Servers.Add(new(registration.Name, registration.Destination, registration.Port, registration.Key, Guid.NewGuid()));
+        var provider = providers.Relays.Get(request.Server);
+        if (provider.Server.Origin.AbsoluteUri != request.RelayOrigin)
+            throw new InvalidOperationException("Relay registration changed during sign-in. Start login again.");
+        if (sessions.Values.Any(s => s.Map.Tunnel.Server == request.Server))
+            throw new InvalidOperationException("Remove the relay's mappings before changing accounts.");
+        mappings.Save(SavedMappings);
+        await provider.Login.ReplaceAsync(request.SignIn ?? throw new ArgumentException("Missing relay sign-in."), ct);
+        return $"Signed in to {provider.Server.Name}.";
     }
 
-    private string RemoveServer(string server)
+    private Task<string> RemoveServerAsync(string server, CancellationToken ct)
     {
         if (sessions.Values.Any(s => s.Map.Tunnel.Server == server))
             throw new InvalidOperationException("Remove this server's mappings with 'unhost' or 'disconnect' first.");
-        return providers.Servers.Remove(server);
+        return providers.RemoveAsync(server, ct);
     }
 
     private async Task<string> LoginAsync(GitHubCredential? signIn, CancellationToken ct)
@@ -126,7 +135,7 @@ internal sealed class TunnelService : IAsyncDisposable
         mappings.Save(SavedMappings.Concat(routes));
         Restore(routes);
         mappings.FinishImport();
-        var notice = imported.Length == routes.Length ? "" : " Personal SSH mappings were not imported. Register SSH relays for this service identity separately.";
+        var notice = imported.Length == routes.Length ? "" : " Personal SSH mappings were not imported. Register SSH and HTTPS relays for this service identity separately.";
         return $"{message} Imported {routes.Length} saved mappings.{notice}";
     }
 
@@ -157,7 +166,7 @@ internal sealed class TunnelService : IAsyncDisposable
     private MappingSession Track(Mapping map, ILiveTunnel? connected = null) =>
         new(map, ct => OpenMappingAsync(map, ct), Task.Delay, writeEvent, connected);
 
-    private Task<ILiveTunnel> OpenMappingAsync(Mapping map, CancellationToken ct) => providers.For(map.Tunnel.Server).OpenAsync(map, ct);
+    private Task<ILiveTunnel> OpenMappingAsync(Mapping map, CancellationToken ct) => providers.For(map.Tunnel).OpenAsync(map, ct);
 
     private string? RenamedClient(string? legacyName) => sessions.Values.FirstOrDefault(s => s.Map.WasNamed(legacyName))?.Map.Name;
 
@@ -178,7 +187,7 @@ internal sealed class TunnelService : IAsyncDisposable
     {
         if (sessions.Values.Any(s => s.Map.Tunnel == key))
             throw new InvalidOperationException("Use 'unhost' or 'disconnect' to remove this tunnel's active mappings before deleting it.");
-        return await providers.For(key.Server).DeleteAsync(key, ct) ? $"Deleted {key}." : throw new InvalidOperationException($"Tunnel {key} was not found.");
+        return await providers.For(key).DeleteAsync(key, ct) ? $"Deleted {key}." : throw new InvalidOperationException($"Tunnel {key} was not found.");
     }
 
     private async Task<string> EndSessionAsync(bool logout)
@@ -189,7 +198,7 @@ internal sealed class TunnelService : IAsyncDisposable
             if (logout)
             {
                 try { mappings.FinishImport(); mappings.Save([]); }
-                finally { await credential.ReplaceAsync(null, CancellationToken.None); }
+                finally { await Task.WhenAll(credential.ReplaceAsync(null, CancellationToken.None), providers.LogoutAsync()); }
             }
         }
         return logout ? "Signed out. Saved credential removed." : "Service stopping.";

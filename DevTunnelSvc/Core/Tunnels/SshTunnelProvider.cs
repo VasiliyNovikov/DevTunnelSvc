@@ -27,8 +27,8 @@ internal sealed class SshTunnelProvider(SshServer server, SshKeyHome home) : ITu
 
     public Task<string> CreateAsync(string? tunnelId, string? region, CancellationToken cancellation)
     {
-        if (region is not null) throw new ArgumentException("SSH servers do not have Microsoft Dev Tunnels regions.", nameof(region));
-        return WithCatalogAsync((catalog, ct) => catalog.CreateAsync(tunnelId, ct), cancellation);
+        var name = TunnelKey.RequestedName(tunnelId, region);
+        return WithCatalogAsync((catalog, ct) => catalog.CreateAsync(name, ct), cancellation);
     }
 
     public Task<bool> DeleteAsync(TunnelKey key, CancellationToken cancellation) =>
@@ -43,15 +43,13 @@ internal sealed class SshTunnelProvider(SshServer server, SshKeyHome home) : ITu
         return await action(peer.Catalog, ct);
     }
 
-    public async Task<ILiveTunnel> OpenAsync(Mapping map, CancellationToken cancellation)
+    public Task<ILiveTunnel> OpenAsync(Mapping map, CancellationToken cancellation)
     {
-        if (map.PortProtocol is not (null or "auto")) throw new ArgumentException("SSH tunnels forward raw TCP; use --protocol auto or omit it.");
-        var live = new SshMapping(ct => ConnectAsync(map, ct));
-        await live.ReconnectAsync(cancellation);
-        return live;
+        map.RequireRawTcp();
+        return SingleMapping.OpenAsync(ct => ConnectAsync(map, ct), cancellation);
     }
 
-    private async Task<SshForward> ConnectAsync(Mapping map, CancellationToken ct)
+    private async Task<IForward> ConnectAsync(Mapping map, CancellationToken ct)
     {
         var peer = await ConnectPeerAsync(ct);
         try { return await peer.ForwardAsync(map, ct); }
@@ -106,28 +104,10 @@ internal sealed class SshPeer(SshClient client, SftpClient files, SshCatalog cat
     public void Dispose() { files.Dispose(); client.Dispose(); }
 }
 
-internal sealed class SshMapping(Func<CancellationToken, Task<SshForward>> connect) : ILiveTunnel
-{
-    private volatile SshForward? current;
-    public string State => current is { Lost.IsCompleted: false } ? "Connected" : "Disconnected";
-    public Task ConnectionLost => current?.Lost ?? Task.CompletedTask;
-
-    public async Task ReconnectAsync(CancellationToken ct)
-    {
-        await DisposeAsync();
-        current = await connect(ct);
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (Interlocked.Exchange(ref current, null) is { } previous) await previous.DisposeAsync();
-    }
-}
-
 internal sealed class SshForward(SshPeer peer, IDisposable forward, Func<Task>? unpublish,
-    CancellationToken stopped) : IAsyncDisposable
+    CancellationToken stopped) : IForward
 {
-    internal Task Lost { get; } = Task.Delay(Timeout.InfiniteTimeSpan, stopped)
+    public Task Lost { get; } = Task.Delay(Timeout.InfiniteTimeSpan, stopped)
         .ContinueWith(static _ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 
     public async ValueTask DisposeAsync()

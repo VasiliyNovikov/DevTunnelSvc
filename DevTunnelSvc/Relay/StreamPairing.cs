@@ -1,0 +1,106 @@
+using System.Net.WebSockets;
+using System.Threading.Channels;
+using DevTunnelSvc.Protocol;
+
+namespace DevTunnelSvc.Relay;
+
+internal sealed class HostLease(Allocation tunnel, RelaySession session) : IDisposable
+{
+    internal Guid Id { get; } = Guid.NewGuid();
+    internal Allocation Tunnel => tunnel;
+    internal RelaySession Session => session;
+    internal RelayLifetime Lifetime { get; } = new();
+    internal Dictionary<int, RelayLifetime> Ports { get; } = [];
+    internal Channel<RelayNotice> Notices { get; } = Channel.CreateBounded<RelayNotice>(RelayApi.StreamLimit);
+
+    public void Dispose()
+    {
+        Lifetime.Dispose();
+        Notices.Writer.TryComplete();
+        foreach (var route in Ports.Values) route.Dispose();
+    }
+}
+
+internal sealed class StreamPair(HostLease host, CancellationToken withdrawn)
+{
+    internal Guid Id { get; } = Guid.NewGuid();
+    internal HostLease Host => host;
+    internal CancellationToken Withdrawn => withdrawn;
+    internal TaskCompletionSource<WebSocket> Target { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+}
+
+public sealed partial class TunnelRegistry
+{
+    private readonly Dictionary<Guid, StreamPair> pending = [];
+    private readonly Dictionary<long, int> streams = [], watchers = [];
+
+    private static void Reserve(Dictionary<long, int> usage, long user)
+    {
+        var count = usage.GetValueOrDefault(user);
+        if (count >= RelayApi.StreamLimit || usage.Values.Sum() >= 1024) throw RelayError.Full();
+        usage[user] = count + 1;
+    }
+
+    private static void Return(Dictionary<long, int> usage, long user)
+    {
+        if (--usage[user] == 0) usage.Remove(user);
+    }
+
+    private (HostLease Host, CancellationToken Withdrawn) Route(long user, string name, int port)
+    {
+        var host = Find(user, name).Host;
+        if (host is null || !host.Ports.TryGetValue(port, out var route)) throw RelayError.Missing();
+        return (host, route.Ended);
+    }
+
+    internal CancellationToken Watch(long user, string name, int port)
+    {
+        lock (gate)
+        {
+            var route = Route(user, name, port);
+            Reserve(watchers, user);
+            return route.Withdrawn;
+        }
+    }
+
+    internal void Unwatch(long user)
+    {
+        lock (gate) Return(watchers, user);
+    }
+
+    internal StreamPair Begin(long user, string name, int port)
+    {
+        lock (gate)
+        {
+            var (host, withdrawn) = Route(user, name, port);
+            Reserve(streams, user);
+            var pair = new StreamPair(host, withdrawn);
+            pending.Add(pair.Id, pair);
+            host.Tunnel.Connections++;
+            return pair;
+        }
+    }
+
+    internal StreamPair Take(RelaySession session, Guid id)
+    {
+        lock (gate)
+        {
+            if (!pending.TryGetValue(id, out var pair) || pair.Host.Session != session || pair.Withdrawn.IsCancellationRequested)
+                throw RelayError.Missing();
+            pending.Remove(id);
+            return pair;
+        }
+    }
+
+    internal void End(StreamPair pair)
+    {
+        lock (gate)
+        {
+            pending.Remove(pair.Id);
+            pair.Host.Tunnel.Connections--;
+            Return(streams, pair.Host.Session.User);
+        }
+        pair.Finished.SetResult();
+    }
+}

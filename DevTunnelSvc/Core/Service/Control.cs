@@ -24,6 +24,9 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SshRegistration? Registration { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RelayOrigin { get; init; }
+
     // Older services identified clients by listen port. Never let one disconnect the wrong mapping.
     internal static Request RemoveMapping(bool host, string reference) =>
         new(host ? "unhost" : "disconnect-tunnel-port", Mapping.NameOf(host, reference));

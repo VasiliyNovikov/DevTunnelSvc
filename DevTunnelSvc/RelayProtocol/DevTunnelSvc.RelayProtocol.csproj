@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="DevTunnelSvc.Core" />
+    <InternalsVisibleTo Include="DevTunnelSvc.Relay" />
+  </ItemGroup>
+</Project>

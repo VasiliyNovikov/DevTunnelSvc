@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Text.Json;
+using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Service;
@@ -56,6 +57,6 @@ internal static class ControlServer
         await Control.WriteReplyAsync(pipe, reply, timeout.Token);
     }
 
-    internal static string ErrorMessage(Exception error) => error is HttpRequestException http
+    internal static string ErrorMessage(Exception error) => error is HttpRequestException http and not RelayRequestException
         ? $"Dev Tunnels HTTP request failed ({http.StatusCode})." : error.Message;
 }

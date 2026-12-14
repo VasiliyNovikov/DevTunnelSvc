@@ -11,21 +11,22 @@ using Microsoft.CodeAnalysis.CodeMetrics;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.MSBuild;
 
-var projectFile = Repository.Project(Repository.NativeHost);
+var projectFiles = new[] { Repository.Project(Repository.NativeHost), Repository.Project("Relay") };
 var report = Repository.ReportPath("metrics");
 File.Delete(report);
 var maxSourceLines = Repository.Threshold("maxMethodSourceLines");
 var maxExecutableLines = Repository.Threshold("maxMethodExecutableLines");
 
 // Also enforce the four SDK analyzer thresholds when this check runs outside CI.
-var build = await Process.RunAsync("dotnet", ["build", projectFile, "-c", "Release"]);
-if (build.ExitCode != 0)
-    return build.ExitCode;
-
 using var workspace = MSBuildWorkspace.Create(new Dictionary<string, string> { ["Configuration"] = "Release" });
-var host = await workspace.OpenProjectAsync(projectFile);
-var core = host.Solution.Projects.Single(p => p.FilePath == Repository.Project("Core"));
-var symbols = (await MeasureAsync(core)).Concat(await MeasureAsync(host)).ToArray();
+foreach (var projectFile in projectFiles)
+{
+    var build = await Process.RunAsync("dotnet", ["build", projectFile, "-c", "Release"]);
+    if (build.ExitCode != 0) return build.ExitCode;
+    await workspace.OpenProjectAsync(projectFile);
+}
+var symbols = new List<CodeAnalysisMetricData>();
+foreach (var project in workspace.CurrentSolution.Projects) symbols.AddRange(await MeasureAsync(project));
 var failuresToLoad = workspace.Diagnostics.Where(d => d.Kind == WorkspaceDiagnosticKind.Failure).Select(d => d.Message).ToArray();
 if (failuresToLoad.Length != 0) throw new InvalidDataException(string.Join(Environment.NewLine, failuresToLoad));
 var types = symbols.Where(m => m.Symbol is INamedTypeSymbol)

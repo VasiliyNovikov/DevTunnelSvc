@@ -1,0 +1,44 @@
+:root {
+    color-scheme: light dark;
+    --paper: light-dark(#fff, #162129);
+    --ink: light-dark(#132e35, #edf7fc);
+    --muted: light-dark(#455d66, #b4c6d1);
+    --border: light-dark(#cbdadd, #3d515c);
+    --accent: light-dark(#00685e, #70e4cb);
+    font: 16px/1.5 system-ui, sans-serif;
+    color: var(--ink);
+    background: light-dark(#f4f8fa, #0e161c);
+}
+* { box-sizing: border-box; }
+body { max-width: 64rem; margin: auto; padding: 0 5vw 4rem; }
+header, form, .toolbar, .heading, .commands > div {
+    display: flex; align-items: center; gap: .85rem; flex-wrap: wrap;
+}
+form[hidden] { display: none; }
+header, .toolbar, .commands > div { justify-content: space-between; }
+header { padding: 1.4rem 0; border-bottom: 1px solid var(--border); }
+header strong { font-size: 1.2rem; }
+strong span, .label, .active .state { color: var(--accent); }
+h1 { margin: 2.8rem 0 .5rem; font-size: clamp(2rem, 6vw, 3rem); line-height: 1.15; letter-spacing: -.04em; }
+h2 { margin: 0; font-size: 1.25rem; overflow-wrap: anywhere; }
+p, dt, #status, .state { color: var(--muted); }
+.welcome { margin: 15vh auto; max-width: 31rem; }
+.welcome h1 { margin-top: 0; }
+.label { font-size: .8rem; text-transform: uppercase; font-weight: 700; letter-spacing: .1em; }
+article, .setup { background: var(--paper); border: 1px solid var(--border); border-radius: .8rem; padding: 1.25rem; margin: 1rem 0; }
+.toolbar { margin-top: 2.2rem; }
+input, button, .primary {
+    font: inherit; padding: .45rem .85rem; border-radius: .4rem; max-width: 100%;
+    border: 1px solid var(--border); color: inherit; background: var(--paper);
+}
+button, summary, .primary { cursor: pointer; font-weight: 600; }
+button:hover, .primary:hover { outline: 2px solid var(--accent); outline-offset: 2px; }
+.primary { display: inline-block; background: var(--accent); color: var(--paper); border-color: transparent; text-decoration: none; }
+.delete, [role=alert] { color: light-dark(#a31d3a, #ff98ac); }
+.heading form { margin-left: auto; }
+dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1rem; }
+dt, .state, #status { font-size: .875rem; }
+dd { margin: .25rem 0; font-variant-numeric: tabular-nums; }
+code { font-size: .9rem; overflow-wrap: anywhere; }
+.setup > code, .commands > div { margin-top: .8rem; }
+.setup > code { display: block; }

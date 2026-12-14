@@ -1,22 +1,34 @@
 using System.Globalization;
+using DevTunnelSvc.Protocol;
 using Microsoft.DevTunnels.Contracts;
 
 namespace DevTunnelSvc.Tunnels;
 
-internal sealed record TunnelKey(string Id, string? Cluster, string? Server = null)
+internal sealed record TunnelKey(string Id, string? Cluster, string? Server = null, bool IsRelay = false)
 {
     public static TunnelKey Parse(string? value)
     {
         if (value?.Split('/') is ["ssh", var server, var name]) return Ssh(server, name);
+        if (value?.Split('/') is ["relay", var alias, var tunnel]) return Relay(alias, tunnel);
         if (value?.Split('.') is not [var id, var cluster] ||
             !TunnelConstraints.IsValidNewTunnelId(id) || !TunnelConstraints.IsValidClusterId(cluster))
-            throw new ArgumentException("Expected a tunnel ID and cluster (my-tunnel.use2) or ssh/SERVER/NAME.");
+            throw new ArgumentException("Expected a tunnel ID and cluster (my-tunnel.use2), ssh/SERVER/NAME or relay/SERVER/NAME.");
         return new(id, cluster);
     }
 
-    internal static TunnelKey Ssh(string server, string id) => new(SshServer.RequireName(id), null, SshServer.RequireName(server));
+    internal static TunnelKey Ssh(string server, string id) => new(RequireName(id), null, RequireName(server));
+    internal static TunnelKey Relay(string server, string id) => new(RequireName(id), null, RequireName(server), IsRelay: true);
 
-    public override string ToString() => Server is null ? $"{Id}.{Cluster}" : $"ssh/{Server}/{Id}";
+    internal static string RequireName(string? name) => name is not null && RelayApi.IsName(name) ? name :
+        throw new ArgumentException("Use 1-32 lowercase letters, digits or hyphens, starting with a letter or digit.");
+
+    internal static string? RequestedName(string? name, string? region)
+    {
+        if (region is not null) throw new ArgumentException("Custom servers do not have Microsoft Dev Tunnels regions.", nameof(region));
+        return name is null ? null : RequireName(name);
+    }
+
+    public override string ToString() => Server is null ? $"{Id}.{Cluster}" : $"{(IsRelay ? "relay" : "ssh")}/{Server}/{Id}";
 
     internal static string RequireId(string? id) => id is not null && TunnelConstraints.IsValidNewTunnelId(id) ? id :
         throw new ArgumentException("Expected a valid tunnel ID without a cluster suffix, for example build-vm.");
@@ -31,6 +43,11 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
     // The tunnel port identifies a mapping in either role, so a client maps each tunnel port to one listener.
     public string Name => $"{(Host ? HostPrefix : ClientPrefix)}{Tunnel}:{TunnelPort}";
     public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";
+
+    internal void RequireRawTcp()
+    {
+        if (PortProtocol is not (null or "auto")) throw new ArgumentException("Custom tunnels forward raw TCP; use --protocol auto or omit it.");
+    }
 
     // Before v0.1.23, a client mapping's name ended with its listen port.
     internal bool WasNamed(string? name) => !Host && name == $"{ClientPrefix}{Tunnel}:{LocalPort}";

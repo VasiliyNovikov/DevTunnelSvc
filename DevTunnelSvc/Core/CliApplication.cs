@@ -33,13 +33,14 @@ internal sealed class CliApplication(IHostPlatform platform)
           start                           Start the service in the background
           run                             Run the service in the foreground
           stop                            Stop the service and keep saved mappings and sign-in
-          login [--no-browser] [--no-clipboard]  Sign in with GitHub
-          logout                          Forget all mappings and remove the saved GitHub sign-in
+          login [--server <name>] [--no-browser] [--no-clipboard]  Sign in with GitHub
+          logout                          Forget all mappings and remove saved GitHub sign-ins
           server add <name> <user@host> [--port <port>] [--key <path>]  Register an SSH relay (default key: ~/.ssh/id_rsa)
-          server list | server remove <name>   List or remove local SSH relay registrations
-          create [<tunnel-id>] [--region <region> | --server <name>]  Create a Microsoft or SSH tunnel
+          server add <name> <https://host>  Register a trusted WebSocket relay for relay/SERVER/NAME tunnels
+          server list | server remove <name>   List or remove local relay registrations
+          create [<tunnel-id>] [--region <region> | --server <name>]  Create a named or generated tunnel
           delete <tunnel>                 Delete an owned tunnel
-          list [--server <name>]          List available tunnels, or only one SSH server's shared catalog
+          list [--server <name>]          List available tunnels, or just one server's catalog
           regions                         Compare regions by latency from this machine and recommendation
           host <tunnel>:<port>[:<target-port>] [--protocol auto|http|https]
           connect <tunnel>:<port>[:<listen-port>]
@@ -104,7 +105,7 @@ internal sealed class CliApplication(IHostPlatform platform)
 
     private Task<GitHubCredential> LoginAsync(TextWriter output, LoginOptions options, CancellationToken ct) =>
         new DeviceLogin(Http, Task.Delay, options.OpenBrowser ? platform.Desktop.OpenAsync : null,
-            options.CopyToClipboard ? platform.Desktop.CopyUserCodeAsync : null).SignInAsync(output, ct);
+            options.CopyToClipboard ? platform.Desktop.CopyUserCodeAsync : null).SignInAsync(output, ct, options.Relay);
 
     private Task<string> UpdateAsync(UpdateOptions options, CancellationToken ct) =>
         new CliUpdate(Http, Version, GetUpdateInstallation).RunAsync(options, ct);

@@ -49,6 +49,20 @@ public sealed class CliTests
     }
 
     [TestMethod]
+    public async Task RelayHelpDistinguishesTrustedOriginsAndSshOnlyOptions()
+    {
+        var add = await Cli.CaptureAsync(["server", "add", "--help"]);
+        Assert.Contains("trusted relay https://host", add.Output);
+        Assert.Contains("SSH server port", add.Output);
+        Assert.Contains("OpenSSH private key", add.Output);
+        var login = await Cli.CaptureAsync(["login", "--help"]);
+        Assert.Contains("HTTPS relay", login.Output);
+        Assert.Contains("without opening a browser", login.Output);
+        Assert.Contains("clipboard unchanged", login.Output);
+        Assert.Contains("registered server", (await Cli.CaptureAsync(["list", "--help"])).Output);
+    }
+
+    [TestMethod]
     public async Task SshRegistrationAndCreateUseDistinctRequestsAndKeepTheSelectedKey()
     {
         var requests = new List<Request>();

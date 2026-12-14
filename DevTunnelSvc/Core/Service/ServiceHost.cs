@@ -1,5 +1,6 @@
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
 
@@ -14,7 +15,9 @@ internal static class ServiceHost
         http.Timeout = TimeSpan.FromSeconds(20);
         using var credential = new SessionCredential(new CredentialFile(directory, protection), (token, ct) => GitHubOAuth.RefreshAsync(http, token, ct), TimeProvider.System);
         await using var backend = new TunnelBackend(() => credential.RequireTokenAsync(lifetime.Token), writeEvent: writeEvent);
-        var providers = CreateProviders(backend, credential, directory, home);
+        using var transport = RelayTransport.CreateClient();
+        await using var relays = new RelayServers(directory, protection, http, transport, TimeProvider.System, writeEvent);
+        var providers = CreateProviders(backend, credential, directory, home, relays);
         await using var service = new TunnelService(providers, credential, new MappingFile(directory), writeEvent);
         await using var updates = new AutoUpdates(directory, backgroundUpdates, writeEvent, lifetime.Token);
         // Close the tray and await any management query before disposing the backend or its credential.
@@ -25,6 +28,6 @@ internal static class ServiceHost
         else await tray.WaitAsync(controls, lifetime);
     }
 
-    private static TunnelProviders CreateProviders(ICloudTunnelProvider cloud, SessionCredential credential, string directory, SshKeyHome home) =>
-        new(cloud, () => credential.IsSignedIn, new(directory, home.ServiceOwned), server => new SshTunnelProvider(server, home));
+    private static TunnelProviders CreateProviders(ICloudTunnelProvider cloud, SessionCredential credential, string directory, SshKeyHome home, RelayServers relays) =>
+        new(cloud, () => credential.IsSignedIn, new(directory, home.ServiceOwned), server => new SshTunnelProvider(server, home), relays);
 }

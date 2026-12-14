@@ -5,6 +5,7 @@ WORKDIR /src
 COPY Directory.Build.props Directory.Packages.props code-metrics-baseline.props ./
 COPY DevTunnelSvc/.globalconfig DevTunnelSvc/Directory.Build.props DevTunnelSvc/Directory.Build.targets DevTunnelSvc/
 COPY DevTunnelSvc/Core/ DevTunnelSvc/Core/
+COPY DevTunnelSvc/RelayProtocol/ DevTunnelSvc/RelayProtocol/
 COPY DevTunnelSvc/Linux/ DevTunnelSvc/Linux/
 COPY eng/release.cs eng/Repository.cs eng/
 ARG VERSION

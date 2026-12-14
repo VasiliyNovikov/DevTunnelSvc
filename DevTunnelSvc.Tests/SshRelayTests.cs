@@ -91,13 +91,13 @@ public sealed class SshRelayTests
             Assert.Contains("already hosted", (await Assert.ThrowsExactlyAsync<IOException>(() => client.OpenAsync(hosting, ct))).Message);
             await VerifySeparateNamespaceAsync(client, hosting, ct);
             await using var connected = await client.OpenAsync(Mapping.Create(false, tunnel, 8080, port), ct);
-            await ReachAppAsync(app, port, ct);
+            await ForwardingTests.ReachAppAsync(app, port, ct);
             await relay.RestartAsync(ct);
             await Task.WhenAll(published.ConnectionLost, connected.ConnectionLost).WaitAsync(ct);
             Assert.AreEqual("Disconnected", published.State);
             await published.ReconnectAsync(ct);
             await connected.ReconnectAsync(ct);
-            await ReachAppAsync(app, port, ct);
+            await ForwardingTests.ReachAppAsync(app, port, ct);
         }
         Assert.IsEmpty((await client.ListAsync(ct)).Single().TunnelPorts);
         Assert.IsTrue(await client.DeleteAsync(TunnelKey.Parse(tunnel), ct));
@@ -117,13 +117,6 @@ public sealed class SshRelayTests
         Assert.IsTrue(await provider.DeleteAsync(second, ct));
     }
 
-    private static async Task ReachAppAsync(TcpListener app, int port, CancellationToken ct)
-    {
-        using var caller = new TcpClient();
-        await caller.ConnectAsync(IPAddress.Loopback, port, ct);
-        using var target = await app.AcceptTcpClientAsync(ct);
-        await ForwardingTests.RoundTripAsync(caller.GetStream(), target.GetStream(), ct);
-    }
 }
 
 internal sealed class LoopbackSshd : IDisposable

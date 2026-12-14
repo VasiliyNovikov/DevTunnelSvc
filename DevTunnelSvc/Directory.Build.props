@@ -4,12 +4,12 @@
     <RootNamespace>DevTunnelSvc</RootNamespace>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(MSBuildProjectName)' != 'DevTunnelSvc.Core'">
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'DevTunnelSvc.Windows' or '$(MSBuildProjectName)' == 'DevTunnelSvc.Linux'">
     <OutputType>Exe</OutputType>
     <AssemblyName>devtunnelsvc</AssemblyName>
     <PackageId>$(MSBuildProjectName)</PackageId>
   </PropertyGroup>
-  <PropertyGroup Condition="'$(OutputType)' == 'Exe' and '$(RuntimeIdentifier)' != ''">
+  <PropertyGroup Condition="'$(AssemblyName)' == 'devtunnelsvc' and '$(RuntimeIdentifier)' != ''">
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <PublishReadyToRun>true</PublishReadyToRun>

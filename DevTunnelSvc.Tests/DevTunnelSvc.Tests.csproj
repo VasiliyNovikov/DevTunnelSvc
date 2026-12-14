@@ -16,6 +16,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\DevTunnelSvc\Core\DevTunnelSvc.Core.csproj" />
+    <ProjectReference Include="..\DevTunnelSvc\Relay\DevTunnelSvc.Relay.csproj" />
+    <ProjectReference Include="..\DevTunnelSvc\RelayProtocol\DevTunnelSvc.RelayProtocol.csproj" />
   </ItemGroup>
   <ItemGroup Condition="$(TargetFramework.Contains('-windows'))">
     <ProjectReference Include="..\DevTunnelSvc\Windows\DevTunnelSvc.Windows.csproj" />
@@ -28,11 +30,12 @@
 
   <ItemGroup>
     <PackageReference Include="coverlet.msbuild" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="MSTest" />
   </ItemGroup>
 
   <PropertyGroup Condition="'$(CollectCoverage)' == 'true'">
-    <Include>[DevTunnelSvc.Core]*,[devtunnelsvc]*</Include>
+    <Include>[DevTunnelSvc.Core]*,[DevTunnelSvc.RelayProtocol]*,[DevTunnelSvc.Relay]*,[devtunnelsvc]*</Include>
     <ExcludeByFile>**/System.Text.Json.SourceGeneration.JsonSourceGenerator/*.g.cs,**/Microsoft.Interop.LibraryImportGenerator/LibraryImports.g.cs</ExcludeByFile>
     <CoverletOutput>$(MSBuildProjectDirectory)/../artifacts/coverage/</CoverletOutput>
     <CoverletOutputFormat>cobertura</CoverletOutputFormat>

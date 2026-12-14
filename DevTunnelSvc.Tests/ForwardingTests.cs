@@ -89,6 +89,14 @@ public sealed class ForwardingTests : IDisposable
         await Assert.ThrowsExactlyAsync<SocketException>(() => stopped.ConnectAsync(IPAddress.Loopback, localPort, ct).AsTask());
     }
 
+    internal static async Task ReachAppAsync(TcpListener app, int port, CancellationToken ct)
+    {
+        using var caller = new TcpClient();
+        await caller.ConnectAsync(IPAddress.Loopback, port, ct);
+        using var target = await app.AcceptTcpClientAsync(ct);
+        await RoundTripAsync(caller.GetStream(), target.GetStream(), ct);
+    }
+
     internal static async Task RoundTripAsync(Stream caller, Stream app, CancellationToken ct)
     {
         byte[] buffer = new byte[3];

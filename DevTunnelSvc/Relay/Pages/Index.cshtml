@@ -1,0 +1,76 @@
+@page
+@model DevTunnelSvc.Relay.Pages.IndexModel
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DevTunnelSvc Relay</title>
+    <link rel="stylesheet" href="/relay.css" />
+</head>
+<body>
+<header>
+    <strong>DevTunnelSvc <span>Relay</span></strong>
+    @if (User.Identity?.IsAuthenticated == true)
+    {
+        <form method="post" asp-page-handler="Logout">
+            <span>@User.Identity.Name</span>
+            <button>Sign out</button>
+        </form>
+    }
+</header>
+<main>
+@if (User.Identity?.IsAuthenticated != true)
+{
+    <section class="welcome">
+        <p class="label">Private TCP forwarding</p>
+        <h1>Connect your machines.</h1>
+        <p>Use the same GitHub account on both machines. Only you can see and connect to your tunnels.</p>
+        <a class="primary" href="/login">Sign in with GitHub</a>
+    </section>
+}
+else
+{
+    <h1>My tunnels</h1>
+    <p>Only your account can access these ports. Hosts restore tunnels after a relay restart.</p>
+    <details class="setup">
+        <summary>Set up a machine</summary>
+        <p>Run both commands on each machine. The examples use the local server name <code>azure</code>.</p>
+        <code>devtunnelsvc server add azure https://@Request.Host</code>
+        <code>devtunnelsvc login --server azure</code>
+    </details>
+    <section class="toolbar">
+        <form method="post" asp-page-handler="Create">
+            <label for="name">Tunnel name</label>
+            <input id="name" name="name" placeholder="web" required maxlength="32" pattern="[a-z0-9][a-z0-9\-]{0,31}" />
+            <button class="primary">Create</button>
+        </form>
+        <span id="status" role="status">Loading tunnels...</span>
+    </section>
+    <div asp-validation-summary="All" role="alert"></div>
+    <div id="tunnels"></div>
+    <template id="tunnel">
+        <article>
+            <div class="heading">
+                <h2></h2>
+                <span class="state"></span>
+                <form method="post" asp-page-handler="Delete">
+                    <input type="hidden" name="name" />
+                    <button class="delete">Delete</button>
+                </form>
+            </div>
+            <dl>
+                <div><dt>Published ports</dt><dd class="ports"></dd></div>
+                <div><dt>TCP connections</dt><dd class="connections"></dd></div>
+                <div><dt>Traffic</dt><dd class="traffic"></dd></div>
+            </dl>
+            <details><summary>CLI commands</summary><div class="commands"></div></details>
+        </article>
+    </template>
+    <p>Unhosted names expire after 15 minutes. Traffic totals reset with the relay.</p>
+    <script src="/relay.js" defer></script>
+}
+</main>
+</body>
+</html>

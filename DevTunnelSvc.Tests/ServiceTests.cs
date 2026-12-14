@@ -9,7 +9,7 @@ using DevTunnelSvc.Tunnels;
 namespace DevTunnelSvc.Tests;
 
 [TestClass]
-public sealed class ServiceTests : IDisposable
+public sealed partial class ServiceTests : IDisposable
 {
     private DirectoryInfo stateDirectory = null!;
     private SessionCredential credential = null!;

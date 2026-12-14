@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > This repository is **100% vibe-coded**.
 
-DevTunnelSvc forwards TCP traffic through private Microsoft Dev Tunnels or your own OpenSSH relay on Windows and Linux. A per-user service keeps tunnels running after you close the CLI.
+DevTunnelSvc forwards TCP traffic through private Microsoft Dev Tunnels, the [DevTunnelSvc WebSocket relay](#use-a-websocket-relay), or your own [OpenSSH relay](#use-your-own-ssh-relay) on Windows and Linux. A per-user service keeps tunnels running after you close the CLI.
 
 ## Install
 
@@ -76,6 +76,81 @@ Connect to `localhost:8080` on the client to reach the host app. Both commands u
 - **Multiple ports:** Run `host` once per tunnel port, each with its own target. Ports share a host connection; removing one leaves the others up. If that connection drops, the service restores the routes together without displacing another reported active host.
 
 </details>
+
+### Use a WebSocket relay
+
+Both machines run DevTunnelSvc. Register a **trusted** HTTPS origin on each, then authorize the relay OAuth App with the same GitHub account. This sign-in is independent of Microsoft Dev Tunnels. For relay-only use, [download the binary](#manual-download) and run `devtunnelsvc install` and `devtunnelsvc start` without the default `login`.
+
+```shell
+# Both machines
+devtunnelsvc server add azure https://relay.example.net
+devtunnelsvc login --server azure
+
+# Host: publish local port 3000 as tunnel port 8080
+devtunnelsvc host relay/azure/web:8080:3000
+
+# Client: listen on localhost:5000
+devtunnelsvc list --server azure
+devtunnelsvc connect relay/azure/web:8080:5000
+```
+
+`azure` is a local alias; `web` is a name within your account. Choose 1–32 lowercase letters, digits or hyphens, starting with a letter or digit. `host` allocates the name automatically. You can also reserve it with `devtunnelsvc create web --server azure` or through the dashboard at the relay origin. Only GitHub accounts allowed by the operator can use the relay. Each account still has its own private tunnels, so two allowed accounts can independently host `web`.
+
+One host can publish multiple ports. `unhost`, `disconnect`, `delete`, `status` and the Windows **Manage** dialog work as for other providers. Stop hosting before deleting a tunnel. `server list` shows the sign-in state for each HTTPS relay; the first line of `status` refers to Microsoft Dev Tunnels. `server remove azure` removes the local registration and its credential after its mappings are removed. `logout` clears all mappings and all saved GitHub grants, not the registrations.
+
+Both sides open outbound secure WebSockets. The relay forwards private TCP, not public web URLs. TLS protects each hop, **not the payload from the relay operator**. The selected origin also receives the relay app's GitHub access token during exchange, never your Microsoft grant or a GitHub refresh token. Use only deployments you trust. Use application-layer encryption if the traffic must stay confidential from the relay.
+
+The relay keeps names, ports, sessions and counters in memory only. Inactive names expire after 15 minutes. After a restart the service automatically reclaims hosted names and restores listeners from local mappings; applications must reopen interrupted TCP connections. The browser must sign in again.
+
+#### Run or deploy the WebSocket relay
+
+The [ASP.NET Core 11 app](DevTunnelSvc/Relay) serves the dashboard, REST API and WebSockets on one origin. It needs **one running instance**: independent machines cannot be routed to the same in-memory registry by browser session affinity. Scale up, not out.
+
+Set `RELAY_ALLOWED_GITHUB_USER_IDS` to one positive numeric GitHub account ID or a comma-separated list, such as `123456,789012`. Find your ID with `gh api user --jq .id` or another account's with `gh api users/USERNAME --jq .id`. A standalone `*` allows all authenticated accounts. **Missing, blank or malformed values deny everyone**, including lists with empty entries, usernames or a mix of `*` and IDs. The relay reads this setting at startup and checks dashboard login, token exchange and renewal, API calls and WebSocket handshakes.
+
+1. In [GitHub OAuth Apps](https://github.com/settings/developers), enable Device Flow and expiring access tokens. Register `https://localhost:7243/auth/github/callback` for development and the exact HTTPS callback for production. Keep wildcard matching off. The public client ID in [RelayApi.cs](DevTunnelSvc/RelayProtocol/RelayApi.cs) is compiled into both sides. An independent operator needs their own OAuth App and must build both sides with its client ID.
+2. Generate a client secret **only for the server**. Set `GitHub:ClientSecret` through .NET User Secrets for development or `GitHub__ClientSecret` in App Service. Never put it in source, the CLI, a URL or a workflow file. Without this setting the server refuses to start. Offline tests use a substitute GitHub endpoint and a temporary HTTPS certificate.
+3. For local development, trust the ASP.NET Core development certificate and run the server. For example, in PowerShell 7 from the repository root:
+
+   ```powershell
+   dotnet dev-certs https --trust
+   @{ 'GitHub:ClientSecret' = Read-Host 'OAuth client secret' -MaskInput } | ConvertTo-Json | dotnet user-secrets set --project DevTunnelSvc\Relay
+   $env:RELAY_ALLOWED_GITHUB_USER_IDS = gh api user --jq .id
+   dotnet run --project DevTunnelSvc\Relay
+   ```
+
+   Open `https://localhost:7243`. To connect the CLI locally, register that origin instead of the example above.
+
+#### Deploy to Azure with GitHub Actions
+
+The manual [Deploy relay](.github/workflows/relay.yml) workflow tests and publishes the relay, applies [eng/relay.bicep](eng/relay.bicep) in an **existing resource group**, then deploys the code. It stops if the group is missing or inaccessible. It provisions a **billable** single-instance B2 Linux App Service in the group's region with HTTPS, Always On and `/healthz`. Use a dedicated app: each run reapplies its settings and interrupts active streams.
+
+1. In GitHub **Settings > Environments > relay**, limit deployments to the trusted `main` branch. Add `RELAY_GITHUB_CLIENT_SECRET` as an **environment secret**. The workflow passes it to Bicep's secure parameter, which sets `GitHub__ClientSecret` on the app. Rotate it by updating the environment secret and rerunning the workflow.
+2. In Azure **Microsoft Entra ID > App registrations > New registration**, create a single-tenant deployment identity, e.g. `DevTunnelSvc-deploy`. Leave the redirect URI blank. This is separate from the GitHub OAuth App. You do not need an Azure client secret.
+3. Under **Certificates & secrets > Federated credentials > Add credential**, choose **Other issuer**, name it `github-relay`, and use issuer `https://token.actions.githubusercontent.com` and audience `api://AzureADTokenExchange`. For this repository the exact subject is `repo:VasiliyNovikov@4021496/DevTunnelSvc@1470263760:environment:relay`. For a fork, use [its own GitHub OIDC subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
+4. Choose an existing resource group or create a dedicated one yourself in the desired region. Have a subscription administrator ensure `Microsoft.Web` is registered. Open **Resource groups > your group > Access control (IAM)** and assign the deployment identity **Website Contributor** and **Web Plan Contributor**. No subscription-wide role is needed.
+5. In the GitHub `relay` environment add these **variables**:
+
+| Variable | Value |
+|---|---|
+| `AZURE_CLIENT_ID` | Entra application (client) ID, not the GitHub OAuth client ID |
+| `AZURE_TENANT_ID` | Entra directory (tenant) ID |
+| `AZURE_SUBSCRIPTION_ID` | Azure subscription ID |
+| `AZURE_RESOURCE_GROUP` | Name of the existing resource group, e.g. `rg-devtunnelsvc` |
+| `RELAY_APP_NAME` | Globally unique App Service name, e.g. `devtunnelsvc-relay-abc123` |
+| `RELAY_ALLOWED_GITHUB_USER_IDS` | GitHub user IDs separated by commas, or `*` for all authenticated accounts. Rerun the workflow after changing it. |
+
+Once the workflow is on the default branch, choose **Actions > Deploy relay > Run workflow** on `main`. Copy the exact **GitHub OAuth redirect URI** from the run summary into your GitHub OAuth App's **Redirect URIs**. Open the **Relay URL** to sign in, and use that URL with `devtunnelsvc server add`. Pushes alone do not deploy.
+
+For a manual deployment into an existing group, run `az deployment group create --resource-group GROUP --template-file eng/relay.bicep --parameters appName=APP allowedGitHubUserIds='123456,789012'` with your own IDs and enter the secure parameter at the prompt. Publish with `dotnet publish DevTunnelSvc/Relay -c Release -o artifacts/relay` and deploy a ZIP of the **contents** of that directory.
+
+#### Relay protocol v1
+
+See `/openapi/v1.json` on the relay for the REST contract. `POST /api/v1/auth/exchange` validates the GitHub bearer against the configured OAuth App and returns a 15-minute opaque relay bearer. The service renews it before expiry, passing `previousToken` in the JSON body. This rotates the bearer without disconnecting active sockets. If authorization lapses, the relay closes them. All other API requests and WebSocket handshakes require the relay bearer in the `Authorization` header.
+
+Under `/api/v1`, `PUT /tunnels/{name}` ensures the allocation exists. A WebSocket at `/tunnels/{name}/host` claims the single host lease. Its first JSON notice is `{ "id": "<lease-guid>", "port": 0 }`. The same authenticated session publishes or withdraws ports with `PUT` or `DELETE` on `/hosts/{id}/ports/{port}`. The host's local target port never goes to the relay.
+
+Clients subscribe at `/tunnels/{name}/ports/{port}/listen` and open a separate `/connect` WebSocket under the same port for each TCP connection. The host receives a notice with the port and a single-use stream ID and opens `/streams/{id}` within 15 seconds. Both sides send binary messages of up to 16 KiB; an empty message signals a TCP half-close. Limits per account are 64 names, 32 sessions, 64 listener subscriptions and 64 concurrent TCP streams, with up to 32 published ports per tunnel.
 
 ### Use your own SSH relay
 

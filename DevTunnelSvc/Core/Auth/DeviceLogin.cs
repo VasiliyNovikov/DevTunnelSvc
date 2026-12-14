@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
-using Microsoft.DevTunnels.Contracts;
 
 namespace DevTunnelSvc.Auth;
 
@@ -19,9 +18,9 @@ internal sealed class DeviceLogin(HttpClient http, Func<TimeSpan, CancellationTo
     private static readonly Uri DeviceEndpoint = new("https://github.com/login/device/code");
     private static readonly Uri VerificationPage = new("https://github.com/login/device");
 
-    public async Task<GitHubCredential> SignInAsync(TextWriter output, CancellationToken ct)
+    public async Task<GitHubCredential> SignInAsync(TextWriter output, CancellationToken ct, bool relay = false)
     {
-        var clientId = TunnelServiceProperties.Production.GitHubAppClientId;
+        var clientId = GitHubOAuth.ClientId(relay);
         using var start = await GitHubOAuth.PostAsync(http, DeviceEndpoint, new() { ["client_id"] = clientId, ["scope"] = "offline_access" }, ct);
         start.EnsureSuccessStatusCode();
         var code = await start.Content.ReadFromJsonAsync(LoginJson.Default.DeviceCode, ct);

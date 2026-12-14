@@ -1,0 +1,55 @@
+name: Deploy relay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: devtunnelsvc-relay
+
+jobs:
+  deploy:
+    environment: relay
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - name: Test relay and provider
+        run: dotnet test DevTunnelSvc.slnx -c Release --filter 'FullyQualifiedName~Relay'
+      - name: Publish relay
+        run: dotnet publish DevTunnelSvc/Relay/DevTunnelSvc.Relay.csproj -c Release --no-restore -o artifacts/relay
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Provision the relay in the existing resource group
+        shell: bash
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          RELAY_APP_NAME: ${{ vars.RELAY_APP_NAME }}
+          RELAY_ALLOWED_GITHUB_USER_IDS: ${{ vars.RELAY_ALLOWED_GITHUB_USER_IDS }}
+          RELAY_GITHUB_CLIENT_SECRET: ${{ secrets.RELAY_GITHUB_CLIENT_SECRET }}
+        run: |
+          : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP in the relay environment}"
+          : "${RELAY_APP_NAME:?Set RELAY_APP_NAME in the relay environment}"
+          : "${RELAY_GITHUB_CLIENT_SECRET:?Set the RELAY_GITHUB_CLIENT_SECRET environment secret}"
+
+          az group show --name "$AZURE_RESOURCE_GROUP" --output none --only-show-errors
+          az deployment group create \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --parameters eng/relay.bicepparam \
+            --no-prompt true --only-show-errors \
+            --query 'properties.outputs.{origin:origin.value,redirectUri:redirectUri.value}' --output json |
+            jq -er '"Relay URL: \(.origin)\n\nGitHub OAuth redirect URI: `\(.redirectUri)`"' >> "$GITHUB_STEP_SUMMARY"
+      - uses: azure/webapps-deploy@v3
+        with:
+          resource-group-name: ${{ vars.AZURE_RESOURCE_GROUP }}
+          app-name: ${{ vars.RELAY_APP_NAME }}
+          package: artifacts/relay

@@ -63,7 +63,7 @@ public sealed partial class TrayManageDialog : Window
 
     private void SetLocal(LocalStatus local, bool reload)
     {
-        SignIn.Text = local.SignedIn ? "Service running; signed in." : "Service running; signed out of GitHub.";
+        SignIn.Text = local.SignedIn ? "Service running; signed in." : "Service running; signed out of Microsoft Dev Tunnels.";
         RefreshCloudStatus(local.CanList, reload);
         picker.SetLocalMappings(local.Mappings);
         LocalHeading.Text = local.Mappings.Length == 0 ? $"{Local} (none)" : Local;
@@ -75,7 +75,7 @@ public sealed partial class TrayManageDialog : Window
     {
         if (canList && !reload) return;
         SetTunnels([], null);
-        CloudHeading.Text = canList ? $"{Cloud} (loading...)" : $"{Cloud} (sign in or register an SSH server)";
+        CloudHeading.Text = canList ? $"{Cloud} (loading...)" : $"{Cloud} (sign in or register a relay)";
     }
 
     internal void SetTunnels(IReadOnlyList<TunnelSummary> rows, string? error)

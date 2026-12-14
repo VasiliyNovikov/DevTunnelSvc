@@ -6,6 +6,7 @@
   <Folder Name="/.github/" />
   <Folder Name="/.github/workflows/">
     <File Path=".github/workflows/ci.yml" />
+    <File Path=".github/workflows/relay.yml" />
   </Folder>
   <Folder Name="/.sln/">
     <File Path=".dockerignore" />
@@ -28,6 +29,8 @@
     <File Path="eng/linux-release.Dockerfile" />
     <File Path="eng/metrics.cs" />
     <File Path="eng/quality.cs" />
+    <File Path="eng/relay.bicep" />
+    <File Path="eng/relay.bicepparam" />
     <File Path="eng/release.cs" />
     <File Path="eng/test-install.cs" />
     <File Path="eng/test-update.cs" />
@@ -39,6 +42,12 @@
   <Project Path="DevTunnelSvc/Linux/DevTunnelSvc.Linux.csproj">
     <Platform Project="Any CPU" />
     <Build Solution="*|Windows" Project="false" />
+  </Project>
+  <Project Path="DevTunnelSvc/Relay/DevTunnelSvc.Relay.csproj">
+    <Platform Project="Any CPU" />
+  </Project>
+  <Project Path="DevTunnelSvc/RelayProtocol/DevTunnelSvc.RelayProtocol.csproj">
+    <Platform Project="Any CPU" />
   </Project>
   <Project Path="DevTunnelSvc/Windows/DevTunnelSvc.Windows.csproj">
     <Platform Project="Any CPU" />
