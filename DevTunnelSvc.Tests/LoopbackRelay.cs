@@ -10,6 +10,7 @@ using DevTunnelSvc.Relay;
 using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,7 +23,6 @@ internal sealed class LoopbackRelay : IAsyncDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("dts-web-");
     private readonly X509Certificate2 certificate = IssueCertificate();
-    private readonly string? allowedUsers;
     private readonly List<RelayServers> machines = [];
     private readonly CancellationTokenSource limit = new(TimeSpan.FromSeconds(30));
     private WebApplication app = null!;
@@ -37,6 +37,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     internal CancellationToken Token => limit.Token;
     internal RelaySessions Sessions => app.Services.GetRequiredService<RelaySessions>();
     internal TunnelRegistry Registry => app.Services.GetRequiredService<TunnelRegistry>();
+    internal string? AllowedUsers { get; set; }
     internal bool RejectGitHub { get; set; }
 
     private static X509Certificate2 IssueCertificate()
@@ -53,7 +54,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
 
     private LoopbackRelay(string? allowedUsers)
     {
-        this.allowedUsers = allowedUsers;
+        AllowedUsers = allowedUsers;
         GitHub = new(new HttpStub(GitHubResponseAsync));
         var browser = PinnedHandler();
         browser.AllowAutoRedirect = false;
@@ -106,8 +107,9 @@ internal sealed class LoopbackRelay : IAsyncDisposable
             EnvironmentName = "Testing"
         });
         builder.Logging.ClearProviders();
+        builder.Services.AddDataProtection().PersistKeysToFileSystem(root.CreateSubdirectory("keys"));
         builder.Configuration["GitHub:ClientSecret"] = "test-only";
-        builder.Configuration["RELAY_ALLOWED_GITHUB_USER_IDS"] = allowedUsers;
+        builder.Configuration["RELAY_ALLOWED_GITHUB_USER_IDS"] = AllowedUsers;
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.Listen(IPAddress.Loopback, port, local => local.UseHttps(certificate));

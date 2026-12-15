@@ -24,6 +24,9 @@ internal sealed record LocalActions(
 
 internal sealed class Commands(TextReader input, TextWriter output, TextWriter error, Func<Request, CancellationToken, Task<string>> send, LocalActions localActions)
 {
+    private readonly Option<bool> noBrowser = new("--no-browser") { Description = "Print the GitHub URL and one-time code without opening a browser." };
+    private readonly Option<bool> noClipboard = new("--no-clipboard") { Description = "Leave the clipboard unchanged during sign-in." };
+
     public async Task<int> InvokeAsync(string[] args)
     {
         var root = new RootCommand("Control the per-user Dev Tunnels service.");
@@ -106,17 +109,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command Server()
     {
         var servers = new Command("server", "Manage local SSH and HTTPS relay registrations.");
-        var name = new Argument<string>("name");
-        var destination = new Argument<string>("destination") { Description = "An SSH user@host or trusted relay https://host." };
-        var key = new Option<string>("--key") { Description = "OpenSSH private key path. Defaults to ~/.ssh/id_rsa." };
-        var port = new Option<int?>("--port") { Description = "SSH server port (default: 22)." };
-        var add = Action("add", (r, ct) => send(Register(TunnelKey.RequireName(r.GetRequiredValue(name)),
-            r.GetRequiredValue(destination), r.GetValue(port), r.GetValue(key)), ct));
-        add.Arguments.Add(name);
-        add.Arguments.Add(destination);
-        add.Options.Add(key);
-        add.Options.Add(port);
-        servers.Subcommands.Add(add);
+        servers.Subcommands.Add(AddServer());
         servers.Subcommands.Add(Action("list", (_, ct) => send(new("server-list"), ct)));
         var alias = new Argument<string>("name");
         var remove = Action("remove", (r, ct) => send(new("server-remove", Server: r.GetRequiredValue(alias)), ct));
@@ -125,14 +118,43 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         return servers;
     }
 
-    private static Request Register(string name, string destination, int? port, string? key)
+    private Command AddServer()
     {
-        if (destination.Contains("://", StringComparison.Ordinal))
+        var name = new Argument<string>("name");
+        var destination = new Argument<string>("destination") { Description = "An SSH user@host or trusted relay https://host." };
+        var key = new Option<string>("--key") { Description = "OpenSSH private key path. Defaults to ~/.ssh/id_rsa." };
+        var port = new Option<int?>("--port") { Description = "SSH server port (default: 22)." };
+        var add = Action("add", (r, ct) =>
         {
-            if (port.HasValue || key is not null) throw new ArgumentException("--port and --key apply only to SSH servers.");
-            return new("relay-add", Server: name) { RelayOrigin = RelayServer.RequireOrigin(destination).AbsoluteUri };
+            var alias = TunnelKey.RequireName(r.GetRequiredValue(name));
+            var address = r.GetRequiredValue(destination);
+            if (address.Contains("://", StringComparison.Ordinal))
+            {
+                if (r.GetValue(port).HasValue || r.GetValue(key) is not null) throw new ArgumentException("--port and --key apply only to SSH servers.");
+                return AddRelayAsync(alias, RelayServer.RequireOrigin(address).AbsoluteUri, r, ct);
+            }
+            if (r.GetValue(noBrowser) || r.GetValue(noClipboard)) throw new ArgumentException("--no-browser and --no-clipboard apply only to HTTPS relays.");
+            var registration = new SshRegistration(alias, address, r.GetValue(port) ?? 22, SshServer.FromCli(r.GetValue(key)));
+            return send(new("server-add") { Registration = registration }, ct);
+        }, "Register an SSH server or register and sign in to a trusted HTTPS relay.");
+        add.Arguments.Add(name);
+        add.Arguments.Add(destination);
+        add.Options.Add(key);
+        add.Options.Add(port);
+        add.Options.Add(noBrowser);
+        add.Options.Add(noClipboard);
+        return add;
+    }
+
+    private async Task<string> AddRelayAsync(string alias, string origin, ParseResult result, CancellationToken ct)
+    {
+        output.WriteLine(await send(new("relay-add", Server: alias) { RelayOrigin = origin }, ct));
+        try { return await LoginRelayAsync(alias, origin, result, ct); }
+        catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or InvalidOperationException or IOException or InvalidDataException)
+        {
+            error.WriteLine($"Retry sign-in with 'devtunnelsvc login --server {alias}'.");
+            throw;
         }
-        return new("server-add") { Registration = new(name, destination, port ?? 22, SshServer.FromCli(key)) };
     }
 
     private Command Create()
@@ -161,28 +183,33 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command Login()
     {
         var server = new Option<string>("--server") { Description = "Sign in to this registered HTTPS relay instead of Microsoft Dev Tunnels." };
-        var noBrowser = new Option<bool>("--no-browser") { Description = "Print the GitHub URL and one-time code without opening a browser." };
-        var noClipboard = new Option<bool>("--no-clipboard") { Description = "Leave the clipboard unchanged during sign-in." };
         var command = Action("login", async (r, ct) =>
         {
-            var alias = r.GetValue(server);
-            string? origin = null;
-            if (alias is null) await send(new("status"), ct);
-            else
+            if (r.GetValue(server) is { } name)
             {
-                origin = await send(new("relay-origin", Server: TunnelKey.RequireName(alias)), ct);
-                output.WriteLine($"Authorize only if you trust {origin} to receive this app's GitHub access token.");
+                var alias = TunnelKey.RequireName(name);
+                var origin = await send(new("relay-origin", Server: alias), ct);
+                return await LoginRelayAsync(alias, origin, r, ct);
             }
-            var options = new LoginOptions(!r.GetValue(noBrowser), !r.GetValue(noClipboard), Relay: alias is not null);
-            var signIn = await localActions.Login(output, options, ct);
-            return await send(alias is null ? new("login", SignIn: signIn) :
-                new("relay-login", SignIn: signIn, Server: alias) { RelayOrigin = origin }, ct);
+            await send(new("status"), ct);
+            var signIn = await SignInAsync(r, relay: false, ct);
+            return await send(new("login", SignIn: signIn), ct);
         });
         command.Options.Add(server);
         command.Options.Add(noBrowser);
         command.Options.Add(noClipboard);
         return command;
     }
+
+    private async Task<string> LoginRelayAsync(string alias, string origin, ParseResult result, CancellationToken ct)
+    {
+        output.WriteLine($"Authorize only if you trust {origin} to receive this app's GitHub access token.");
+        var signIn = await SignInAsync(result, relay: true, ct);
+        return await send(new("relay-login", SignIn: signIn, Server: alias) { RelayOrigin = origin }, ct);
+    }
+
+    private Task<GitHubCredential> SignInAsync(ParseResult result, bool relay, CancellationToken ct) =>
+        localActions.Login(output, new(!result.GetValue(noBrowser), !result.GetValue(noClipboard), relay), ct);
 
     private Command WithName(string command, string argument)
     {

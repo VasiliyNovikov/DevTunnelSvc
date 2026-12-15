@@ -9,7 +9,6 @@ using DevTunnelSvc.Protocol;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OAuth;
-using Microsoft.AspNetCore.DataProtection;
 
 namespace DevTunnelSvc.Relay;
 
@@ -49,28 +48,31 @@ internal sealed class GitHubAllowlist
 
     internal bool DeniesEveryone => !unrestricted && users.Count == 0;
 
+    internal bool Allows(long user) => user > 0 && (unrestricted || users.Contains(user));
+
     internal void Require(long user)
     {
-        if (!unrestricted && !users.Contains(user))
+        if (!Allows(user))
             throw new RelayError(StatusCodes.Status403Forbidden, "This GitHub account is not allowed to use this relay.");
     }
 }
 
-internal sealed class BrowserLogin(GitHubIdentity identity)
+internal sealed class BrowserLogin(GitHubIdentity identity, GitHubAllowlist allowed)
 {
     private const string Provider = "GitHub";
 
     internal void Configure(IServiceCollection services, HttpClient github, string secret)
     {
-        services.AddDataProtection().UseEphemeralDataProtectionProvider();
         services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(options =>
             {
                 options.Cookie.Name = "__Host-relay";
                 options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
                 options.Cookie.HttpOnly = true;
-                options.ExpireTimeSpan = TimeSpan.FromMinutes(15);
+                options.ExpireTimeSpan = TimeSpan.FromDays(7);
+                // Background catalog polling must not keep an unattended browser signed in indefinitely.
                 options.SlidingExpiration = false;
+                options.Events.OnValidatePrincipal = ValidateCookieAsync;
                 options.LoginPath = "/login";
             })
             .AddOAuth(Provider, options =>
@@ -89,6 +91,16 @@ internal sealed class BrowserLogin(GitHubIdentity identity)
 
     internal static IResult Login() => Results.Challenge(new AuthenticationProperties { RedirectUri = "/" }, [Provider]);
 
+    internal static long? AccountId(ClaimsPrincipal? principal) => long.TryParse(principal?.FindFirstValue(ClaimTypes.NameIdentifier),
+        NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : null;
+
+    private async Task ValidateCookieAsync(CookieValidatePrincipalContext context)
+    {
+        if (AccountId(context.Principal) is long user && allowed.Allows(user)) return;
+        context.RejectPrincipal();
+        await context.HttpContext.SignOutAsync(context.Scheme.Name);
+    }
+
     private static Task FailedLoginAsync(RemoteFailureContext context)
     {
         context.HandleResponse();
@@ -105,6 +117,7 @@ internal sealed class BrowserLogin(GitHubIdentity identity)
     {
         var user = await identity.VerifyAsync(context.AccessToken!, context.HttpContext.RequestAborted)
             ?? throw new AuthenticationFailureException("GitHub authorization was rejected.");
+        context.Properties.IsPersistent = true;
         context.Identity!.AddClaim(new(ClaimTypes.NameIdentifier, user.Id.ToString(CultureInfo.InvariantCulture)));
         context.Identity.AddClaim(new(ClaimTypes.Name, user.Login));
     }

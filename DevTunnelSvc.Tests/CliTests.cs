@@ -55,6 +55,8 @@ public sealed class CliTests
         Assert.Contains("trusted relay https://host", add.Output);
         Assert.Contains("SSH server port", add.Output);
         Assert.Contains("OpenSSH private key", add.Output);
+        Assert.Contains("--no-browser", add.Output);
+        Assert.Contains("--no-clipboard", add.Output);
         var login = await Cli.CaptureAsync(["login", "--help"]);
         Assert.Contains("HTTPS relay", login.Output);
         Assert.Contains("without opening a browser", login.Output);
@@ -70,6 +72,7 @@ public sealed class CliTests
         var add = await Cli.CaptureAsync(["server", "add", "lab", "tunnel@[::1]", "--key", "relay.key", "--port", "2222"], Record);
         Assert.AreEqual(0, add.Code, add.Error);
         Assert.AreEqual(new SshRegistration("lab", "tunnel@[::1]", 2222, Path.GetFullPath("relay.key")), requests.Single().Registration);
+        Assert.AreNotEqual(0, (await Cli.CaptureAsync(["server", "add", "lab", "tunnel@host", "--no-browser"], Record)).Code);
         Assert.AreEqual(0, (await Cli.CaptureAsync(["create", "demo", "--server", "lab"], Record)).Code);
         Assert.AreEqual(new Request("create-ssh", "demo", Server: "lab"), requests[1]);
         Assert.AreNotEqual(0, (await Cli.CaptureAsync(["create", "--server", "lab", "--region", "euw"], Record)).Code);
@@ -346,11 +349,12 @@ internal static class Cli
         CliApplication.RunAsync(args, input ?? TextReader.Null, output, error, send ?? ((_, _) => throw new AssertFailedException("Unexpected service request.")),
             actions ?? NoLocalActions);
 
-    internal static async Task<(int Code, string Output, string Error)> CaptureAsync(string[] args, Func<Request, CancellationToken, Task<string>>? send = null)
+    internal static async Task<(int Code, string Output, string Error)> CaptureAsync(string[] args,
+        Func<Request, CancellationToken, Task<string>>? send = null, LocalActions? actions = null)
     {
         using var output = new StringWriter();
         using var error = new StringWriter();
-        var code = await RunAsync(args, output, error, send);
+        var code = await RunAsync(args, output, error, send, actions);
         return (code, output.ToString(), error.ToString());
     }
 

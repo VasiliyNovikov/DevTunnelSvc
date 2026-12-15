@@ -79,12 +79,11 @@ Connect to `localhost:8080` on the client to reach the host app. Both commands u
 
 ### Use a WebSocket relay
 
-Both machines run DevTunnelSvc. Register a **trusted** HTTPS origin on each, then authorize the relay OAuth App with the same GitHub account. This sign-in is independent of Microsoft Dev Tunnels. For relay-only use, [download the binary](#manual-download) and run `devtunnelsvc install` and `devtunnelsvc start` without the default `login`.
+Both machines run DevTunnelSvc. Register a **trusted** HTTPS origin on each. `server add` starts GitHub sign-in automatically; approve the relay OAuth App with the same account on both machines. This sign-in is independent of Microsoft Dev Tunnels. For relay-only use, [download the binary](#manual-download) and run `devtunnelsvc install` and `devtunnelsvc start` without the default `login`.
 
 ```shell
 # Both machines
 devtunnelsvc server add azure https://relay.example.net
-devtunnelsvc login --server azure
 
 # Host: publish local port 3000 as tunnel port 8080
 devtunnelsvc host relay/azure/web:8080:3000
@@ -94,13 +93,17 @@ devtunnelsvc list --server azure
 devtunnelsvc connect relay/azure/web:8080:5000
 ```
 
+With `server add`, use `--no-browser` to skip opening GitHub, `--no-clipboard` to leave the clipboard unchanged, or both. If sign-in fails or you cancel it, the relay stays registered. Retry with `devtunnelsvc login --server azure`.
+
 `azure` is a local alias; `web` is a name within your account. Choose 1–32 lowercase letters, digits or hyphens, starting with a letter or digit. `host` allocates the name automatically. You can also reserve it with `devtunnelsvc create web --server azure` or through the dashboard at the relay origin. Only GitHub accounts allowed by the operator can use the relay. Each account still has its own private tunnels, so two allowed accounts can independently host `web`.
 
 One host can publish multiple ports. `unhost`, `disconnect`, `delete`, `status` and the Windows **Manage** dialog work as for other providers. Stop hosting before deleting a tunnel. `server list` shows the sign-in state for each HTTPS relay; the first line of `status` refers to Microsoft Dev Tunnels. `server remove azure` removes the local registration and its credential after its mappings are removed. `logout` clears all mappings and all saved GitHub grants, not the registrations.
 
 Both sides open outbound secure WebSockets. The relay forwards private TCP, not public web URLs. TLS protects each hop, **not the payload from the relay operator**. The selected origin also receives the relay app's GitHub access token during exchange, never your Microsoft grant or a GitHub refresh token. Use only deployments you trust. Use application-layer encryption if the traffic must stay confidential from the relay.
 
-The relay keeps names, ports, sessions and counters in memory only. Inactive names expire after 15 minutes. After a restart the service automatically reclaims hosted names and restores listeners from local mappings; applications must reopen interrupted TCP connections. The browser must sign in again.
+The relay keeps names, ports, API sessions and counters in memory only. Inactive names expire after 15 minutes. After a restart the service automatically reclaims hosted names and restores listeners from local mappings; applications must reopen interrupted TCP connections.
+
+The dashboard stays signed in for seven days from sign-in, including across browser and relay restarts. Sign out on shared devices. The relay checks the current GitHub allowlist on each authenticated dashboard request. ASP.NET Core stores the cookie protection keys automatically on Azure App Service. If you host elsewhere, keep the [Data Protection key ring](https://learn.microsoft.com/aspnet/core/security/data-protection/configuration/default-settings) private and persistent across restarts.
 
 #### Run or deploy the WebSocket relay
 

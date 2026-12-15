@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Security.Claims;
 using DevTunnelSvc.Protocol;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -10,8 +8,7 @@ namespace DevTunnelSvc.Relay.Pages;
 
 public sealed class IndexModel(TunnelRegistry registry) : PageModel
 {
-    private long? Account => long.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), NumberStyles.None,
-        CultureInfo.InvariantCulture, out var id) ? id : null;
+    private long? Account => BrowserLogin.AccountId(User);
 
     public IActionResult OnGetCatalog() => Account is long user
         ? new JsonResult(registry.List(user), RelayJson.Default.Options) : Unauthorized();

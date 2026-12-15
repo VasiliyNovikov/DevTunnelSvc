@@ -24,7 +24,7 @@ internal static class RelayApplication
         github.DefaultRequestHeaders.UserAgent.ParseAdd("DevTunnelSvc-Relay");
         var allowed = new GitHubAllowlist(builder.Configuration["RELAY_ALLOWED_GITHUB_USER_IDS"]);
         var identity = new GitHubIdentity(github, secret, allowed);
-        new BrowserLogin(identity).Configure(builder.Services, github, secret);
+        new BrowserLogin(identity, allowed).Configure(builder.Services, github, secret);
         builder.Services.AddSingleton(allowed);
         builder.Services.AddSingleton(identity);
         builder.Services.AddSingleton(clock);

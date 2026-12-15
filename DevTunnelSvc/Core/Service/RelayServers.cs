@@ -41,7 +41,7 @@ internal sealed class RelayServers : IAsyncDisposable
         if (entries.Length >= MaxServers) throw new InvalidOperationException("Relay registration limit reached.");
         Save(entries.Select(e => e.Server).Append(server));
         entries = [.. entries, create(server)];
-        return $"Registered {server.Origin} as {name}. Run 'login --server {name}' to sign in.";
+        return $"Registered {server.Origin} as {name}.";
     }
 
     internal async Task<string> RemoveAsync(RelayTunnelProvider provider, CancellationToken ct)

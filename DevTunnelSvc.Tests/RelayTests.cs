@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Time.Testing;
+using Microsoft.Net.Http.Headers;
 
 namespace DevTunnelSvc.Tests;
 
@@ -478,13 +479,62 @@ public sealed class RelayTests
     public async Task InvalidOrUnlistedGitHubAccountNeverReceivesADashboardCookie(string users, bool rejectGitHub, HttpStatusCode expected)
     {
         await using var relay = await LoopbackRelay.StartAsync(users);
-        using var response = await relay.Http.GetAsync("/login", relay.Token);
-        var state = System.Web.HttpUtility.ParseQueryString(response.Headers.Location!.Query)["state"]!;
         relay.RejectGitHub = rejectGitHub;
-        using var rejected = await relay.Http.GetAsync($"/auth/github/callback?state={Uri.EscapeDataString(state)}&code=denied", relay.Token);
+        using var rejected = await AuthorizeBrowserAsync(relay);
         Assert.AreEqual(expected, rejected.StatusCode);
+        await AssertDashboardSignedOutAsync(relay);
+    }
+
+    private static async Task<HttpResponseMessage> AuthorizeBrowserAsync(LoopbackRelay relay)
+    {
+        using var login = await relay.Http.GetAsync("/login", relay.Token);
+        var query = System.Web.HttpUtility.ParseQueryString(login.Headers.Location!.Query);
+        Assert.AreEqual(RelayApi.ClientId, query["client_id"]);
+        Assert.AreEqual("S256", query["code_challenge_method"]);
+        Assert.AreEqual(new Uri(relay.Origin, "/auth/github/callback").AbsoluteUri, query["redirect_uri"]);
+        var callback = $"{query["redirect_uri"]}?code=fixture&state={Uri.EscapeDataString(query["state"]!)}";
+        return await relay.Http.GetAsync(callback, relay.Token);
+    }
+
+    private static async Task<SetCookieHeaderValue> SignInBrowserAsync(LoopbackRelay relay)
+    {
+        using var signedIn = await AuthorizeBrowserAsync(relay);
+        Assert.AreEqual(HttpStatusCode.Redirect, signedIn.StatusCode);
+        return SetCookieHeaderValue.ParseList([.. signedIn.Headers.GetValues("Set-Cookie")]).Single(c => c.Name == "__Host-relay");
+    }
+
+    private static async Task AssertDashboardSignedOutAsync(LoopbackRelay relay)
+    {
         using var catalog = await relay.Http.GetAsync("/?handler=Catalog", relay.Token);
         Assert.AreEqual(HttpStatusCode.Unauthorized, catalog.StatusCode);
+        Assert.Contains("Sign in with GitHub", await relay.Http.GetStringAsync("/", relay.Token));
+    }
+
+    [TestMethod]
+    public async Task DashboardCookieSurvivesRestartButPollingDoesNotExtendTheSevenDayLifetime()
+    {
+        await using var relay = await LoopbackRelay.StartAsync("42");
+        var cookie = await SignInBrowserAsync(relay);
+        var expires = relay.Clock.GetUtcNow().AddDays(7);
+        Assert.IsTrue(cookie.HttpOnly && cookie.Secure);
+        Assert.AreEqual(expires.ToUnixTimeSeconds(), cookie.Expires?.ToUnixTimeSeconds());
+
+        relay.Clock.AdjustTime(expires.AddMinutes(-1));
+        await relay.RestartAsync();
+        using var active = await relay.Http.GetAsync("/?handler=Catalog", relay.Token);
+        Assert.AreEqual(HttpStatusCode.OK, active.StatusCode);
+        relay.Clock.AdjustTime(expires.AddMinutes(1));
+        await AssertDashboardSignedOutAsync(relay);
+    }
+
+    [TestMethod]
+    public async Task RemovingAnAccountFromTheAllowlistInvalidatesItsDashboardCookie()
+    {
+        await using var relay = await LoopbackRelay.StartAsync("42");
+        await SignInBrowserAsync(relay);
+        relay.AllowedUsers = "73";
+        await relay.RestartAsync();
+        await AssertDashboardSignedOutAsync(relay);
     }
 
     [TestMethod]
@@ -494,16 +544,11 @@ public sealed class RelayTests
         var browser = relay.Http;
         var ct = relay.Token;
         Assert.Contains("Sign in with GitHub", await browser.GetStringAsync("/", ct));
-        using var login = await browser.GetAsync("/login", ct);
-        var query = System.Web.HttpUtility.ParseQueryString(login.Headers.Location!.Query);
-        Assert.AreEqual(RelayApi.ClientId, query["client_id"]);
-        Assert.AreEqual("S256", query["code_challenge_method"]);
-        Assert.AreEqual(new Uri(relay.Origin, "/auth/github/callback").AbsoluteUri, query["redirect_uri"]);
-        var callback = $"{query["redirect_uri"]}?code=fixture&state={Uri.EscapeDataString(query["state"]!)}";
-        using var signedIn = await browser.GetAsync(callback, ct);
-        Assert.AreEqual(HttpStatusCode.Redirect, signedIn.StatusCode);
+        await SignInBrowserAsync(relay);
         var dashboard = await browser.GetStringAsync("/", ct);
         Assert.Contains("test-user", dashboard);
+        Assert.Contains($"devtunnelsvc server add azure https://{relay.Origin.Authority}", dashboard);
+        Assert.DoesNotContain("devtunnelsvc login --server", dashboard);
         Assert.DoesNotContain("test-only", dashboard);
         Assert.DoesNotContain("role=\"alert\"", dashboard);
         using var denied = await browser.GetAsync(RelayApi.Tunnels, ct);
@@ -526,7 +571,7 @@ public sealed class RelayTests
         await Submit("Delete");
         Assert.IsEmpty(relay.Registry.List(42));
         await Submit("Logout");
-        Assert.Contains("Sign in with GitHub", await browser.GetStringAsync("/", ct));
+        await AssertDashboardSignedOutAsync(relay);
     }
 
     [TestMethod]
@@ -664,7 +709,7 @@ public sealed partial class ServiceTests
     {
         await using var relay = await LoopbackRelay.StartAsync();
         var directory = stateDirectory.FullName;
-        await using var registered = new RelayServers(directory, Cli.Credentials, relay.GitHub, relay.Transport, relay.Clock, events.Enqueue);
+        await using var registered = OpenRelays(relay);
         var providers = new TunnelProviders(backend, () => credential.IsSignedIn, new(directory), _ => backend, registered);
         await using var service = new TunnelService(providers, credential, mappings, events.Enqueue);
         var ct = relay.Token;
@@ -736,17 +781,47 @@ public sealed partial class ServiceTests
         await Assert.ThrowsExactlyAsync<RelayRequestException>(() => login.TokenAsync(ct));
     }
 
+    private RelayServers OpenRelays(LoopbackRelay relay) =>
+        new(stateDirectory.FullName, Cli.Credentials, relay.GitHub, relay.Transport, relay.Clock, events.Enqueue);
+
+    private TunnelService StartRelayService(RelayServers registry) =>
+        new(new(backend, () => credential.IsSignedIn, new(stateDirectory.FullName), _ => backend, registry), credential, mappings, events.Enqueue);
+
+    [TestMethod]
+    public async Task CancelledRelaySignInLeavesRegistrationReadyForManualLogin()
+    {
+        await using var relay = await LoopbackRelay.StartAsync();
+        await using var registry = OpenRelays(relay);
+        await using var service = StartRelayService(registry);
+        var actions = Cli.NoLocalActions with
+        {
+            Login = (_, options, _) =>
+            {
+                Assert.AreEqual(new LoginOptions(false, false, Relay: true), options);
+                throw new OperationCanceledException();
+            }
+        };
+        string[] add = ["server", "add", "lab", relay.Origin.AbsoluteUri, "--no-browser", "--no-clipboard"];
+        var cancelled = await Cli.CaptureAsync(add, service.ExecuteAsync, actions);
+        Assert.AreEqual(1, cancelled.Code);
+        Assert.Contains("cancelled", cancelled.Error);
+        Assert.Contains("login --server lab", cancelled.Error);
+        Assert.IsFalse(registry.Get("lab").Login.SignedIn);
+        Assert.Contains("already exists", (await Cli.CaptureAsync(add, service.ExecuteAsync)).Error);
+
+        var retry = await Cli.CaptureAsync(["login", "--server", "lab"], service.ExecuteAsync, RelayActions(relay));
+        Assert.AreEqual(0, retry.Code, retry.Error);
+        Assert.Contains(relay.Origin.AbsoluteUri, retry.Output);
+        Assert.IsTrue(registry.Get("lab").Login.SignedIn);
+    }
+
     [TestMethod]
     public async Task RelayRegistrationUsesIsolatedCredentialsAndSurvivesServiceRestart()
     {
         await using var relay = await LoopbackRelay.StartAsync();
         var ct = relay.Token;
-        var directory = stateDirectory.FullName;
-        RelayServers Open() => new(directory, Cli.Credentials, relay.GitHub, relay.Transport, relay.Clock, events.Enqueue);
-        TunnelService Start(RelayServers registry) => new(new(backend, () => credential.IsSignedIn, new(directory), _ => backend, registry),
-            credential, mappings, events.Enqueue);
-        await using (var registered = Open())
-        await using (var service = Start(registered))
+        await using (var registered = OpenRelays(relay))
+        await using (var service = StartRelayService(registered))
         {
             await RegisterAsync(service, relay);
             Assert.IsFalse(credential.IsSignedIn);
@@ -763,8 +838,8 @@ public sealed partial class ServiceTests
             Assert.Contains("disconnect", inUse.Message);
             await service.ExecuteAsync(new("shutdown"), ct);
         }
-        await using var reloaded = Open();
-        await using var restored = Start(reloaded);
+        await using var reloaded = OpenRelays(relay);
+        await using var restored = StartRelayService(reloaded);
         await relay.UntilAsync(() => relay.Registry.List(42).Single().Ports.Length == 1);
         Assert.Contains("signed in", await restored.ExecuteAsync(new("server-list"), ct));
         await restored.ExecuteAsync(new("logout"), ct);
@@ -784,22 +859,21 @@ public sealed partial class ServiceTests
             Assert.Contains("HTTPS", (await Command("server", "add", "lab", bad)).Error);
         foreach (var flag in new[] { "--key", "--port" })
             Assert.Contains("SSH", (await Command("server", "add", "lab", relay.Origin.AbsoluteUri, flag, "22")).Error);
-        Assert.Contains("login --server lab", (await Command("server", "add", "lab", relay.Origin.AbsoluteUri)).Output);
+        var result = await Cli.CaptureAsync(["server", "add", "lab", relay.Origin.AbsoluteUri], service.ExecuteAsync, RelayActions(relay));
+        Assert.AreEqual(0, result.Code, result.Error);
+        Assert.Contains($"Authorize only if you trust {relay.Origin.AbsoluteUri}", result.Output);
+        Assert.Contains("Signed in to lab", result.Output);
+        Assert.DoesNotContain("login --server lab", result.Output);
+        Assert.DoesNotContain("fixture", result.Output);
         Assert.Contains("already exists", (await Command("server", "add", "lab", "ssh@other.example")).Error);
-        var actions = Cli.NoLocalActions with
-        {
-            Login = (output, options, ct) =>
-            {
-                Assert.IsTrue(options.Relay);
-                return new DeviceLogin(relay.GitHub, (_, _) => Task.CompletedTask).SignInAsync(output, ct, options.Relay);
-            }
-        };
-        using var writer = new StringWriter();
-        using var errors = new StringWriter();
-        var status = await Cli.RunAsync(["login", "--server", "lab"], writer, errors, service.ExecuteAsync, actions);
-        Assert.AreEqual(0, status, errors.ToString());
-        Assert.Contains("Signed in to lab", writer.ToString());
-        Assert.Contains(relay.Origin.AbsoluteUri, writer.ToString());
-        Assert.DoesNotContain("fixture", writer.ToString());
     }
+
+    private static LocalActions RelayActions(LoopbackRelay relay) => Cli.NoLocalActions with
+    {
+        Login = (output, options, ct) =>
+        {
+            Assert.AreEqual(new LoginOptions(true, true, Relay: true), options);
+            return new DeviceLogin(relay.GitHub, (_, _) => Task.CompletedTask).SignInAsync(output, ct, options.Relay);
+        }
+    };
 }

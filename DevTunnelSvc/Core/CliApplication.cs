@@ -36,7 +36,8 @@ internal sealed class CliApplication(IHostPlatform platform)
           login [--server <name>] [--no-browser] [--no-clipboard]  Sign in with GitHub
           logout                          Forget all mappings and remove saved GitHub sign-ins
           server add <name> <user@host> [--port <port>] [--key <path>]  Register an SSH relay (default key: ~/.ssh/id_rsa)
-          server add <name> <https://host>  Register a trusted WebSocket relay for relay/SERVER/NAME tunnels
+          server add <name> <https://host> [--no-browser] [--no-clipboard]
+                                          Register and sign in to a trusted WebSocket relay for relay/SERVER/NAME tunnels
           server list | server remove <name>   List or remove local relay registrations
           create [<tunnel-id>] [--region <region> | --server <name>]  Create a named or generated tunnel
           delete <tunnel>                 Delete an owned tunnel

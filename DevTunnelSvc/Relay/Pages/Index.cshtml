@@ -28,6 +28,7 @@
     <section class="welcome">
         <h1>Connect your machines</h1>
         <p>Use the same GitHub account on both machines. Only you can see and connect to your tunnels.</p>
+        <p>You'll stay signed in on this browser for seven days unless you sign out.</p>
         <footer><a class="primary" href="/login">Sign in with GitHub</a></footer>
     </section>
 }
@@ -41,9 +42,8 @@ else
             Set up a machine
         </summary>
         <div class="commands">
-            <p>Run both commands on each machine. The examples use the local server name <code>azure</code>.</p>
+            <p>Run this command on each machine, then approve the GitHub sign-in. The examples use the local server name <code>azure</code>.</p>
             <code>devtunnelsvc server add azure https://@Request.Host</code>
-            <code>devtunnelsvc login --server azure</code>
         </div>
     </details>
     <section class="toolbar">
