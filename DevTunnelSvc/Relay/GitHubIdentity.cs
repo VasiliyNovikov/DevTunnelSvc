@@ -73,6 +73,16 @@ internal sealed class BrowserLogin(GitHubIdentity identity, GitHubAllowlist allo
                 // Background catalog polling must not keep an unattended browser signed in indefinitely.
                 options.SlidingExpiration = false;
                 options.Events.OnValidatePrincipal = ValidateCookieAsync;
+                options.Events.OnSigningIn = context =>
+                {
+                    context.HttpContext.RequestServices.GetRequiredService<BrowserAccess>().SignIn(context);
+                    return Task.CompletedTask;
+                };
+                options.Events.OnSigningOut = context =>
+                {
+                    context.HttpContext.RequestServices.GetRequiredService<BrowserAccess>().SignOut(context.HttpContext.User);
+                    return Task.CompletedTask;
+                };
                 options.LoginPath = "/login";
             })
             .AddOAuth(Provider, options =>
@@ -96,7 +106,8 @@ internal sealed class BrowserLogin(GitHubIdentity identity, GitHubAllowlist allo
 
     private async Task ValidateCookieAsync(CookieValidatePrincipalContext context)
     {
-        if (AccountId(context.Principal) is long user && allowed.Allows(user)) return;
+        if (AccountId(context.Principal) is long user && allowed.Allows(user) &&
+            context.HttpContext.RequestServices.GetRequiredService<BrowserAccess>().IsCurrent(user, context.Principal)) return;
         context.RejectPrincipal();
         await context.HttpContext.SignOutAsync(context.Scheme.Name);
     }

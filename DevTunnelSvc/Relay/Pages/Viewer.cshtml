@@ -1,0 +1,45 @@
+@page "/Viewer"
+@model DevTunnelSvc.Relay.Pages.ViewerModel
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@Model.Grant.Route.Name:@Model.Grant.Route.Port - DevTunnelSvc</title>
+    <link rel="stylesheet" href="/relay.css" asp-append-version="true" />
+</head>
+<body class="viewer" data-socket="/view-socket/@Model.Grant.Id">
+<header>
+    <strong>@Model.Grant.Route.Name:@Model.Grant.Route.Port</strong>
+    @if (Model.Terminal)
+    {
+        <span>@Model.Target</span>
+        <button id="copy">Copy</button>
+        <button id="paste">Paste</button>
+    }
+    else
+    {
+        <button id="back">Back</button>
+        <button id="forward">Forward</button>
+        <button id="refresh">Refresh</button>
+        <input id="address" readonly aria-label="Current address" value="@Model.Target" />
+    }
+    <span class="viewer-status" role="status">Loading...</span>
+    <button id="fullscreen">Full screen</button>
+    <a href="@Model.Reconnect">Reconnect</a>
+    <a href="/viewer/notices.txt" target="_blank" rel="noopener">Licenses</a>
+</header>
+@if (Model.Terminal)
+{
+    <div id="terminal" aria-label="Remote terminal"></div>
+    <script src="/vendor/ssh/wasm_exec.js"></script>
+    <script type="module" src="/viewer/terminal.js"></script>
+}
+else
+{
+    <div id="viewport"><canvas id="screen" tabindex="0" aria-label="Web preview"></canvas></div>
+    <script type="module" src="/viewer/browser.js"></script>
+}
+</body>
+</html>

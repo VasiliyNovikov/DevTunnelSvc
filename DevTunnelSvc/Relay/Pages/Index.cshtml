@@ -18,6 +18,10 @@
     {
         <form method="post" asp-page-handler="Logout">
             <span>@User.Identity.Name</span>
+            @if (Model.Sites.Terminal is not null)
+            {
+                <a href="/keys">SSH keys</a>
+            }
             <button>Sign out</button>
         </form>
     }
@@ -58,7 +62,7 @@ else
     {
         <div asp-validation-summary="All" role="alert"></div>
     }
-    <div id="tunnels"></div>
+    <div id="tunnels" data-browser="@Model.Sites.Enabled.ToString().ToLowerInvariant()"></div>
     <template id="tunnel">
         <article>
             <div class="heading">

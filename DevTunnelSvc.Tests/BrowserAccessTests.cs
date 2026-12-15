@@ -1,0 +1,653 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using DevTunnelSvc.Protocol;
+using DevTunnelSvc.Relay;
+using DevTunnelSvc.Tunnels;
+using Microsoft.Net.Http.Headers;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Crypto.Utilities;
+using Org.BouncyCastle.Math;
+using Org.BouncyCastle.Security;
+
+namespace DevTunnelSvc.Tests;
+
+public sealed partial class RelayTests
+{
+    private sealed class TestVault : ISshVault, IDisposable
+    {
+        internal RSA Key { get; } = RSA.Create(2048);
+        internal int Signatures { get; private set; }
+        internal byte[]? LastLogin { get; private set; }
+
+        internal byte[] PublicKey
+        {
+            get
+            {
+                var rsa = Key.ExportParameters(false);
+                return OpenSshPublicKeyUtilities.EncodePublicKey(new RsaKeyParameters(false,
+                    new BigInteger(1, rsa.Modulus!), new BigInteger(1, rsa.Exponent!)));
+            }
+        }
+
+        public Task<SigningKey> CreateAsync(CancellationToken ct) => Task.FromResult(new SigningKey("test", "one", PublicKey));
+        public Task<SigningKey> ReadAsync(ImportedKey key, CancellationToken ct) => Task.FromResult(new SigningKey(key.Name, key.Version, PublicKey));
+
+        public Task<byte[]> SignAsync(SshKey key, string algorithm, byte[] payload, CancellationToken ct)
+        {
+            Signatures++;
+            LastLogin = payload;
+            var hash = algorithm == "rsa-sha2-512" ? HashAlgorithmName.SHA512 : HashAlgorithmName.SHA256;
+            return Task.FromResult(Key.SignData(payload, hash, RSASignaturePadding.Pkcs1));
+        }
+
+        public void Dispose() => Key.Dispose();
+    }
+
+    private static string FormValue(string html, string field) =>
+        html.Split($"name=\"{field}\"", StringSplitOptions.None)[1].Split("value=\"")[1].Split('"')[0];
+
+    [TestMethod]
+    public Task TerminalKeyCapacityIsReleasedByRevocationNotBySwitchingDevices() => WithBrowserAsync(async (relay, _) =>
+    {
+        await SignInBrowserAsync(relay);
+        for (var i = 1; i <= 16; i++)
+            await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = $"key-{i}" });
+        await SignInBrowserAsync(relay);
+        Task<string> Extra(HttpStatusCode expected) => SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "extra" }, expected);
+        Assert.Contains("key limit", await Extra(HttpStatusCode.TooManyRequests));
+        var first = relay.Profiles.Read(42).Keys.First();
+        await SubmitAsync(relay, "/keys?handler=Revoke", new() { ["id"] = first.Id.ToString() });
+        await Extra(HttpStatusCode.Redirect);
+        Assert.IsEmpty(relay.Profiles.Read(73).Keys);
+    });
+
+    private static async Task<string> SubmitAsync(LoopbackRelay relay, string path, Dictionary<string, string> fields,
+        HttpStatusCode expected = HttpStatusCode.Redirect)
+    {
+        var page = await relay.Http.GetStringAsync("/", relay.Token);
+        fields.Add("__RequestVerificationToken", FormValue(page, "__RequestVerificationToken"));
+        using var form = new FormUrlEncodedContent(fields);
+        using var result = await relay.Http.PostAsync(path, form, relay.Token);
+        var content = await result.Content.ReadAsStringAsync(relay.Token);
+        Assert.AreEqual(expected, result.StatusCode, path);
+        if (path == "/connect" && expected == HttpStatusCode.OK)
+        {
+            Assert.AreEqual("origin", result.Headers.GetValues("Referrer-Policy").Single());
+            var kind = fields["protocol"] == "ssh" ? "terminal" : "preview";
+            var viewer = $"https://{kind}.localhost:{relay.Origin.Port}";
+            Assert.Contains($"form-action {viewer}", result.Headers.GetValues("Content-Security-Policy").Single());
+            Assert.Contains($"action=\"{viewer}/Viewer\"", content);
+        }
+        if ((int)expected >= 400) Assert.Contains("role=\"alert\"", content);
+        return content;
+    }
+
+    private static async Task WithBrowserAsync(Func<LoopbackRelay, TestVault, Task> run, string? webRoot = null)
+    {
+        using var vault = new TestVault();
+        await using var relay = await LoopbackRelay.StartAsync(vault: vault, webRoot: webRoot);
+        await run(relay, vault);
+    }
+
+    [TestMethod]
+    public Task RelayBrowserKeysArePrivateAndPersistWithTheGitHubAccountOnly() => WithBrowserAsync(async (relay, vault) =>
+    {
+        var ct = relay.Token;
+        using var denied = await relay.Http.GetAsync("/keys", ct);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, denied.StatusCode);
+        await SignInBrowserAsync(relay);
+        var html = await relay.Http.GetStringAsync("/keys", ct);
+        Assert.Contains("Security notice", html);
+        Assert.Contains("Anyone with access to your signed-in session", html);
+        Assert.Contains("operator-key", html);
+        using var forged = await relay.Http.PostAsync("/keys?handler=Add", null, ct);
+        Assert.AreEqual(HttpStatusCode.BadRequest, forged.StatusCode);
+        var badKey = await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "wrong name" }, HttpStatusCode.BadRequest);
+        Assert.Contains("lowercase", badKey);
+        await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "host-key" });
+        var duplicate = await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "host-key" }, HttpStatusCode.Conflict);
+        Assert.Contains("already in use", duplicate);
+        await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "other", ["import"] = "not-assigned" }, HttpStatusCode.NotFound);
+        await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "work", ["import"] = "operator-key" });
+        await relay.RestartAsync();
+        var reloaded = WebUtility.HtmlDecode(await relay.Http.GetStringAsync("/keys", ct));
+        Assert.Contains("ssh-rsa " + Convert.ToBase64String(vault.PublicKey), reloaded);
+        Assert.DoesNotContain("Link provisioned key", reloaded);
+        await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "duplicate", ["import"] = "operator-key" }, HttpStatusCode.NotFound);
+        await SignInBrowserAsync(relay);
+        Assert.HasCount(2, relay.Profiles.Read(42).Keys);
+        Assert.IsEmpty(relay.Profiles.Read(73).Keys);
+        var id = relay.Profiles.Read(42).Keys[0].Id;
+        await SubmitAsync(relay, "/keys?handler=Revoke", new() { ["id"] = id.ToString() });
+        var imported = relay.Profiles.Read(42).Keys.Single();
+        Assert.AreEqual("work", imported.Label);
+        Assert.AreEqual("0123456789abcdef0123456789abcdef", imported.Version);
+        await SubmitAsync(relay, "/keys?handler=Revoke", new() { ["id"] = imported.Id.ToString() });
+        await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "again", ["import"] = imported.Name }, HttpStatusCode.NotFound);
+        Assert.IsEmpty(relay.Profiles.Read(42).Keys);
+    });
+
+    private static readonly string[] ViewerFiles = ["/vendor/gecko-0.0.1/gecko.wasm.zst", "/vendor/ghostty-0.4.0/ghostty-web.js",
+        "/relay.css", "/devtunnelsvc.png", "/viewer/browser.js"];
+    private static readonly string[] NonDashboardHosts = ["terminal.localhost", "unconfigured.localhost"];
+
+    [TestMethod]
+    public async Task ViewerHostsServeOnlyIsolatedPagesAndCacheOnlyVersionedDependencies()
+    {
+        var files = Directory.CreateTempSubdirectory("dts-assets-");
+        try
+        {
+            await WithBrowserAsync(async (relay, _) =>
+            {
+                foreach (var path in ViewerFiles)
+                {
+                    var asset = Path.Combine(files.FullName, path[1..].Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(asset)!);
+                    await File.WriteAllTextAsync(asset, "fixture");
+                    using var get = new HttpRequestMessage(HttpMethod.Get, path);
+                    get.Headers.Host = "preview.localhost:" + relay.Origin.Port;
+                    using var response = await relay.Transport.SendAsync(get, relay.Token);
+                    Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, path);
+                    if (path.StartsWith("/vendor/", StringComparison.Ordinal))
+                    {
+                        Assert.IsTrue(response.Headers.CacheControl!.Public);
+                        Assert.Contains("immutable", response.Headers.CacheControl.ToString());
+                    }
+                    else Assert.IsTrue(response.Headers.CacheControl!.NoStore);
+                    if (path.EndsWith(".zst", StringComparison.Ordinal))
+                        Assert.AreEqual("application/octet-stream", response.Content.Headers.ContentType!.MediaType);
+                }
+                foreach (var host in NonDashboardHosts)
+                {
+                    using var root = new HttpRequestMessage(HttpMethod.Get, "/");
+                    root.Headers.Host = host + ":" + relay.Origin.Port;
+                    using var rejected = await relay.Transport.SendAsync(root, relay.Token);
+                    Assert.AreEqual(HttpStatusCode.NotFound, rejected.StatusCode);
+                }
+            }, files.FullName);
+        }
+        finally { files.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task BothFeaturesAreOptIn()
+    {
+        await using var relay = await LoopbackRelay.StartAsync();
+        await SignInBrowserAsync(relay);
+        foreach (var page in new[] { "/keys", "/connect?name=web&port=443", "/Viewer" })
+        {
+            using var response = await relay.Http.GetAsync(page, relay.Token);
+            Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+        }
+        Assert.DoesNotContain("SSH keys", await relay.Http.GetStringAsync("/", relay.Token));
+    }
+
+    [TestMethod]
+    public Task ViewerOriginsCannotServeTheDashboardOrReuseALoggedOutSession() => WithBrowserAsync(async (relay, _) =>
+    {
+        var ct = relay.Token;
+        var first = await SignInBrowserAsync(relay);
+        using var dashboard = await relay.Http.GetAsync("/", ct);
+        Assert.IsTrue(dashboard.Headers.CacheControl!.NoStore);
+        Assert.AreEqual("no-referrer", dashboard.Headers.GetValues("Referrer-Policy").Single());
+        var policy = dashboard.Headers.GetValues("Content-Security-Policy").Single();
+        Assert.Contains("default-src 'self'", policy);
+        Assert.Contains("frame-ancestors 'none'", policy);
+        Assert.DoesNotContain("wasm-unsafe-eval", policy);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/");
+        request.Headers.Host = "preview.localhost:" + relay.Origin.Port;
+        using var rejected = await relay.Transport.SendAsync(request, ct);
+        Assert.AreEqual(HttpStatusCode.NotFound, rejected.StatusCode);
+        var second = await SignInBrowserAsync(relay);
+        await SubmitAsync(relay, "/?handler=Logout", []);
+        await relay.RestartAsync();
+        async Task<HttpStatusCode> CheckDevice(SetCookieHeaderValue login)
+        {
+            using var retry = new HttpRequestMessage(HttpMethod.Get, "/?handler=Catalog");
+            retry.Headers.Add("Cookie", $"{login.Name}={login.Value}");
+            using var response = await relay.Transport.SendAsync(retry, ct);
+            return response.StatusCode;
+        }
+        Assert.AreEqual(HttpStatusCode.OK, await CheckDevice(first), "Signing out on one device signed out the other.");
+        Assert.AreEqual(HttpStatusCode.Unauthorized, await CheckDevice(second));
+    });
+
+    private sealed record Viewer(string Host, Guid Code, string Proof)
+    {
+        internal ClientWebSocket Socket(string? origin = null)
+        {
+            var socket = new ClientWebSocket();
+            socket.Options.CollectHttpResponseDetails = true;
+            socket.Options.SetRequestHeader("Host", Host);
+            socket.Options.SetRequestHeader("Origin", origin ?? "https://" + Host);
+            socket.Options.SetRequestHeader("Cookie", Proof);
+            return socket;
+        }
+
+        internal Task OpenAsync(LoopbackRelay relay, ClientWebSocket socket) =>
+            socket.ConnectAsync(new UriBuilder(relay.Origin) { Scheme = "wss", Path = $"/view-socket/{Code}" }.Uri, relay.Transport, relay.Token);
+    }
+
+    private static async Task<Viewer> GrantAsync(LoopbackRelay relay, string protocol, int port, Guid? key = null)
+    {
+        var host = (protocol == "ssh" ? "terminal" : "preview") + ".localhost:" + relay.Origin.Port;
+        var page = await SubmitAsync(relay, "/connect", new()
+        {
+            ["name"] = "web",
+            ["port"] = port.ToString(CultureInfo.InvariantCulture),
+            ["protocol"] = protocol,
+            ["address"] = "localhost",
+            ["username"] = "tester",
+            ["key"] = key.ToString()!
+        }, HttpStatusCode.OK);
+        var code = Guid.Parse(FormValue(page, "code"));
+        var form = new Dictionary<string, string> { ["code"] = code.ToString() };
+        async Task<HttpResponseMessage> TransferAsync()
+        {
+            using var post = new HttpRequestMessage(HttpMethod.Post, "/Viewer") { Content = new FormUrlEncodedContent(form) };
+            post.Headers.Host = host;
+            post.Headers.Add("Origin", relay.Origin.GetLeftPart(UriPartial.Authority));
+            return await relay.Transport.SendAsync(post, relay.Token);
+        }
+        using var launch = await TransferAsync();
+        Assert.AreEqual(HttpStatusCode.OK, launch.StatusCode);
+        var cookie = SetCookieHeaderValue.Parse(launch.Headers.GetValues("Set-Cookie").Single());
+        Assert.IsTrue(cookie.Secure && cookie.HttpOnly);
+        Assert.AreEqual($"__Host-view-{code:N}", cookie.Name.ToString());
+        Assert.AreEqual("/", cookie.Path.ToString());
+        Assert.AreEqual(SameSiteMode.Strict, cookie.SameSite);
+        AssertViewer(launch, await launch.Content.ReadAsStringAsync(relay.Token), host, protocol, port, relay.Origin);
+        using var repeat = await TransferAsync();
+        Assert.AreEqual(HttpStatusCode.NotFound, repeat.StatusCode);
+        return new(host, code, $"{cookie.Name}={cookie.Value}");
+    }
+
+    private static void AssertViewer(HttpResponseMessage response, string html, string host, string protocol, int port, Uri dashboard)
+    {
+        string Header(string name) => response.Headers.GetValues(name).Single();
+        Assert.AreEqual("require-corp", Header("Cross-Origin-Embedder-Policy"));
+        Assert.AreEqual("same-origin", Header("Cross-Origin-Opener-Policy"));
+        Assert.AreEqual("same-origin", Header("Cross-Origin-Resource-Policy"));
+        Assert.AreEqual("nosniff", Header("X-Content-Type-Options"));
+        var csp = Header("Content-Security-Policy");
+        Assert.Contains("frame-ancestors 'none'", csp);
+        Assert.Contains("worker-src 'self' blob:", csp);
+        Assert.Contains($"wss://{host}", csp);
+        Assert.DoesNotContain("'unsafe-eval'", csp);
+        var web = protocol != "ssh";
+        Assert.AreEqual(web, csp.Contains("script-src 'self' blob:", StringComparison.Ordinal));
+        Assert.AreEqual(web, csp.Contains("connect-src 'self' blob: data:", StringComparison.Ordinal));
+        Assert.Contains(web ? "/viewer/browser.js" : "/viewer/terminal.js", html);
+        Assert.Contains(web ? $"{protocol}://localhost:{port}/" : $"tester@web:{port}", html);
+        Assert.Contains($"{dashboard}connect?name=web&port={port}&protocol={protocol}", WebUtility.HtmlDecode(html));
+    }
+
+    private static async Task ExpectRejectedAsync(LoopbackRelay relay, Viewer viewer, HttpStatusCode status, string? origin = null)
+    {
+        using var rejected = viewer.Socket(origin);
+        await Assert.ThrowsAsync<WebSocketException>(() => viewer.OpenAsync(relay, rejected));
+        Assert.AreEqual(status, rejected.HttpStatusCode);
+    }
+
+    [TestMethod]
+    public Task BrowserSessionsExpireAndFreeSlotsAcrossRestarts() => WithBrowserAsync(async (relay, _) =>
+    {
+        var deadline = relay.Clock.GetUtcNow().AddDays(7);
+        await SignInBrowserAsync(relay);
+        var ticket = relay.Profiles.Read(42).Logins.Single();
+        relay.Profiles.Update(42, p => p with
+        {
+            Logins = [ticket, .. Enumerable.Range(0, 31).Select(_ => new BrowserLoginTicket(Guid.NewGuid(), deadline))]
+        });
+        using var refused = await AuthorizeBrowserAsync(relay);
+        Assert.AreNotEqual(HttpStatusCode.Redirect, refused.StatusCode);
+        relay.Clock.AdjustTime(deadline);
+        await relay.RestartAsync();
+        await AssertDashboardSignedOutAsync(relay);
+        await SignInBrowserAsync(relay);
+        Assert.HasCount(1, relay.Profiles.Read(42).Logins);
+    });
+
+    [TestMethod]
+    public Task ViewerRequiresTheIsolatedOriginLiveRouteAndSingleUseProof() => WithBrowserAsync(async (relay, _) =>
+    {
+        await SignInBrowserAsync(relay);
+        using var app = new TcpListener(IPAddress.Loopback, 0);
+        app.Start();
+        var machine = await relay.MachineAsync();
+        var map = Host(app);
+        await using var live = await machine.OpenAsync(map, relay.Token);
+        var ticket = await GrantAsync(relay, "https", 8080);
+        using var plain = await relay.Transport.GetAsync($"/view-socket/{ticket.Code}", relay.Token);
+        Assert.AreEqual(HttpStatusCode.BadRequest, plain.StatusCode);
+        await ExpectRejectedAsync(relay, ticket, HttpStatusCode.Forbidden, "https://other.invalid");
+        await ExpectRejectedAsync(relay, ticket with { Proof = "invalid=1" }, HttpStatusCode.NotFound);
+        await live.DisposeAsync();
+        await using var renewed = await machine.OpenAsync(map, relay.Token);
+        await ExpectRejectedAsync(relay, ticket, HttpStatusCode.NotFound);
+        var expired = await GrantAsync(relay, "http", 8080);
+        relay.Clock.Advance(TimeSpan.FromMinutes(1));
+        await ExpectRejectedAsync(relay, expired, HttpStatusCode.NotFound);
+        using var wrong = await relay.Http.GetAsync("/connect?name=web&port=443", relay.Token);
+        Assert.AreEqual(HttpStatusCode.NotFound, wrong.StatusCode);
+        await using var https = await machine.OpenAsync(map with { TunnelPort = 443 }, relay.Token);
+        await CheckProtocolAsync(relay, "port=443", "https");
+        await CheckProtocolAsync(relay, "port=8080", "http");
+        await CheckProtocolAsync(relay, "port=8080&protocol=ssh", "ssh");
+        Task<string> Invalid(string protocol, string field, string value, HttpStatusCode expected = HttpStatusCode.BadRequest) =>
+            SubmitAsync(relay, "/connect", new() { ["name"] = "web", ["port"] = "8080", ["protocol"] = protocol, [field] = value }, expected);
+        Assert.Contains("hostname", await Invalid("http", "address", "x/../"));
+        await Invalid("http", "address", "");
+        await Invalid("http", "port", "0", HttpStatusCode.NotFound);
+        await Invalid("http", "name", "UPPER", HttpStatusCode.NotFound);
+        await Invalid("", "address", "localhost", HttpStatusCode.NotFound);
+        Assert.Contains("not enabled", await Invalid("other", "address", "localhost"));
+        foreach (var username in new[] { "", "abc\nxyz", new string('x', 129) })
+            Assert.Contains("SSH username", await Invalid("ssh", "username", username));
+        await Invalid("ssh", "username", "user", HttpStatusCode.NotFound);
+    });
+
+    private static async Task CheckProtocolAsync(LoopbackRelay relay, string query, string protocol)
+    {
+        var page = await relay.Http.GetStringAsync("/connect?name=web&" + query, relay.Token);
+        Assert.Contains($"value=\"{protocol}\" selected=\"selected\"", page);
+        Assert.Contains("value=\"localhost\"", page);
+    }
+
+    private static async Task<byte[]> ReceiveAsync(WebSocket socket, CancellationToken ct, WebSocketMessageType type = WebSocketMessageType.Binary)
+    {
+        var packet = new byte[65541];
+        var size = await RelayWire.ReadMessageAsync(socket, packet, type, ct);
+        return packet[..size];
+    }
+
+    private static Task WaitForConnectionsAsync(LoopbackRelay relay, int count = 0) =>
+        relay.UntilAsync(() => relay.Registry.List(42).Single().Connections == count);
+
+    private static Task WithPreviewAsync(int port, Func<LoopbackRelay, TcpListener, IAsyncDisposable, Task> exercise) =>
+        WithBrowserAsync(async (relay, _) =>
+    {
+        await SignInBrowserAsync(relay);
+        using var target = new TcpListener(IPAddress.Loopback, 0);
+        target.Start();
+        var machine = await relay.MachineAsync();
+        await using var publishing = await machine.OpenAsync(Host(target, port), relay.Token);
+        await exercise(relay, target, publishing);
+    });
+
+    [TestMethod]
+    public Task WispOnlyOpensTheGrantedAuthorityAndLogoutTerminatesTheStream() => WithPreviewAsync(80, async (relay, target, _) =>
+    {
+        var ct = relay.Token;
+        var grant = await GrantAsync(relay, "http", 80);
+        using var viewer = grant.Socket();
+        await grant.OpenAsync(relay, viewer);
+        await ExpectRejectedAsync(relay, grant, HttpStatusCode.NotFound);
+        var credit = await ReceiveAsync(viewer, ct);
+        Assert.AreEqual(3, credit[0]);
+        Assert.AreEqual(8, BinaryPrimitives.ReadInt32LittleEndian(credit.AsSpan(5)));
+        Task Send(byte[] packet) => viewer.SendAsync(new ArraySegment<byte>(packet), WebSocketMessageType.Binary, true, ct);
+        foreach (var packet in new byte[][]
+        {
+            [1, 1, 0, 0, 0, 1, 80, 0],
+            [1, 1, 0, 0, 0, 1, 80, 0, .. "external.example"u8],
+            [1, 1, 0, 0, 0, 1, 22, 0, .. "localhost"u8],
+            [1, 1, 0, 0, 0, 2, 80, 0, .. "localhost"u8]
+        })
+        {
+            await Send(packet);
+            CollectionAssert.AreEqual(new byte[] { 4, 1, 0, 0, 0, 0x48 }, await ReceiveAsync(viewer, ct));
+        }
+        Assert.IsFalse(target.Pending());
+        await Send([2, 1, 0, 0, 0, 1]);
+        await Send([1, 2, 0, 0, 0, 1, 80, 0, .. "localhost"u8]);
+        var bytes = RandomNumberGenerator.GetBytes(31000);
+        await Send([2, 2, 0, 0, 0, .. bytes]);
+        using var application = await target.AcceptTcpClientAsync(ct);
+        var received = new byte[bytes.Length];
+        await application.GetStream().ReadExactlyAsync(received, ct);
+        CollectionAssert.AreEqual(bytes, received);
+        for (byte n = 0; n < 7; n++) await Send([2, 2, 0, 0, 0, n]);
+        Assert.AreEqual(3, (await ReceiveAsync(viewer, ct))[0]);
+        await application.GetStream().WriteAsync("OK"u8.ToArray(), ct);
+        CollectionAssert.AreEqual(new byte[] { 2, 2, 0, 0, 0, 79, 75 }, await ReceiveAsync(viewer, ct));
+        await relay.UntilAsync(() => relay.Registry.List(42).Single().Bytes >= bytes.Length + 9);
+        await Send([4, 2, 0, 0, 0, 2]);
+        Assert.AreEqual(4, (await ReceiveAsync(viewer, ct))[0]);
+        await Send([1, 3, 0, 0, 0, 1, 80, 0, .. "127.0.0.1"u8]);
+        using var second = await target.AcceptTcpClientAsync(ct);
+        await SubmitAsync(relay, "/?handler=Logout", []);
+        await WaitForConnectionsAsync(relay);
+        await AssertDashboardSignedOutAsync(relay);
+    });
+
+    [TestMethod]
+    public Task MalformedWispMessagesDoNotOpenOrRedirectAStream() => WithPreviewAsync(80, async (relay, target, _) =>
+    {
+        foreach (var malformed in new byte[][] { [1, 2], [1, 0, 0, 0, 0, 1, 80, 0, .. "localhost"u8] })
+        {
+            var grant = await GrantAsync(relay, "http", 80);
+            using var socket = grant.Socket();
+            await grant.OpenAsync(relay, socket);
+            await ReceiveAsync(socket, relay.Token);
+            await socket.SendAsync(new ArraySegment<byte>(malformed), WebSocketMessageType.Binary, true, relay.Token);
+            await Assert.ThrowsAsync<WebSocketException>(() => ReceiveAsync(socket, relay.Token));
+        }
+        Assert.IsFalse(target.Pending());
+    });
+
+    [TestMethod]
+    public Task WebPreviewBoundsParallelConnectionsAndReleasesTheirCapacity() => WithPreviewAsync(8080, async (relay, target, host) =>
+    {
+        var ticket = await GrantAsync(relay, "http", 8080);
+        using var client = ticket.Socket();
+        await ticket.OpenAsync(relay, client);
+        await ReceiveAsync(client, relay.Token);
+        Task Open(byte id) => client.SendAsync(new ArraySegment<byte>([1, id, 0, 0, 0, 1, 0x90, 0x1f, .. "localhost"u8]),
+            WebSocketMessageType.Binary, true, relay.Token);
+        for (byte id = 1; id <= 13; id++) await Open(id);
+        CollectionAssert.AreEqual(new byte[] { 4, 13, 0, 0, 0, 0x49 }, await ReceiveAsync(client, relay.Token));
+        await WaitForConnectionsAsync(relay, 12);
+        using var first = await target.AcceptTcpClientAsync(relay.Token);
+        first.Client.Shutdown(SocketShutdown.Send);
+        Assert.AreEqual(4, (await ReceiveAsync(client, relay.Token))[0]);
+        await Open(14);
+        await WaitForConnectionsAsync(relay, 12);
+        await host.DisposeAsync();
+        await WaitForConnectionsAsync(relay);
+    });
+
+    [TestMethod]
+    public Task PendingViewersAreLimitedAndExpireWithoutConsumingThePublishedPort() => WithBrowserAsync(async (relay, _) =>
+    {
+        await SignInBrowserAsync(relay);
+        var tunnel = Mapping.Create(true, Tunnel, 1, LoopbackSshd.FreePort());
+        await using var route = await (await relay.MachineAsync()).OpenAsync(tunnel, relay.Token);
+        Task<string> Reserve(HttpStatusCode code) => SubmitAsync(relay, "/connect",
+            new() { ["protocol"] = "http", ["port"] = "1", ["name"] = "web", ["address"] = "localhost" }, code);
+        for (var n = 0; n < 16; n++) await Reserve(HttpStatusCode.OK);
+        await Reserve(HttpStatusCode.TooManyRequests);
+        Assert.AreEqual(0, relay.Registry.List(42).Single().Connections);
+        relay.Clock.Advance(TimeSpan.FromMinutes(1));
+        await Reserve(HttpStatusCode.OK);
+    });
+
+    [TestMethod]
+    public Task BrowserSshSignsOnlyTheObservedExchangeAndRemembersTheVerifiedHost() => WithBrowserAsync(async (relay, vault) =>
+    {
+        await SignInBrowserAsync(relay);
+        await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "terminal" });
+        var key = relay.Profiles.Read(42).Keys.Single();
+        using var app = new TcpListener(IPAddress.Loopback, 0);
+        app.Start();
+        var owner = await relay.MachineAsync();
+        var ct = relay.Token;
+        await using var hosted = await owner.OpenAsync(Host(app, 22), ct);
+        await CheckProtocolAsync(relay, "port=22", "ssh");
+        using var hostKey = RSA.Create(2048);
+        var (exchange, request) = Exchange(hostKey, HashAlgorithmName.SHA512);
+        var grant = await GrantAsync(relay, "ssh", 22, key.Id);
+        using var web = grant.Socket();
+        await grant.OpenAsync(relay, web);
+        using var target = await app.AcceptTcpClientAsync(ct);
+        var hello = JsonSerializer.Deserialize(await ReceiveAsync(web, ct, WebSocketMessageType.Text), TerminalJson.Default.SshGreeting);
+        Assert.AreEqual("tester", hello!.Username);
+        Assert.IsEmpty(hello.Fingerprint);
+        CollectionAssert.AreEqual(key.PublicKey, hello.PublicKey);
+        var greeting = "SSH-2.0-browser\r\n"u8.ToArray();
+        await web.SendAsync(new ArraySegment<byte>(greeting), WebSocketMessageType.Binary, true, ct);
+        var relayed = new byte[greeting.Length];
+        await target.GetStream().ReadExactlyAsync(relayed, ct);
+        CollectionAssert.AreEqual(greeting, relayed);
+        await target.GetStream().WriteAsync(exchange, ct);
+        var size = 0;
+        while (size < exchange.Length) size += (await ReceiveAsync(web, ct)).Length;
+        await relay.UntilAsync(() => relay.Registry.List(42).Single().Bytes == exchange.Length + greeting.Length);
+        async Task<SshReply> Sign()
+        {
+            var body = JsonSerializer.SerializeToUtf8Bytes(request, TerminalJson.Default.SshLogin);
+            await web.SendAsync(new ArraySegment<byte>(body), WebSocketMessageType.Text, true, ct);
+            return JsonSerializer.Deserialize(await ReceiveAsync(web, ct, WebSocketMessageType.Text), TerminalJson.Default.SshReply)!;
+        }
+        var result = await Sign();
+        Assert.IsNull(result.Error);
+        Assert.IsTrue(vault.Key.VerifyData(vault.LastLogin!, result.Signature!, HashAlgorithmName.SHA512, RSASignaturePadding.Pkcs1));
+        byte[] expected = [.. Field(request.Session), 50, .. Field("tester"u8.ToArray()), .. Field("ssh-connection"u8.ToArray()),
+            .. Field("publickey"u8.ToArray()), 1, .. Field("rsa-sha2-512"u8.ToArray()), .. Field(key.PublicKey)];
+        CollectionAssert.AreEqual(expected, vault.LastLogin!);
+        Assert.AreEqual(request.Host, relay.Profiles.Read(42).Fingerprint("web", 22));
+        Assert.Contains("Trusted SSH hosts", await relay.Http.GetStringAsync("/keys", ct));
+        Assert.IsNull((await Sign()).Signature);
+        await WaitForConnectionsAsync(relay);
+        Assert.AreEqual(1, vault.Signatures);
+        await RejectChangedHostAsync(relay, key, app, request.Host);
+        var stillOpen = await GrantAsync(relay, "ssh", 22, key.Id);
+        await SubmitAsync(relay, "/keys?handler=Forget", new() { ["name"] = "web", ["port"] = "22" });
+        await ExpectRejectedAsync(relay, stillOpen, HttpStatusCode.NotFound);
+        Assert.IsEmpty(relay.Profiles.Read(42).Hosts);
+        var revoking = await GrantAsync(relay, "ssh", 22, key.Id);
+        using var connected = revoking.Socket();
+        await revoking.OpenAsync(relay, connected);
+        using var second = await app.AcceptTcpClientAsync(ct);
+        await SubmitAsync(relay, "/keys?handler=Revoke", new() { ["id"] = key.Id.ToString() });
+        await WaitForConnectionsAsync(relay);
+    });
+
+    private static async Task RejectChangedHostAsync(LoopbackRelay relay, SshKey key, TcpListener app, string trusted)
+    {
+        var grant = await GrantAsync(relay, "ssh", 22, key.Id);
+        using var client = grant.Socket();
+        await grant.OpenAsync(relay, client);
+        using var next = await app.AcceptTcpClientAsync(relay.Token);
+        var hello = await ReceiveAsync(client, relay.Token, WebSocketMessageType.Text);
+        Assert.AreEqual(trusted, JsonSerializer.Deserialize(hello, TerminalJson.Default.SshGreeting)!.Fingerprint);
+        using var changed = RSA.Create(2048);
+        var (wire, request) = Exchange(changed, HashAlgorithmName.SHA256);
+        await next.GetStream().WriteAsync(wire, relay.Token);
+        var received = 0;
+        while (received < wire.Length) received += (await ReceiveAsync(client, relay.Token)).Length;
+        var message = JsonSerializer.SerializeToUtf8Bytes(request, TerminalJson.Default.SshLogin);
+        await client.SendAsync(new ArraySegment<byte>(message), WebSocketMessageType.Text, true, relay.Token);
+        var response = JsonSerializer.Deserialize(await ReceiveAsync(client, relay.Token, WebSocketMessageType.Text), TerminalJson.Default.SshReply)!;
+        Assert.IsNull(response.Signature);
+        Assert.IsNotNull(response.Error);
+        Assert.Contains("host key changed", response.Error);
+        Assert.AreEqual(trusted, relay.Profiles.Read(42).Fingerprint("web", 22));
+    }
+
+    [TestMethod]
+    public void ForeignOrMismatchedExchangeCannotObtainAnSshLogin()
+    {
+        using var key = RSA.Create(2048);
+        var (wire, login) = Exchange(key, HashAlgorithmName.SHA256);
+        var handshake = new SshHandshake();
+        Assert.ThrowsExactly<RelayError>(() => handshake.Authorize(login, "user", []));
+        foreach (var bad in new[] { login with { Host = "other" }, login with { Session = new byte[32] }, login with { Algorithm = "ssh-rsa" } })
+        {
+            var check = new SshHandshake();
+            foreach (var value in wire) check.Observe([value]);
+            Assert.ThrowsExactly<RelayError>(() => check.Authorize(bad, "user", []));
+        }
+        foreach (var malformed in new byte[][] { [0, 0, 0, 0, 0, 0], [0, 0, 0, 6, 2, 20], [0, 0, 0, 6, 5, 20], [0, 0, 255, 255, 4, 20] })
+        {
+            var parser = new SshHandshake();
+            parser.Observe("SSH-2.0-x\r\n"u8);
+            Assert.ThrowsExactly<RelayError>(() => parser.Observe(malformed));
+        }
+        Assert.ThrowsExactly<RelayError>(() => new SshHandshake().Observe(new byte[65537]));
+        foreach (var malformed in new byte[][] { [0, 0, 0, 1], [0, 0, 0, 0], [0, 0, 0, 1, 3] })
+            Assert.ThrowsExactly<RelayError>(() => HostProof.Parse(malformed));
+    }
+
+    [TestMethod]
+    [DataRow(256)]
+    [DataRow(384)]
+    [DataRow(521)]
+    public void BrowserSshAcceptsSignedNistHostKeysButNotADifferentSession(int bits)
+    {
+        using var host = ECDsa.Create(bits switch { 256 => ECCurve.NamedCurves.nistP256, 384 => ECCurve.NamedCurves.nistP384, _ => ECCurve.NamedCurves.nistP521 });
+        var digest = bits switch { 256 => HashAlgorithmName.SHA256, 384 => HashAlgorithmName.SHA384, _ => HashAlgorithmName.SHA512 };
+        var algorithm = Encoding.ASCII.GetBytes($"ecdsa-sha2-nistp{bits}");
+        var point = host.ExportParameters(false).Q;
+        byte[] key = [.. Field(algorithm), .. Field(Encoding.ASCII.GetBytes($"nistp{bits}")), .. Field([4, .. point.X!, .. point.Y!])];
+        var id = RandomNumberGenerator.GetBytes(bits == 521 ? 64 : bits / 8);
+        var signature = host.SignData(id, digest);
+        var half = signature.Length / 2;
+        VerifyExchange(key, id, algorithm, [.. Field(signature[..half]), .. Field(signature[half..])]);
+    }
+
+    [TestMethod]
+    public void BrowserSshAcceptsSignedEd25519HostKeysButNotADifferentSession()
+    {
+        var host = new Ed25519PrivateKeyParameters(RandomNumberGenerator.GetBytes(32));
+        var id = RandomNumberGenerator.GetBytes(32);
+        var signer = SignerUtilities.GetSigner("Ed25519");
+        signer.Init(true, host);
+        signer.BlockUpdate(id, 0, id.Length);
+        VerifyExchange(OpenSshPublicKeyUtilities.EncodePublicKey(host.GeneratePublicKey()), id, "ssh-ed25519"u8.ToArray(), signer.GenerateSignature());
+    }
+
+    private static void VerifyExchange(byte[] key, byte[] id, byte[] algorithm, byte[] signature)
+    {
+        var (wire, login) = SignedExchange(key, id, algorithm, signature);
+        var valid = new SshHandshake();
+        valid.Observe(wire);
+        var proof = valid.Authorize(login, "guest", key);
+        CollectionAssert.AreEqual(id, proof[4..(4 + id.Length)]);
+        var mismatch = new SshHandshake();
+        mismatch.Observe(wire);
+        id[0] ^= 1;
+        Assert.ThrowsExactly<RelayError>(() => mismatch.Authorize(login, "guest", key));
+    }
+
+    private static byte[] Field(byte[] data)
+    {
+        byte[] packet = [0, 0, 0, 0, .. data];
+        BinaryPrimitives.WriteInt32BigEndian(packet, data.Length);
+        return packet;
+    }
+
+    private static (byte[] Wire, SshLogin Login) Exchange(RSA host, HashAlgorithmName digest)
+    {
+        var hash = RandomNumberGenerator.GetBytes(32);
+        var signature = host.SignData(hash, digest, RSASignaturePadding.Pkcs1);
+        var rsa = host.ExportParameters(false);
+        byte[] publicKey = [.. Field("ssh-rsa"u8.ToArray()), .. Field(rsa.Exponent!), .. Field([0, .. rsa.Modulus!])];
+        var algorithm = digest == HashAlgorithmName.SHA512 ? "rsa-sha2-512" : "rsa-sha2-256";
+        return SignedExchange(publicKey, hash, Encoding.ASCII.GetBytes(algorithm), signature);
+    }
+
+    private static (byte[] Wire, SshLogin Login) SignedExchange(byte[] publicKey, byte[] hash, byte[] algorithm, byte[] signature)
+    {
+        static byte[] Frame(byte type, params byte[][] fields) => Field([4, type, .. fields.SelectMany(Field), 0, 0, 0, 0]);
+        var fingerprint = "SHA256:" + Convert.ToBase64String(SHA256.HashData(publicKey)).TrimEnd('=');
+        byte[] proof = [.. Field(algorithm), .. Field(signature)];
+        return ([.. "SSH-2.0-fixture\r\n"u8, .. Frame(20), .. Frame(31, publicKey, [1], proof)], new(hash, fingerprint, "rsa-sha2-512"));
+    }
+}

@@ -21,6 +21,8 @@ internal sealed class HostLease(Allocation tunnel, RelaySession session) : IDisp
     }
 }
 
+internal sealed record BrowserRoute(long User, string Name, int Port, CancellationToken Withdrawn);
+
 internal sealed class StreamPair(HostLease host, CancellationToken withdrawn)
 {
     internal Guid Id { get; } = Guid.NewGuid();
@@ -28,6 +30,12 @@ internal sealed class StreamPair(HostLease host, CancellationToken withdrawn)
     internal CancellationToken Withdrawn => withdrawn;
     internal TaskCompletionSource<WebSocket> Target { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal Task<WebSocket> ConnectAsync(int port, CancellationToken ct)
+    {
+        if (!Host.Notices.Writer.TryWrite(new(Id, port))) throw RelayError.Full();
+        return Target.Task.WaitAsync(RelayApi.HandshakeTimeout, ct);
+    }
 }
 
 public sealed partial class TunnelRegistry
@@ -69,11 +77,17 @@ public sealed partial class TunnelRegistry
         lock (gate) Return(watchers, user);
     }
 
-    internal StreamPair Begin(long user, string name, int port)
+    internal BrowserRoute Capture(long user, string name, int port)
+    {
+        lock (gate) return new(user, name, port, Route(user, name, port).Withdrawn);
+    }
+
+    internal StreamPair Begin(long user, string name, int port, CancellationToken? expected = null)
     {
         lock (gate)
         {
             var (host, withdrawn) = Route(user, name, port);
+            if (expected.HasValue && expected.Value != withdrawn) throw RelayError.Missing();
             Reserve(streams, user);
             var pair = new StreamPair(host, withdrawn);
             pending.Add(pair.Id, pair);

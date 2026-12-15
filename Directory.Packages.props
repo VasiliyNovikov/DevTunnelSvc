@@ -3,6 +3,8 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
+    <PackageVersion Include="Azure.Identity" Version="1.21.0" />
+    <PackageVersion Include="Azure.Security.KeyVault.Keys" Version="4.11.0" />
     <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.WebUtilities" Version="8.0.34" />
@@ -13,6 +15,7 @@
     <PackageVersion Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" Version="5.12.0" />
     <PackageVersion Include="Microsoft.DevTunnels.Connections" Version="1.3.60" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Playwright" Version="1.66.0" />
     <PackageVersion Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
     <PackageVersion Include="MSTest" Version="4.5.3" />
     <PackageVersion Include="Porta.Pty" Version="2.2.4" />

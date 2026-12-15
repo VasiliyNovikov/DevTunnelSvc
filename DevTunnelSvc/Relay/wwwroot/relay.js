@@ -20,6 +20,26 @@ function command(text) {
     return row;
 }
 
+function showPorts(container, name, ports) {
+    const published = ports.join(', ') || 'None';
+    if (container.dataset.published === published) return false;
+    container.dataset.published = published;
+    if (!ports.length || list.dataset.browser !== 'true') {
+        container.textContent = published;
+        return true;
+    }
+    container.replaceChildren(...ports.map(port => {
+        const link = document.createElement('a');
+        link.href = `/connect?${new URLSearchParams({ name, port })}`;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.title = `Connect to ${name} on tunnel port ${port}`;
+        link.textContent = port;
+        return link;
+    }));
+    return true;
+}
+
 function render(tunnel) {
     const { name, hosted, ports, connections, bytes } = tunnel;
     if (!cards.has(name)) {
@@ -35,10 +55,7 @@ function render(tunnel) {
     card.querySelector('form').hidden = hosted;
     card.querySelector('.connections').textContent = connections.toLocaleString();
     card.querySelector('.traffic').textContent = `${bytes.toLocaleString()} bytes`;
-    const published = ports.join(', ') || 'None';
-    const portList = card.querySelector('.ports');
-    if (portList.textContent === published) return;
-    portList.textContent = published;
+    if (!showPorts(card.querySelector('.ports'), name, ports)) return;
     const commands = card.querySelector('.commands');
     commands.replaceChildren(command(`devtunnelsvc host relay/azure/${name}:${ports[0] ?? 8080}`));
     for (const port of ports) commands.append(command(`devtunnelsvc connect relay/azure/${name}:${port}`));

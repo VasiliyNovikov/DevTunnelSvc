@@ -112,5 +112,12 @@ static (int Detected, int Valid) CountMutants(string json)
     return (detected, valid);
 }
 
-static int Dotnet(string directory, params string[] arguments) =>
-    Process.Run(new ProcessStartInfo("dotnet", arguments) { WorkingDirectory = directory }).ExitCode;
+static int Dotnet(string directory, params string[] arguments)
+{
+    var process = new ProcessStartInfo("dotnet", arguments) { WorkingDirectory = directory };
+    // Stryker's Roslyn host can't load the SDK's newer Razor generator. Let the
+    // SDK compile the views separately so requests still reach the mutated handlers.
+    if (arguments.Contains("DevTunnelSvc.Relay.csproj"))
+        process.Environment["UseRazorSourceGenerator"] = "false";
+    return Process.Run(process).ExitCode;
+}

@@ -22,7 +22,7 @@ using Microsoft.Net.Http.Headers;
 namespace DevTunnelSvc.Tests;
 
 [TestClass]
-public sealed class RelayTests
+public sealed partial class RelayTests
 {
     private const string Tunnel = "relay/lab/web";
     private static Mapping Host(TcpListener app, int port = 8080) =>
@@ -555,7 +555,7 @@ public sealed class RelayTests
         Assert.AreEqual(HttpStatusCode.Unauthorized, denied.StatusCode);
         using var forged = await browser.PostAsync("/?handler=Create", null, ct);
         Assert.AreEqual(HttpStatusCode.BadRequest, forged.StatusCode);
-        var verification = dashboard.Split("name=\"__RequestVerificationToken\"", StringSplitOptions.None)[1].Split("value=\"")[1].Split('"')[0];
+        var verification = FormValue(dashboard, "__RequestVerificationToken");
         async Task<string> Submit(string handler, HttpStatusCode expected = HttpStatusCode.Redirect)
         {
             using var content = new FormUrlEncodedContent(new Dictionary<string, string> { ["name"] = "dash", ["__RequestVerificationToken"] = verification });

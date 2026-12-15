@@ -29,6 +29,8 @@
     <File Path="eng/linux-release.Dockerfile" />
     <File Path="eng/metrics.cs" />
     <File Path="eng/quality.cs" />
+    <File Path="eng/relay-assets.cs" />
+    <File Path="eng/relay-vault.bicep" />
     <File Path="eng/relay.bicep" />
     <File Path="eng/relay.bicepparam" />
     <File Path="eng/release.cs" />

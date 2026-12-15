@@ -65,7 +65,7 @@ p { margin: 6px 0 20px; }
 .welcome footer { padding: 16px 24px; text-align: right; }
 .welcome footer, .commands { border-top: 1px solid var(--stroke); background: var(--window); border-radius: 0 0 8px 8px; }
 .toolbar { margin: 24px 0 12px; }
-input, button, .primary {
+input, select, button, .primary {
     font: inherit;
     color: inherit;
     background: var(--control);
@@ -86,7 +86,7 @@ button:active, summary:active { background: var(--pressed); }
 input { padding-inline: 10px; width: 15rem; border-bottom-color: var(--secondary); }
 input::placeholder { color: var(--secondary); }
 input:focus { outline: none; border-bottom-color: var(--accent); box-shadow: inset 0 -1px var(--accent); }
-[role=alert], .delete { color: var(--error); }
+[role=alert], .delete, .error { color: var(--error); }
 [role=alert] ul { list-style: none; padding: 0; }
 article { margin-bottom: 8px; }
 .heading { padding: 14px 20px 0; min-height: 46px; }
@@ -110,6 +110,33 @@ details[open] > summary::after { transform: rotate(225deg); }
 .commands { display: grid; gap: 10px; padding: 16px 20px; }
 .commands p { margin: 0; }
 code { font: .8125rem/1.55 "Cascadia Mono", Consolas, monospace; }
+a { color: var(--accent); text-underline-offset: 3px; }
+.ports { display: flex; flex-wrap: wrap; gap: 8px; }
+.ports a { padding: 2px 8px; border-radius: 4px; border: 1px solid var(--stroke); background: var(--control); }
+.ports a:hover { background: var(--hover); }
+.notice, .connection, .host-pin {
+    margin: 16px 0; border: 1px solid var(--stroke); border-radius: 8px;
+    background: var(--surface); padding: 16px 20px;
+}
+.notice { border-inline-start: 4px solid var(--accent); }
+.notice p, .connection p { margin: 4px 0 0; }
+.key-create { margin-top: 24px; }
+.public-key { display: block; padding: 12px 20px 18px; user-select: all; }
+.host-pin button { margin-left: auto; }
+.connection { max-width: 30rem; margin: 8vh auto 0; }
+.connection h1 { overflow-wrap: anywhere; font-size: 1.25rem; }
+.connection form, .connection fieldset:not([hidden]) { display: grid; gap: 10px; }
+.connection form { margin-top: 20px; }
+.connection fieldset { border: none; padding: 0; margin: 0; min-width: 0; }
+.connection input, .connection select { width: 100%; }
+.connection button { margin-top: 8px; }
+.viewer { display: grid; height: 100dvh; grid-template-rows: auto minmax(0, 1fr); overflow: hidden; }
+.viewer header { justify-content: flex-start; padding: 8px 14px; }
+.viewer-status { margin-left: auto; }
+#terminal, #viewport { min-width: 0; min-height: 0; overflow: hidden; background: #111; }
+#terminal { padding: 6px; }
+#address { flex: 1 1 12rem; }
+#screen { display: block; margin: auto; }
 @media (max-width: 36rem) {
     header, main { padding-inline: 16px; }
     header form, .toolbar form { width: 100%; }
@@ -118,7 +145,8 @@ code { font: .8125rem/1.55 "Cascadia Mono", Consolas, monospace; }
     .toolbar input { flex: 1; min-width: 0; }
 }
 @media (forced-colors: active) {
-    input, button, .primary, article, .setup, .welcome { border-color: ButtonText; }
+    input, select, button, .primary, article, .setup, .welcome, .connection, .notice, .host-pin, .ports a { border-color: ButtonText; }
+    .notice { border-inline-start-color: Highlight; }
     :focus-visible, input:focus { outline: 2px solid Highlight; }
     button:hover, .primary:hover, summary:hover { outline: 1px solid Highlight; }
 }

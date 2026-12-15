@@ -24,7 +24,9 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("dts-web-");
     private readonly X509Certificate2 certificate = IssueCertificate();
     private readonly List<RelayServers> machines = [];
-    private readonly CancellationTokenSource limit = new(TimeSpan.FromSeconds(30));
+    private readonly CancellationTokenSource limit;
+    private readonly ISshVault? testVault;
+    private readonly string? webRoot;
     private WebApplication app = null!;
     internal readonly FakeTimeProvider Clock = new(DateTimeOffset.UtcNow);
     internal HttpClient GitHub { get; }
@@ -39,22 +41,29 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     internal TunnelRegistry Registry => app.Services.GetRequiredService<TunnelRegistry>();
     internal string? AllowedUsers { get; set; }
     internal bool RejectGitHub { get; set; }
+    internal BrowserProfiles Profiles => app.Services.GetRequiredService<BrowserProfiles>();
 
-    private static X509Certificate2 IssueCertificate()
+    internal static X509Certificate2 IssueCertificate()
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256);
         var names = new SubjectAlternativeNameBuilder();
         names.AddIpAddress(IPAddress.Loopback);
+        names.AddDnsName("localhost");
+        names.AddDnsName("terminal.localhost");
+        names.AddDnsName("preview.localhost");
         request.CertificateExtensions.Add(names.Build());
         var now = DateTimeOffset.UtcNow;
         using var temporary = request.CreateSelfSigned(now.AddMinutes(-1), now.AddHours(1));
         return X509CertificateLoader.LoadPkcs12(temporary.Export(X509ContentType.Pkcs12), null);
     }
 
-    private LoopbackRelay(string? allowedUsers)
+    private LoopbackRelay(string? allowedUsers, ISshVault? vault, string? webRoot)
     {
         AllowedUsers = allowedUsers;
+        testVault = vault;
+        this.webRoot = webRoot;
+        limit = new(TimeSpan.FromSeconds(webRoot is not null ? 120 : 30));
         GitHub = new(new HttpStub(GitHubResponseAsync));
         var browser = PinnedHandler();
         browser.AllowAutoRedirect = false;
@@ -91,11 +100,30 @@ internal sealed class LoopbackRelay : IAsyncDisposable
         return HttpStub.Json(result, access == "unavailable" ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
     }
 
-    internal static async Task<LoopbackRelay> StartAsync(string? allowedUsers = "*")
+    internal static async Task<LoopbackRelay> StartAsync(string? allowedUsers = "*", ISshVault? vault = null, string? webRoot = null)
     {
-        var relay = new LoopbackRelay(allowedUsers);
+        var relay = new LoopbackRelay(allowedUsers, vault, webRoot);
         try { await relay.ListenAsync(0); return relay; }
         catch { await relay.DisposeAsync(); throw; }
+    }
+
+    private void ConfigureViewers(WebApplicationBuilder builder, ISshVault vault)
+    {
+        builder.Services.AddSingleton(vault);
+        builder.Configuration["Browser:DashboardHost"] = "127.0.0.1";
+        builder.Configuration["Browser:TerminalHost"] = "terminal.localhost";
+        builder.Configuration["Browser:PreviewHost"] = "preview.localhost";
+        builder.Configuration["Browser:DataDirectory"] = Path.Combine(root.FullName, "profiles");
+        builder.Configuration["Browser:Imports:0:Name"] = "operator-key";
+        builder.Configuration["Browser:Imports:0:Owner"] = "42";
+        builder.Configuration["Browser:Imports:0:Version"] = "0123456789abcdef0123456789abcdef";
+    }
+
+    internal static string WebRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "DevTunnelSvc.slnx"))) dir = dir.Parent;
+        return Path.Combine(dir!.FullName, "DevTunnelSvc", "Relay", "wwwroot");
     }
 
     private async Task ListenAsync(int port)
@@ -104,12 +132,15 @@ internal sealed class LoopbackRelay : IAsyncDisposable
         {
             ApplicationName = typeof(RelayApplication).Assembly.GetName().Name,
             ContentRootPath = AppContext.BaseDirectory,
+            WebRootPath = webRoot,
             EnvironmentName = "Testing"
         });
         builder.Logging.ClearProviders();
         builder.Services.AddDataProtection().PersistKeysToFileSystem(root.CreateSubdirectory("keys"));
         builder.Configuration["GitHub:ClientSecret"] = "test-only";
         builder.Configuration["RELAY_ALLOWED_GITHUB_USER_IDS"] = AllowedUsers;
+        builder.Configuration["Browser:PreviewHost"] = builder.Configuration["Browser:TerminalHost"] = null;
+        if (testVault is not null) ConfigureViewers(builder, testVault);
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.Listen(IPAddress.Loopback, port, local => local.UseHttps(certificate));

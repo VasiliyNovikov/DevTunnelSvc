@@ -12,6 +12,10 @@ jobs:
   deploy:
     environment: relay
     runs-on: ubuntu-24.04
+    env:
+      RELAY_TERMINAL_HOST: ${{ vars.RELAY_TERMINAL_HOST }}
+      RELAY_PREVIEW_HOST: ${{ vars.RELAY_PREVIEW_HOST }}
+      RELAY_VAULT_URI: ${{ vars.RELAY_VAULT_URI }}
     permissions:
       contents: read
       id-token: write
@@ -20,6 +24,33 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
+      - uses: actions/setup-go@v6
+        if: env.RELAY_TERMINAL_HOST != ''
+        with:
+          go-version: '1.26.8'
+          cache-dependency-path: DevTunnelSvc/Relay/BrowserSsh/go.sum
+      - name: Build and exercise enabled browser viewers
+        if: env.RELAY_TERMINAL_HOST != '' || env.RELAY_PREVIEW_HOST != ''
+        shell: bash
+        run: |
+          viewers=()
+          tests=()
+          if [[ -n "$RELAY_TERMINAL_HOST" ]]; then
+            : "${RELAY_VAULT_URI:?Set RELAY_VAULT_URI for the terminal}"
+            viewers+=(--terminal)
+            tests+=(FullyQualifiedName~GhosttyConnects)
+            if [ ! -x /usr/sbin/sshd ]; then sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends openssh-server; fi
+            sudo install -d -m 0755 /run/sshd
+            export DEVTUNNELSVC_TEST_SSHD=1
+          fi
+          if [[ -n "$RELAY_PREVIEW_HOST" ]]; then
+            viewers+=(--preview)
+            tests+=(FullyQualifiedName~GeckoLoadsApplication)
+          fi
+          dotnet eng/relay-assets.cs "${viewers[@]}"
+          dotnet build DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true
+          pwsh DevTunnelSvc.Tests/bin/Linux/Release/net11.0/playwright.ps1 install --with-deps chromium --only-shell
+          dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter "$(IFS='|'; echo "${tests[*]}")"
       - name: Test relay and provider
         run: dotnet test DevTunnelSvc.slnx -c Release --filter 'FullyQualifiedName~Relay'
       - name: Publish relay
@@ -36,6 +67,7 @@ jobs:
           RELAY_APP_NAME: ${{ vars.RELAY_APP_NAME }}
           RELAY_LOCATION: ${{ vars.RELAY_LOCATION }}
           RELAY_ALLOWED_GITHUB_USER_IDS: ${{ vars.RELAY_ALLOWED_GITHUB_USER_IDS }}
+          RELAY_SSH_IMPORTS: ${{ vars.RELAY_SSH_IMPORTS || '{}' }}
           RELAY_GITHUB_CLIENT_SECRET: ${{ secrets.RELAY_GITHUB_CLIENT_SECRET }}
         run: |
           : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP in the relay environment}"

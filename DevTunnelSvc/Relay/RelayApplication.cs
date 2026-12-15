@@ -28,6 +28,7 @@ internal static class RelayApplication
         builder.Services.AddSingleton(allowed);
         builder.Services.AddSingleton(identity);
         builder.Services.AddSingleton(clock);
+        BrowserSites.Configure(builder);
         builder.Services.AddSingleton<RelaySessions>();
         builder.Services.AddSingleton<TunnelRegistry>();
         builder.Services.AddSingleton<RelaySockets>();
@@ -37,23 +38,29 @@ internal static class RelayApplication
         RelayPolicy.ConfigureLimits(builder);
         var app = builder.Build();
         if (allowed.DeniesEveryone) RelayPolicy.NoAllowedUsers(app.Logger);
-        ConfigureRoutes(app);
+        RelayRoutes.Configure(app);
         return app;
     }
+}
 
-    private static void ConfigureRoutes(WebApplication app)
+internal static class RelayRoutes
+{
+    internal static void Configure(WebApplication app)
     {
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = RelayApi.Heartbeat, KeepAliveTimeout = RelayApi.Heartbeat });
         app.Use(RelayPolicy.HandleAsync);
+        app.Use(app.Services.GetRequiredService<BrowserSites>().PolicyAsync);
         app.UseRateLimiter();
         app.UseAuthentication();
         app.UseAuthorization();
-        app.UseStaticFiles();
+        BrowserSites.AddStaticFiles(app);
         app.MapRazorPages();
         app.MapGet("/login", BrowserLogin.Login).ExcludeFromDescription();
         app.MapGet("/healthz", () => Results.Ok()).ExcludeFromDescription();
         app.MapOpenApi();
         app.MapRelay();
+        // Browsers can negotiate an HTTP/2 extended CONNECT instead of an HTTP/1.1 upgrade.
+        app.MapMethods("/view-socket/{id:guid}", [HttpMethods.Get, HttpMethods.Connect], BrowserSockets.OpenAsync).ExcludeFromDescription();
     }
 }
 
@@ -106,7 +113,7 @@ internal static partial class RelayPolicy
     internal static partial void NoAllowedUsers(ILogger logger);
 }
 
-internal sealed class ExpiryWorker(RelaySessions sessions, TunnelRegistry tunnels, TimeProvider clock) : BackgroundService
+internal sealed class ExpiryWorker(RelaySessions sessions, TunnelRegistry tunnels, TimeProvider clock, BrowserAccess access) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -115,6 +122,7 @@ internal sealed class ExpiryWorker(RelaySessions sessions, TunnelRegistry tunnel
         {
             sessions.Expire();
             tunnels.Expire();
+            access.Expire();
         }
     }
 }

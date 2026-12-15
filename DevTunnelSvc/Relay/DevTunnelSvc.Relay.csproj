@@ -4,7 +4,11 @@
     <UserSecretsId>DevTunnelSvc-Relay</UserSecretsId>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="$(AssemblyName).Views" Condition="'$(UseRazorSourceGenerator)' == 'false'" />
     <ProjectReference Include="..\RelayProtocol\DevTunnelSvc.RelayProtocol.csproj" />
+    <PackageReference Include="Azure.Identity" />
+    <PackageReference Include="Azure.Security.KeyVault.Keys" />
+    <PackageReference Include="BouncyCastle.Cryptography" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <Content Include="..\Windows\Assets\devtunnelsvc.png" Link="wwwroot\devtunnelsvc.png" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

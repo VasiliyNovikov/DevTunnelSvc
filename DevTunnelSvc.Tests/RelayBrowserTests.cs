@@ -1,0 +1,159 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Authentication;
+using DevTunnelSvc.Tunnels;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.Playwright;
+
+namespace DevTunnelSvc.Tests;
+
+public sealed partial class RelayTests
+{
+    private static Task WithViewerAssetsAsync(Func<LoopbackRelay, TestVault, Task> run) =>
+        WithBrowserAsync(run, LoopbackRelay.WebRoot());
+
+    private static async Task WithPageAsync(LoopbackRelay relay, Func<IPage, Task> test)
+    {
+        var cookie = await SignInBrowserAsync(relay);
+        using var playwright = await Playwright.CreateAsync();
+        await using var browser = await playwright.Chromium.LaunchAsync(new()
+        {
+            Channel = OperatingSystem.IsWindows() ? "msedge" : null,
+            Args = ["--host-resolver-rules=MAP *.localhost 127.0.0.1"]
+        });
+        await using var context = await browser.NewContextAsync(new() { IgnoreHTTPSErrors = true });
+        await context.AddCookiesAsync([new()
+        {
+            Name = cookie.Name.ToString(), Value = cookie.Value.ToString(), Url = relay.Origin.AbsoluteUri, Secure = true, HttpOnly = true
+        }]);
+        var page = await context.NewPageAsync();
+        var diagnostics = new ConcurrentQueue<string>();
+        page.PageError += (_, error) => diagnostics.Enqueue(error);
+        page.RequestFailed += (_, request) => diagnostics.Enqueue(request.Failure ?? "Request failed.");
+        page.Response += (_, response) => { if (!response.Ok) diagnostics.Enqueue($"{response.Status} {new Uri(response.Url).AbsolutePath}"); };
+        page.Console += (_, line) => { if (line.Type == "error") diagnostics.Enqueue(line.Text); };
+        await page.GotoAsync(relay.Origin.AbsoluteUri);
+        try { await test(page); }
+        catch
+        {
+            foreach (var entry in diagnostics.TakeLast(12)) Console.WriteLine(entry[..Math.Min(entry.Length, 300)]);
+            Console.WriteLine(await page.Locator("body").InnerTextAsync());
+            throw;
+        }
+    }
+
+    [TestMethod]
+    public Task GeckoLoadsApplicationScriptsAndWebSocketsInsideTheTunnel() => WithViewerAssetsAsync(async (relay, _) =>
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
+        await using var app = builder.Build();
+        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        app.UseWebSockets();
+        app.MapGet("/", () => Results.Content("""
+            <!doctype html><title>Gecko test</title><script src="/site.js"></script><h1>Test page</h1>
+            """, "text/html"));
+        app.MapGet("/site.js", () => Results.Content("""
+            const socket = new WebSocket('ws://' + location.host + '/feed');
+            socket.onopen = () => socket.send('ready');
+            """, "text/javascript"));
+        app.MapGet("/feed", async (HttpContext request) =>
+        {
+            using var socket = await request.WebSockets.AcceptWebSocketAsync();
+            if ((await ReceiveAsync(socket, relay.Token, WebSocketMessageType.Text)).AsSpan().SequenceEqual("ready"u8))
+                connected.TrySetResult();
+        });
+        await app.StartAsync(relay.Token);
+        var map = Mapping.Create(true, Tunnel, 8080, new Uri(app.Urls.Single()).Port);
+        await using var route = await (await relay.MachineAsync()).OpenAsync(map, relay.Token);
+        await WithPageAsync(relay, async page =>
+        {
+            var address = await page.Locator(".ports a").GetAttributeAsync("href");
+            await page.GotoAsync(new Uri(relay.Origin, address).AbsoluteUri);
+            await page.Locator("#connection button").ClickAsync();
+            await page.WaitForURLAsync("https://preview.localhost:*/Viewer");
+            await Task.WhenAny(connected.Task, page.Locator(".viewer-status.error").WaitForAsync(new() { Timeout = 50000 }));
+            Assert.IsTrue(connected.Task.IsCompletedSuccessfully, "The embedded app did not reach its WebSocket.");
+            Assert.IsTrue(await page.EvaluateAsync<bool>("crossOriginIsolated"));
+            await Assertions.Expect(page.Locator("#screen")).ToBeVisibleAsync();
+            await page.Locator("#refresh").ClickAsync();
+        });
+    });
+
+    [TestMethod]
+    public Task GeckoLoadsApplicationOverTlsOnlyWithATrustedCertificate() => WithViewerAssetsAsync(async (relay, _) =>
+    {
+        using var certificate = LoopbackRelay.IssueCertificate();
+        using var site = new TcpListener(IPAddress.Loopback, 0);
+        site.Start();
+        var host = await relay.MachineAsync();
+        await using var service = await host.OpenAsync(Host(site, 443), relay.Token);
+        await WithPageAsync(relay, async page =>
+        {
+            await page.GotoAsync(new Uri(relay.Origin, "/connect?name=web&port=443").AbsoluteUri);
+            await Assertions.Expect(page.Locator("#Protocol")).ToHaveValueAsync("https");
+            await page.Locator("#connection button").ClickAsync();
+            using var client = await site.AcceptTcpClientAsync(relay.Token);
+            await using var tls = new SslStream(client.GetStream());
+            try
+            {
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate }, relay.Token);
+                Assert.Fail("The embedded browser trusted a self-signed server certificate.");
+            }
+            catch (Exception ex) when (ex is AuthenticationException or IOException)
+            {
+                Assert.IsFalse(tls.IsAuthenticated);
+                Assert.IsTrue(relay.Registry.List(42).Single().Bytes > 0);
+            }
+        });
+    });
+
+    [TestMethod]
+    public Task GhosttyConnectsToOpenSshWithAServerSideSigner() => WithViewerAssetsAsync(async (relay, vault) =>
+    {
+        if (!OperatingSystem.IsLinux() || Environment.GetEnvironmentVariable("DEVTUNNELSVC_TEST_SSHD") != "1")
+            Assert.Inconclusive("The real SSH terminal requires the disposable Linux sshd fixture.");
+        using var sshd = new LoopbackSshd();
+        await sshd.StartAsync(relay.Token, $"ssh-rsa {Convert.ToBase64String(vault.PublicKey)}\n");
+        var machine = await relay.MachineAsync();
+        await using var route = await machine.OpenAsync(Mapping.Create(true, Tunnel, 22, sshd.Port), relay.Token);
+        await WithPageAsync(relay, async page =>
+        {
+            await page.Locator("a[href='/keys']").ClickAsync();
+            await page.Locator("#label").FillAsync("browser");
+            await page.Locator(".key-create button").ClickAsync();
+            await Assertions.Expect(page.Locator(".public-key")).ToContainTextAsync("ssh-rsa ");
+            await page.GotoAsync(new Uri(relay.Origin, "/connect?name=web&port=22").AbsoluteUri);
+            await page.Locator("#Username").FillAsync(Environment.UserName);
+            page.Dialog += async (_, dialog) => await dialog.AcceptAsync();
+            await page.AddInitScriptAsync("""
+                Object.defineProperty(window, 'relayTerminal', { configurable: true, set(ui) {
+                    window.received = '';
+                    const render = ui.write;
+                    ui.write = data => {
+                        render(data);
+                        window.received += new TextDecoder().decode(data);
+                        if (window.received.includes('Terminal ready')) document.body.dataset.ready = 'true';
+                        if (window.received.split('loopback').length >= 3) document.body.dataset.echo = 'true';
+                    };
+                    Object.defineProperty(window, 'relayTerminal', { configurable: true, value: ui });
+                }});
+                """);
+            await page.Locator("#connection button").ClickAsync();
+            await page.WaitForURLAsync("https://terminal.localhost:*/Viewer");
+            await page.Locator("body[data-ready]").WaitForAsync();
+            await page.SetViewportSizeAsync(930, 520);
+            await page.Keyboard.TypeAsync("loopback");
+            await page.Keyboard.PressAsync("Enter");
+            await page.Locator("body[data-echo]").WaitForAsync();
+            Assert.AreEqual(1, vault.Signatures);
+        });
+    });
+}

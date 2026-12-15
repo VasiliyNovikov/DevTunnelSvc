@@ -127,6 +127,7 @@ internal sealed class LoopbackSshd : IDisposable
     private Task<string>? stderr;
     private string PathOf(string name) => Path.Combine(root.FullName, name);
     internal string CatalogPath => PathOf("remote/.devtunnelsvc");
+    internal int Port => port;
 
     internal static int FreePort()
     {
@@ -135,7 +136,7 @@ internal sealed class LoopbackSshd : IDisposable
         return ((IPEndPoint)reservation.LocalEndpoint).Port;
     }
 
-    internal async Task StartAsync(CancellationToken ct)
+    internal async Task StartAsync(CancellationToken ct, string? terminalKey = null)
     {
         var hostKeys = root.CreateSubdirectory("host/.ssh").FullName;
         var clientKeys = root.CreateSubdirectory("client/.ssh").FullName;
@@ -145,7 +146,8 @@ internal sealed class LoopbackSshd : IDisposable
         await KeygenAsync(defaultKey, "rsa", ct);
         await KeygenAsync(serverKey, "ed25519", ct);
         await KeygenAsync(PathOf("custom"), "ed25519", ct);
-        File.WriteAllText(PathOf("authorized"), File.ReadAllText(defaultKey + ".pub") + File.ReadAllText(PathOf("custom.pub")));
+        var keysForLogin = terminalKey ?? (File.ReadAllText(defaultKey + ".pub") + File.ReadAllText(PathOf("custom.pub")));
+        File.WriteAllText(PathOf("authorized"), keysForLogin);
         var known = $"[127.0.0.1]:{port} {File.ReadAllText(serverKey + ".pub")}";
         foreach (var keys in new[] { hostKeys, clientKeys }) File.WriteAllText(Path.Combine(keys, "known_hosts"), known);
         File.WriteAllText(PathOf("config"), $"""
@@ -164,7 +166,7 @@ internal sealed class LoopbackSshd : IDisposable
             AllowStreamLocalForwarding yes
             GatewayPorts no
             StreamLocalBindUnlink yes
-            ForceCommand internal-sftp -d {remote}
+            ForceCommand {(terminalKey is null ? "internal-sftp -d " + remote : "printf 'Terminal ready\\n'; stty size; cat")}
             Subsystem sftp internal-sftp
             """);
         await LaunchAsync(ct);

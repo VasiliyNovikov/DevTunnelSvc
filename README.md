@@ -128,6 +128,18 @@ The relay keeps names, ports, API sessions and counters in memory only. Inactive
 
 The dashboard stays signed in for seven days from sign-in, including across browser and relay restarts. Sign out on shared devices. The relay checks the current GitHub allowlist on each authenticated dashboard request. ASP.NET Core stores the cookie protection keys automatically on Azure App Service. If you host elsewhere, keep the [Data Protection key ring](https://learn.microsoft.com/aspnet/core/security/data-protection/configuration/default-settings) private and persistent across restarts.
 
+#### Connect from the dashboard
+
+If the operator [enables browser access](#enable-browser-access), click a published port under **My tunnels**. No DevTunnelSvc installation is needed on the viewing device. The host still runs DevTunnelSvc. The suggested protocol is SSH for 22, HTTPS for 443, and HTTP for 80, 8080 or other ports. You can change it before connecting. These are **tunnel ports**, not necessarily the application's local ports.
+
+**Web preview:** enter the hostname expected by your application (default `localhost`). For HTTPS, use a hostname covered by its trusted certificate. The virtual browser runs [Gecko WASM](https://github.com/HeyPuter/firefox-wasm) locally in an isolated tab. It loads on demand, uses a temporary profile and can reach only the selected hostname and port through the tunnel. External assets, third-party login redirects, other ports and untrusted certificates won't work. Use a current desktop browser with WebAssembly threads and JSPI. For unsupported applications use `devtunnelsvc connect` and a native browser.
+
+**SSH terminal:** open **SSH keys**, give the key a name and generate an RSA-3072 key or link an operator-provisioned key. Add the displayed public key to the target user's `authorized_keys`. Select the SSH port, username and key. On first connection verify the server's SHA-256 fingerprint with the administrator. Changed host keys are rejected; after independent verification you can forget a pin under **SSH keys**. The [Ghostty](https://github.com/coder/ghostty-web) terminal and SSH client run in the browser. The SSH client uses Go's `x/crypto/ssh` compiled to WebAssembly for Curve25519, Ed25519 host keys, PTY and resize support. Your login key uses RSA SHA-2, not SHA-1.
+
+**Trust:** GitHub is the only dashboard sign-in. There is no vault password or extra login prompt. Anyone with a signed-in browser can manage and use that account's keys. Key Vault generates and signs without returning a private key, but the relay's managed identity can request signatures. Trust the operator and anyone who can deploy to the app. Use dedicated keys and a restricted GitHub allowlist. Revoking a key in the dashboard closes its terminals and unlinks it; it doesn't delete the vault object or remove the public key on SSH servers. Sign out on shared devices.
+
+Dashboard sign-out, session expiry, service restart and port withdrawal close browser connections. **Reconnect** requests a fresh connection. The CLI bearer and API remain separate from the dashboard login.
+
 #### Run or deploy the WebSocket relay
 
 The [ASP.NET Core 11 app](DevTunnelSvc/Relay) serves the dashboard, REST API and WebSockets on one origin. It needs **one running instance**: independent machines cannot be routed to the same in-memory registry by browser session affinity. Scale up, not out.
@@ -170,6 +182,32 @@ The manual [Deploy relay](.github/workflows/relay.yml) workflow tests and publis
 Once the workflow is on the default branch, choose **Actions > Deploy relay > Run workflow** on `main`. Copy the exact **GitHub OAuth redirect URI** from the run summary into your GitHub OAuth App's **Redirect URIs**. Open the **Relay URL** to sign in, and use that URL with `devtunnelsvc server add`. Pushes alone do not deploy.
 
 For a manual deployment into an existing group, run `az deployment group create --resource-group GROUP --template-file eng/relay.bicep --parameters appName=APP allowedGitHubUserIds='123456,789012'` with your own IDs and enter the secure parameter at the prompt. Publish with `dotnet publish DevTunnelSvc/Relay -c Release -o artifacts/relay` and deploy a ZIP of the **contents** of that directory.
+
+#### Enable browser access
+
+Both viewers are **off by default**. Deploy the relay first; [the template](eng/relay.bicep) enables a system-assigned identity. Bind a separate DNS hostname and valid HTTPS certificate for each viewer to **the same single-instance Web App**. Keep the dashboard and OAuth callback on the original app hostname. Don't share cookies or serve the viewers under dashboard paths. No wildcard DNS, public port forwarding or external Wisp proxy is required.
+
+For the terminal, an administrator must register `Microsoft.KeyVault` and provision a dedicated **billable** Standard vault. The [one-time template](eng/relay-vault.bicep) grants the app only key creation, public-key reads and signing on that vault. Run it separately with role-definition and assignment permissions, not with the normal deployment identity:
+
+```sh
+az deployment group create --resource-group GROUP --template-file eng/relay-vault.bicep \
+  --parameters appName=APP vaultName=NEW-VAULT --query properties.outputs.vaultUri.value -o tsv
+```
+
+Set these optional GitHub `relay` environment variables, then run **Deploy relay** again:
+
+| Variable | Value |
+|---|---|
+| `RELAY_PREVIEW_HOST` | Web preview hostname, e.g. `preview.example.net`, without scheme, path or port. |
+| `RELAY_TERMINAL_HOST` | SSH viewer hostname, e.g. `terminal.example.net`. Requires the vault URI. |
+| `RELAY_VAULT_URI` | `https://NEW-VAULT.vault.azure.net/` from the administrator deployment. |
+| `RELAY_SSH_IMPORTS` | Optional JSON assigning operator-imported RSA signing keys, e.g. `{"build-key":{"owner":123456,"version":"0123456789abcdef0123456789abcdef"}}`. Use the numeric GitHub ID and exact Key Vault version. Never supply private keys. |
+
+With browser access enabled, protected profiles under `/home/data/devtunnelsvc-browser` store revocable login IDs, public keys, pinned vault references and trusted host fingerprints, not private keys or terminal traffic. Existing dashboard users sign in once when first enabling this feature. Keep this directory and the Data Protection key ring private and persistent. Removing a key assignment or changing its owner/version takes effect on redeploy. Use a new version to reassign a revoked key.
+
+For a non-workflow build run `dotnet eng/relay-assets.cs --preview --terminal` **before publishing**, omitting disabled viewers. Only `--terminal` needs Go 1.26. The driver verifies pinned archives and Go modules and prepares local assets; no Node.js or runtime CDN is used. Set `Browser__DashboardHost`, `Browser__PreviewHost` and/or `Browser__TerminalHost`, `Browser__DataDirectory` (absolute, outside `wwwroot`) and, for SSH, `Browser__VaultUri`. Use the same HTTPS port for all origins. The browser builds and license/source links are listed in [notices](DevTunnelSvc/Relay/wwwroot/viewer/notices.txt). Review upstream Gecko updates before replacing the pinned experimental build.
+
+The deployment workflow tests enabled viewers in Chromium with temporary keys, loopback applications, a test-only signing service and a disposable SSH daemon. To reproduce in a disposable Linux environment, build the assets, then run `dotnet build DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true`, `pwsh DevTunnelSvc.Tests/bin/Linux/Release/net11.0/playwright.ps1 install --with-deps chromium --only-shell` and `DEVTUNNELSVC_TEST_SSHD=1 dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter 'FullyQualifiedName~GhosttyConnects|FullyQualifiedName~GeckoLoadsApplication'` with `openssh-server` and `/run/sshd` available.
 
 #### Relay protocol v1
 

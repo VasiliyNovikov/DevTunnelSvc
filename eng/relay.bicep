@@ -10,6 +10,20 @@ param gitHubClientSecret string
 
 param location string = resourceGroup().location
 
+@description('Optional distinct TLS-bound hostnames on this same Web App. Empty disables that viewer.')
+param previewHost string = ''
+param terminalHost string = ''
+param vaultUri string = ''
+param sshImports object = {}
+
+var viewerHosts = filter([previewHost, terminalHost], value => !empty(value))
+var importEntries = map(items(sshImports), (key, index) => {
+  'Browser__Imports__${index}__Name': key.key
+  'Browser__Imports__${index}__Owner': string(key.value.owner)
+  'Browser__Imports__${index}__Version': string(key.value.version)
+})
+var importSettings = reduce(importEntries, {}, (current, entry) => union(current, entry))
+
 resource plan 'Microsoft.Web/serverfarms@2024-11-01' = {
   name: '${appName}-plan'
   location: location
@@ -27,6 +41,9 @@ resource relay 'Microsoft.Web/sites@2024-11-01' = {
   name: appName
   location: location
   kind: 'app,linux'
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     serverFarmId: plan.id
     clientAffinityEnabled: false
@@ -45,13 +62,18 @@ resource relay 'Microsoft.Web/sites@2024-11-01' = {
 resource settings 'Microsoft.Web/sites/config@2024-11-01' = {
   name: 'appsettings'
   parent: relay
-  properties: {
+  properties: union(importSettings, {
     GitHub__ClientSecret: gitHubClientSecret
     RELAY_ALLOWED_GITHUB_USER_IDS: allowedGitHubUserIds
-    AllowedHosts: relay.properties.defaultHostName
+    AllowedHosts: join(concat([relay.properties.defaultHostName], viewerHosts), ';')
+    Browser__DashboardHost: relay.properties.defaultHostName
+    Browser__PreviewHost: previewHost
+    Browser__TerminalHost: terminalHost
+    Browser__VaultUri: vaultUri
+    Browser__DataDirectory: '/home/data/devtunnelsvc-browser'
     ASPNETCORE_FORWARDEDHEADERS_ENABLED: 'true'
     WEBSITE_RUN_FROM_PACKAGE: '1'
-  }
+  })
 }
 
 output origin string = 'https://${relay.properties.defaultHostName}'

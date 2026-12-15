@@ -6,7 +6,7 @@ namespace DevTunnelSvc.Protocol;
 
 internal static class RelayWire
 {
-    private const int BlockSize = 16 * 1024;
+    internal const int BlockSize = 16 * 1024;
 
     internal static bool IsStreamEnd(Exception error) =>
         error is WebSocketException or SocketException or IOException or InvalidDataException or OperationCanceledException;
@@ -86,16 +86,24 @@ internal static class RelayWire
         tcp.Client.Shutdown(SocketShutdown.Send);
     }
 
-    private static async Task<int> ReadMessageAsync(WebSocket socket, Memory<byte> buffer, WebSocketMessageType type, CancellationToken ct)
+    internal static async Task<int> ReadMessageAsync(WebSocket socket, Memory<byte> buffer, WebSocketMessageType type, CancellationToken ct)
+    {
+        var message = await ReceiveAsync(socket, buffer, ct);
+        return message.Type == type ? message.Size : throw new InvalidDataException("Unexpected relay message type.");
+    }
+
+    internal static async Task<(WebSocketMessageType Type, int Size)> ReceiveAsync(WebSocket socket, Memory<byte> buffer, CancellationToken ct)
     {
         int size = 0;
+        WebSocketMessageType? type = null;
         while (size < buffer.Length)
         {
             var chunk = await socket.ReceiveAsync(buffer[size..], ct);
             if (chunk.MessageType == WebSocketMessageType.Close) throw new EndOfStreamException("Relay connection ended.");
+            type ??= chunk.MessageType;
             if (chunk.MessageType != type) throw new InvalidDataException("Unexpected relay message type.");
             size += chunk.Count;
-            if (chunk.EndOfMessage) return size;
+            if (chunk.EndOfMessage) return (type.Value, size);
         }
         throw new InvalidDataException("Relay message exceeds the size limit.");
     }

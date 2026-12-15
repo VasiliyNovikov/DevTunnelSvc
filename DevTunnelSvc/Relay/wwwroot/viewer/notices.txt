@@ -1,0 +1,13 @@
+Browser components (served locally when enabled)
+
+Gecko / Firefox WASM 0.0.1 - Mozilla Public License 2.0
+License: /vendor/gecko-0.0.1/LICENSE.txt
+Source and build scripts: https://github.com/HeyPuter/firefox-wasm/tree/eadcb5fa828d7e8b54ae2df13b6b3208f6553944
+Engine source: https://github.com/MercuryWorkshop/firefox/tree/2e1e835a5da5907e5ceef19aade58a7493f1e34d
+
+Ghostty Web 0.4.0 - MIT
+License: /vendor/ghostty-0.4.0/LICENSE.txt
+Source: https://github.com/coder/ghostty-web/releases/tag/v0.4.0
+
+Browser SSH client: Go standard library, golang.org/x/crypto, golang.org/x/sys and github.com/coder/websocket
+Licenses: /vendor/ssh/go.txt, /vendor/ssh/crypto.txt, /vendor/ssh/sys.txt, /vendor/ssh/websocket.txt
