@@ -81,8 +81,24 @@ public sealed class CliTests
         Assert.AreEqual(executable, request.App.Executable);
         Assert.AreEqual(Environment.CurrentDirectory, request.App.WorkingDirectory);
         CollectionAssert.AreEqual(arguments, request.App.Arguments);
-        Assert.AreNotEqual(0, (await Cli.CaptureAsync(["host-app", target, "--mode", "shared", "--", executable])).Code);
+        Assert.AreEqual(2, (await Cli.CaptureAsync(["host-app", target, "--mode", "shared", "--", executable])).Code);
         Assert.Contains("application", (await Cli.CaptureAsync(["host-app", target, "--"])).Error);
+    }
+
+    [TestMethod]
+    public async Task HostAppExplainsTheSshTargetAndRejectsUnlaunchableCommandsLocally()
+    {
+        var help = await Cli.CaptureAsync(["host-app", "--help"]);
+        Assert.Contains("SSH_PORT", help.Output);
+        Assert.Contains("authorized_keys", help.Output);
+        Assert.Contains("Independent terminal", help.Output);
+        const string mapping = "blue-tunnel.use2:8022:10022";
+        var missing = await Cli.CaptureAsync(["host-app", mapping, "--", $"missing-{Guid.NewGuid():N}"]);
+        Assert.Contains("PATH", missing.Error);
+        var invalid = await Cli.CaptureAsync(["host-app", mapping, "--", Environment.ProcessPath!, "arg\0suffix"]);
+        Assert.Contains("arguments", invalid.Error);
+        var port = await Cli.CaptureAsync(["host-app", "blue-tunnel.use2:8022:invalid", "--", Environment.ProcessPath!]);
+        Assert.Contains("TARGET_PORT", port.Error);
     }
 
     [TestMethod]

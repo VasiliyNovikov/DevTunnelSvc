@@ -7,7 +7,12 @@ using System.Text;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
+using Microsoft.DevTunnels.Ssh.Events;
+using Microsoft.DevTunnels.Ssh.IO;
+using Microsoft.DevTunnels.Ssh.Messages;
+using Org.BouncyCastle.Math.EC.Rfc8032;
 using Tmds.Ssh;
+using SshBuffer = Microsoft.DevTunnels.Ssh.Buffer;
 
 namespace DevTunnelSvc.Tests;
 
@@ -102,6 +107,7 @@ public sealed partial class ServiceTests
         {
             var host = await Cli.CaptureAsync(["host-app", $"{tunnel}:{port}", "--", .. InteractiveProgram], pipe.SendAsync);
             Assert.AreEqual(0, host.Code, host.Error);
+            Assert.Contains($"{tunnel} -> localhost:{port} (SSH app)", host.Output);
             Assert.Contains("SSH host key: SHA256:", host.Output);
             var local = LoopbackSshd.FreePort();
             var connect = await Cli.CaptureAsync(["connect", $"{tunnel}:{local}"], pipe.SendAsync);
@@ -117,6 +123,7 @@ public sealed partial class ServiceTests
             await FinishAsync(b, "b", 2, ct);
             await pipe.SendAsync(Request.RemoveMapping(true, tunnel));
             Assert.IsFalse(mappings.Read().Single().Host);
+            Assert.DoesNotContain("SSH app", await pipe.SendAsync(new("status")));
             AssertPortFree(port);
         }
         finally { await pipe.StopAsync(server); }
@@ -184,6 +191,7 @@ public sealed partial class ServiceTests
         using var terminal = await StartTerminalAsync(client, ct);
         await restored.ExecuteAsync(Request.RemoveMapping(true, "blue-tunnel.use2:8080"), ct).WaitAsync(ct);
         while (!terminal.ExecutionAborted.IsCancellationRequested) await Task.Delay(10, ct);
+        Assert.IsTrue(backend.Sessions.All(session => session.Disposed));
         Assert.IsEmpty(mappings.Read());
         AssertPortFree(port);
     }
@@ -218,10 +226,12 @@ public sealed partial class ServiceTests
         var ct = CancellationToken.None;
         await credential.ReplaceAsync(new("fixture"), ct);
         await using var service = AppService();
-        await Assert.ThrowsExactlyAsync<FileNotFoundException>(() => service.ExecuteAsync(request, ct));
+        var missing = await Assert.ThrowsExactlyAsync<FileNotFoundException>(() => service.ExecuteAsync(request, ct));
+        Assert.Contains("authorized_keys", missing.Message);
         AuthorizeTestKey();
         await using var managed = AppService(managed: true);
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => managed.ExecuteAsync(request, ct));
+        var wrongIdentity = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => managed.ExecuteAsync(request, ct));
+        Assert.Contains("per-user service", wrongIdentity.Message);
         using (var occupied = new TcpListener(IPAddress.Loopback, port))
         {
             occupied.Start();
@@ -231,6 +241,223 @@ public sealed partial class ServiceTests
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => failed.ExecuteAsync(request, ct));
         AssertNoMappings(backend);
         AssertPortFree(port);
+    }
+
+    [TestMethod]
+    public async Task AppRegistrationRequiresLocalAbsolutePathsAndAValidArgumentVector()
+    {
+        await using var service = AppService();
+        var request = AppRequest(LoopbackSshd.FreePort());
+        var app = request.App!;
+        async Task RejectAsync(HostedApp? invalid, string reason)
+        {
+            var error = await Assert.ThrowsExactlyAsync<ArgumentException>(() =>
+                service.ExecuteAsync(request with { App = invalid }, CancellationToken.None));
+            Assert.Contains(reason, error.Message);
+        }
+        await RejectAsync(null, "application");
+        await RejectAsync(app with { Executable = "relative" }, "absolute");
+        await RejectAsync(app with { WorkingDirectory = "." }, "absolute");
+        await RejectAsync(app with { Executable = app.Executable + "\0other" }, "absolute");
+        await RejectAsync(app with { WorkingDirectory = app.WorkingDirectory + "\0" }, "absolute");
+        await RejectAsync(app with { Arguments = ["one", null!] }, "arguments");
+        await RejectAsync(app with { Arguments = ["one\0two"] }, "arguments");
+        AssertNoMappings(backend);
+    }
+
+    [TestMethod]
+    public async Task AppDoesNotPublishIfTheExecutableOrWorkingDirectoryDisappears()
+    {
+        using var deadline = AppDeadline();
+        var ct = deadline.Token;
+        var request = AppRequest(LoopbackSshd.FreePort());
+        var absent = Path.Combine(stateDirectory.FullName, "absent.exe");
+        await using var service = AppService();
+        await SignInAsync(service, "test", ct);
+        AuthorizeTestKey();
+        Task Publish(HostedApp app) => service.ExecuteAsync(request with { App = app }, ct);
+        var configured = request.App!;
+        var cwd = await Assert.ThrowsExactlyAsync<DirectoryNotFoundException>(() => Publish(configured with { WorkingDirectory = absent }));
+        Assert.Contains("working directory", cwd.Message);
+        var missing = configured with { Executable = absent };
+        Assert.Contains("executable", (await Assert.ThrowsExactlyAsync<FileNotFoundException>(() => Publish(missing))).Message);
+        if (!OperatingSystem.IsWindows())
+        {
+            StateFile.WriteAtomically(absent, []);
+            Assert.Contains("not executable", (await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => Publish(missing))).Message);
+            File.SetUnixFileMode(absent, StateFile.OwnerFile | UnixFileMode.UserExecute);
+            missing.RequireAvailable();
+        }
+        AssertNoMappings(backend);
+        AssertPortFree(request.LocalPort);
+    }
+
+    [TestMethod]
+    public void AppKeyStorageRejectsInsecurePermissionsAndLinks()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        AuthorizeTestKey();
+        var access = Access();
+        using var first = access.OpenHostKey();
+        var hostKey = Path.Combine(stateDirectory.FullName, "app-host-key");
+        var folder = Path.GetDirectoryName(AuthorizedKeys)!;
+        void RejectPermission(string path, UnixFileMode extra, string reason)
+        {
+            var mode = File.GetUnixFileMode(path);
+            File.SetUnixFileMode(path, mode | extra);
+            Assert.Contains(reason, Assert.ThrowsExactly<UnauthorizedAccessException>(() => access.OpenHostKey()).Message);
+            File.SetUnixFileMode(path, mode);
+        }
+        RejectPermission(AuthorizedKeys, UnixFileMode.OtherWrite, "write");
+        RejectPermission(folder, UnixFileMode.GroupWrite, "write");
+        RejectPermission(hostKey, UnixFileMode.GroupRead, "0600");
+        foreach (var path in new[] { hostKey, AuthorizedKeys })
+        {
+            File.Move(path, path + ".real");
+            File.CreateSymbolicLink(path, path + ".real");
+            Assert.ThrowsExactly<IOException>(() => access.OpenHostKey());
+            File.Delete(path);
+            File.Move(path + ".real", path);
+        }
+        Directory.Move(folder, folder + ".real");
+        Directory.CreateSymbolicLink(folder, folder + ".real");
+        Assert.ThrowsExactly<IOException>(() => access.OpenHostKey());
+    }
+
+    [TestMethod]
+    public void AppNeverReplacesADamagedHostKeyOrUsesAnInvalidAuthorizationFile()
+    {
+        AuthorizeTestKey();
+        var grant = File.ReadAllText(AuthorizedKeys);
+        var access = Access();
+        File.WriteAllText(AuthorizedKeys, $"# not a grant\nno-pty {grant}ssh-rsa invalid!\n");
+        Assert.Contains("No plain", Assert.ThrowsExactly<InvalidDataException>(() => access.OpenHostKey()).Message);
+        const int limit = 256 * 1024;
+        File.WriteAllText(AuthorizedKeys, grant.PadRight(limit));
+        using var first = access.OpenHostKey();
+        File.AppendAllText(AuthorizedKeys, "\n");
+        Assert.Contains("size limit", Assert.ThrowsExactly<InvalidDataException>(() => access.OpenHostKey()).Message);
+        File.WriteAllText(AuthorizedKeys, grant);
+        var hostKey = Path.Combine(stateDirectory.FullName, "app-host-key");
+        foreach (var length in new[] { 0, 16385 })
+        {
+            File.WriteAllBytes(hostKey, new byte[length]);
+            Assert.Contains("host key size", Assert.ThrowsExactly<InvalidDataException>(() => access.OpenHostKey()).Message);
+            Assert.AreEqual(length, new FileInfo(hostKey).Length);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("ecdsa-sha2-nistp256")]
+    [DataRow("ecdsa-sha2-nistp384")]
+    [DataRow("ecdsa-sha2-nistp521")]
+    public async Task AppAcceptsOnlyMatchingUnrestrictedEcdsaGrants(string algorithm)
+    {
+        var verifier = AppAccess.Configuration().PublicKeyAlgorithms.Single(a => a?.KeyAlgorithmName == algorithm)!;
+        using var authorized = verifier.GenerateKeyPair();
+        using var other = verifier.GenerateKeyPair();
+        stateDirectory.CreateSubdirectory(".ssh");
+        var lines = $"\n# fixture\nrestrict {algorithm} {other.GetPublicKeyBytes().ToBase64()}\n{algorithm} {authorized.GetPublicKeyBytes().ToBase64()} test";
+        StateFile.WriteAtomically(AuthorizedKeys, Encoding.ASCII.GetBytes(lines));
+        var access = Access();
+        var login = new SshAuthenticatingEventArgs(SshAuthenticationType.ClientPublicKey, "app", publicKey: authorized);
+        access.Authenticate(null, login);
+        Assert.IsNotNull(await login.AuthenticationTask!);
+        var denied = new SshAuthenticatingEventArgs(SshAuthenticationType.ClientPublicKey, "app", publicKey: other);
+        access.Authenticate(null, denied);
+        Assert.IsNull(denied.AuthenticationTask);
+    }
+
+    [TestMethod]
+    public void AppEd25519VerifierRejectsMalformedKeysAndMismatchedSignatures()
+    {
+        var algorithm = new Ed25519ClientKey();
+        using var key = algorithm.CreateKeyPair();
+        var secret = RandomNumberGenerator.GetBytes(Ed25519.SecretKeySize);
+        var bytes = new byte[Ed25519.PublicKeySize];
+        Ed25519.GeneratePublicKey(secret, bytes);
+        static SshBuffer Encode(string type, byte[] bytes)
+        {
+            var writer = new SshDataWriter();
+            writer.Write(type, Encoding.ASCII);
+            writer.WriteBinary(SshBuffer.From(bytes));
+            return writer.ToBuffer();
+        }
+        var valid = Encode("ssh-ed25519", bytes);
+        foreach (var invalid in new[] { Encode("ssh-rsa", bytes), Encode("ssh-ed25519", bytes[1..]),
+            Encode("ssh-ed25519", new byte[32]), SshBuffer.Concat(valid, new SshBuffer(1)) })
+            Assert.Contains("Invalid Ed25519", Assert.ThrowsExactly<InvalidDataException>(() => key.SetPublicKeyBytes(invalid)).Message);
+        key.SetPublicKeyBytes(valid);
+        using var verifier = algorithm.CreateVerifier(key);
+        var proof = new SshBuffer(Ed25519.SignatureSize);
+        Ed25519.Sign(secret, "first"u8, proof.Span);
+        Assert.IsFalse(verifier.Verify(SshBuffer.From("second"u8.ToArray()), proof));
+        Assert.IsFalse(verifier.Verify(SshBuffer.From("first"u8.ToArray()), proof.Slice(0, 10)));
+    }
+
+    [TestMethod]
+    public void AppRejectsInvalidTerminalNamesAndWindowSizesWithoutConsumingThePtyRequest()
+    {
+        var terminal = new AppTerminal();
+        bool Request(string name, uint width = 80, uint height = 24) =>
+            terminal.Request(new TerminalRequestMessage { Term = name, Columns = width, Rows = height });
+        Assert.IsFalse(Request("xterm\nTERM=other"));
+        Assert.IsFalse(Request(new string('a', 65)));
+        Assert.IsFalse(Request("vt100", 1025));
+        Assert.IsFalse(Request("vt100", height: 1025));
+        Assert.IsTrue(Request(new string('a', 64), 1024, 1024));
+        Assert.IsFalse(Request("another"));
+        Assert.IsFalse(terminal.Resize(uint.MaxValue, 24));
+        Assert.IsTrue(terminal.Resize(0, 25));
+        Assert.IsTrue(new AppTerminal().Request(new TerminalRequestMessage()));
+    }
+
+    [TestMethod]
+    public async Task AppPreservesTheClientTerminalTypeInsteadOfAssumingXterm()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var deadline = AppDeadline();
+        var token = deadline.Token;
+        await using var service = AppService();
+        var (port, identity, hosts) = await PrepareAppAsync(service, token, "printenv", "TERM");
+        using var client = await LoginAsync(port, identity, hosts, token);
+        using var app = await client.ExecuteShellAsync(new ExecuteOptions { AllocateTerminal = true, TerminalType = "vt100" }, token);
+        var (output, _) = await app.ReadToEndAsStringAsync(token);
+        Assert.AreEqual("vt100", output.Trim());
+        Assert.AreEqual(0, await app.GetExitCodeAsync(token));
+    }
+
+    [TestMethod]
+    public async Task AppBoundsPendingSshLoginsAndReclaimsTheirSlots()
+    {
+        using var deadline = AppDeadline();
+        await using var service = AppService();
+        var token = deadline.Token;
+        var (port, key, hosts) = await PrepareAppAsync(service, token);
+        var pending = new List<TcpClient>();
+        var banner = new byte[4];
+        try
+        {
+            for (var i = 0; i < 32; i++)
+            {
+                var client = new TcpClient();
+                pending.Add(client);
+                await client.ConnectAsync(IPAddress.Loopback, port, token);
+                await client.GetStream().ReadExactlyAsync(banner, token);
+                Assert.IsTrue(banner.AsSpan().SequenceEqual("SSH-"u8));
+            }
+            using var overflow = new TcpClient();
+            await overflow.ConnectAsync(IPAddress.Loopback, port, token);
+            Assert.AreEqual(0, await overflow.GetStream().ReadAsync(banner, token));
+            var drains = pending.Select(client => client.GetStream().CopyToAsync(Stream.Null, token)).ToArray();
+            foreach (var client in pending) client.Client.Shutdown(SocketShutdown.Send);
+            await Task.WhenAll(drains);
+        }
+        finally { foreach (var client in pending) client.Dispose(); }
+        using var next = await LoginAsync(port, key, hosts, token);
+        Assert.Contains("session limit", string.Join('\n', events));
+        using var app = await StartTerminalAsync(next, token);
+        await FinishAsync(app, "b", 2, token);
     }
 
     [TestMethod]
