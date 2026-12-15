@@ -1,4 +1,4 @@
-import { report, socketUrl } from './shared.js';
+import { enableZoom, report, socketUrl } from './shared.js';
 
 async function run() {
     if (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined' || !WebAssembly.Suspending) {
@@ -10,8 +10,9 @@ async function run() {
     const address = document.querySelector('#address');
     const canvas = document.querySelector('#screen');
     const viewport = document.querySelector('#viewport');
-    const width = () => Math.min(2560, Math.max(1, viewport.clientWidth));
-    const height = () => Math.min(1600, Math.max(1, viewport.clientHeight));
+    let zoom = 1;
+    const width = () => Math.min(2560, Math.max(1, Math.floor(viewport.clientWidth / zoom)));
+    const height = () => Math.min(1600, Math.max(1, Math.floor(viewport.clientHeight / zoom)));
     const engine = new Gecko({
         canvas, width: width(), height: height(), wispUrl: socketUrl,
         wasm: { url: '/vendor/gecko-0.0.1/gecko.wasm.zst', compressed: true },
@@ -26,8 +27,19 @@ async function run() {
     await engine.init();
     report('Connecting...');
     await engine.load(address.value);
-    canvas.focus();
-    const resize = new ResizeObserver(() => engine.resize(width(), height()).catch(() => report('Resize failed.', true)));
+    function fit() {
+        const w = width(), h = height();
+        if (canvas.width !== w || canvas.height !== h)
+            engine.resize(w, h).catch(() => report('Resize failed.', true));
+    }
+    enableZoom(scale => {
+        // Gecko maps pointer input from the displayed canvas back to its logical viewport.
+        zoom = scale;
+        canvas.style.zoom = scale;
+        fit();
+        canvas.focus();
+    });
+    const resize = new ResizeObserver(fit);
     resize.observe(viewport);
     // Only fixed navigation expressions run in the embedded document, never user input.
     for (const [id, expression] of [['back', 'history.back()'], ['forward', 'history.forward()'], ['refresh', 'location.reload()']]) {

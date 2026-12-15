@@ -62,7 +62,24 @@ else
     {
         <div asp-validation-summary="All" role="alert"></div>
     }
-    <div id="tunnels" data-browser="@Model.Sites.Enabled.ToString().ToLowerInvariant()"></div>
+    <div id="tunnels"></div>
+    @if (Model.Sites.Enabled)
+    {
+        <template id="port-actions">
+            <span class="port-actions" role="group">
+                <a class="port-number"></a>
+                @if (Model.Sites.Preview is not null)
+                {
+                    <a data-protocol="http">HTTP</a>
+                    <a data-protocol="https">HTTPS</a>
+                }
+                @if (Model.Sites.Terminal is not null)
+                {
+                    <a data-protocol="ssh">SSH</a>
+                }
+            </span>
+        </template>
+    }
     <template id="tunnel">
         <article>
             <div class="heading">

@@ -185,7 +185,9 @@ public sealed partial class RelayTests
             using var response = await relay.Http.GetAsync(page, relay.Token);
             Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
         }
-        Assert.DoesNotContain("SSH keys", await relay.Http.GetStringAsync("/", relay.Token));
+        var dashboard = await relay.Http.GetStringAsync("/", relay.Token);
+        Assert.DoesNotContain("SSH keys", dashboard);
+        Assert.DoesNotContain("data-protocol=", dashboard);
     }
 
     [TestMethod]

@@ -5,7 +5,32 @@ export function report(message, failed = false) {
     status.classList.toggle('error', failed);
 }
 
-document.querySelector('#fullscreen').addEventListener('click', async () => {
+export function enableZoom(apply) {
+    const zoomOut = document.querySelector('#zoom-out');
+    const reset = document.querySelector('#zoom-reset');
+    const zoomIn = document.querySelector('#zoom-in');
+    let percent = 100;
+    function setZoom(value) {
+        percent = value;
+        zoomOut.disabled = value === 50;
+        zoomIn.disabled = value === 200;
+        reset.disabled = value === 100;
+        reset.textContent = `${value}%`;
+        reset.setAttribute('aria-label', `Reset zoom (currently ${value}%)`);
+        apply(value / 100);
+    }
+    zoomOut.addEventListener('click', () => setZoom(percent - 10));
+    zoomIn.addEventListener('click', () => setZoom(percent + 10));
+    reset.addEventListener('click', () => setZoom(100));
+    setZoom(100);
+}
+
+const fullscreen = document.querySelector('#fullscreen');
+document.addEventListener('fullscreenchange', () => {
+    fullscreen.title = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
+    fullscreen.setAttribute('aria-label', fullscreen.title);
+});
+fullscreen.addEventListener('click', async () => {
     try {
         if (document.fullscreenElement) await document.exitFullscreen();
         else await document.documentElement.requestFullscreen();

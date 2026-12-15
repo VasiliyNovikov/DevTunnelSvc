@@ -1,4 +1,4 @@
-import { report, socketUrl } from './shared.js';
+import { enableZoom, report, socketUrl } from './shared.js';
 
 async function run() {
     report('Loading terminal...');
@@ -9,12 +9,22 @@ async function run() {
         WebAssembly.instantiateStreaming(fetch('/vendor/ssh/ssh.wasm'), go.importObject)
     ]);
     const container = document.querySelector('#terminal');
-    const terminal = new Terminal({ ghostty, cursorBlink: true, fontSize: 15, scrollback: 5000 });
+    const fontSize = 15;
+    const terminal = new Terminal({ ghostty, cursorBlink: true, fontSize, scrollback: 5000 });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(container);
-    fit.fit();
-    fit.observeResize();
+    function fitTerminal() {
+        // FitAddon.fit() drops rapid changes, including a reset immediately after zooming.
+        const size = fit.proposeDimensions();
+        if (size) terminal.resize(size.cols, size.rows);
+    }
+    enableZoom(scale => {
+        terminal.options.fontSize = Math.round(fontSize * scale);
+        fitTerminal();
+        terminal.focus();
+    });
+    new ResizeObserver(fitTerminal).observe(container);
     // Treat remote terminal output as text, not as browser navigation.
     container.addEventListener('click', event => {
         if (event.ctrlKey || event.metaKey) event.stopImmediatePropagation();

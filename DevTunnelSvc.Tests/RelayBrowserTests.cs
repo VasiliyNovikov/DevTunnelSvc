@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -70,17 +71,22 @@ public sealed partial class RelayTests
                 connected.TrySetResult();
         });
         await app.StartAsync(relay.Token);
-        var map = Mapping.Create(true, Tunnel, 8080, new Uri(app.Urls.Single()).Port);
+        var map = Mapping.Create(true, Tunnel, 5173, new Uri(app.Urls.Single()).Port);
         await using var route = await (await relay.MachineAsync()).OpenAsync(map, relay.Token);
         await WithPageAsync(relay, async page =>
         {
-            var address = await page.Locator(".ports a").GetAttributeAsync("href");
-            await page.GotoAsync(new Uri(relay.Origin, address).AbsoluteUri);
+            await SelectViewerAsync(page, relay.Origin, 5173, "http");
             await OpenViewerAsync(page, relay.Origin);
             await Task.WhenAny(connected.Task, page.Locator(".viewer-status.error").WaitForAsync(new() { Timeout = 50000 }));
             Assert.IsTrue(connected.Task.IsCompletedSuccessfully, "The embedded app did not reach its WebSocket.");
             await Assertions.Expect(page.Locator("#screen")).ToBeVisibleAsync();
-            await page.Locator("#refresh").ClickAsync();
+            await CheckZoomAsync(page, """
+                () => {
+                    const canvas = document.querySelector('#screen');
+                    return canvas.width / canvas.getBoundingClientRect().width;
+                }
+                """);
+            await page.GetByRole(AriaRole.Button, new() { Name = "Refresh" }).ClickAsync();
         });
     });
 
@@ -91,11 +97,10 @@ public sealed partial class RelayTests
         using var site = new TcpListener(IPAddress.Loopback, 0);
         site.Start();
         var host = await relay.MachineAsync();
-        await using var service = await host.OpenAsync(Host(site, 443), relay.Token);
+        await using var service = await host.OpenAsync(Host(site, 8443), relay.Token);
         await WithPageAsync(relay, async page =>
         {
-            await page.GotoAsync(new Uri(relay.Origin, "/connect?name=web&port=443").AbsoluteUri);
-            await Assertions.Expect(page.Locator("#Protocol")).ToHaveValueAsync("https");
+            await SelectViewerAsync(page, relay.Origin, 8443, "https");
             await OpenViewerAsync(page, relay.Origin);
             using var client = await site.AcceptTcpClientAsync(relay.Token);
             await using var tls = new SslStream(client.GetStream());
@@ -120,14 +125,15 @@ public sealed partial class RelayTests
         using var sshd = new LoopbackSshd();
         await sshd.StartAsync(relay.Token, $"ssh-rsa {Convert.ToBase64String(vault.PublicKey)}\n");
         var machine = await relay.MachineAsync();
-        await using var route = await machine.OpenAsync(Mapping.Create(true, Tunnel, 22, sshd.Port), relay.Token);
+        await using var route = await machine.OpenAsync(Mapping.Create(true, Tunnel, 2222, sshd.Port), relay.Token);
         await WithPageAsync(relay, async page =>
         {
             await page.Locator("a[href='/keys']").ClickAsync();
             await page.Locator("#label").FillAsync("browser");
             await page.Locator(".key-create button").ClickAsync();
             await Assertions.Expect(page.Locator(".public-key")).ToContainTextAsync("ssh-rsa ");
-            await page.GotoAsync(new Uri(relay.Origin, "/connect?name=web&port=22").AbsoluteUri);
+            await page.GotoAsync(relay.Origin.AbsoluteUri);
+            await SelectViewerAsync(page, relay.Origin, 2222, "ssh");
             await page.Locator("#Username").FillAsync(Environment.UserName);
             page.Dialog += async (_, dialog) => await dialog.AcceptAsync();
             await page.AddInitScriptAsync("""
@@ -145,6 +151,7 @@ public sealed partial class RelayTests
                 """);
             await OpenViewerAsync(page, relay.Origin);
             await page.Locator("body[data-ready]").WaitForAsync();
+            await CheckZoomAsync(page, "window.relayTerminal.cols");
             await page.SetViewportSizeAsync(930, 520);
             await page.Keyboard.TypeAsync("loopback");
             await page.Keyboard.PressAsync("Enter");
@@ -152,6 +159,31 @@ public sealed partial class RelayTests
             Assert.AreEqual(1, vault.Signatures);
         });
     });
+
+    private static async Task SelectViewerAsync(IPage page, Uri origin, int port, string protocol)
+    {
+        var link = page.GetByRole(AriaRole.Link, new() { Name = $"Open web:{port} with {protocol.ToUpperInvariant()}", Exact = true });
+        var address = await link.GetAttributeAsync("href");
+        await page.GotoAsync(new Uri(origin, address).AbsoluteUri);
+        await Assertions.Expect(page.Locator("#Protocol")).ToHaveValueAsync(protocol);
+        await Assertions.Expect(page.Locator("#Port")).ToHaveValueAsync(port.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static async Task CheckZoomAsync(IPage page, string logicalWidth)
+    {
+        Task<double> WidthAsync() => page.EvaluateAsync<double>(logicalWidth);
+        var baseline = await WidthAsync();
+        async Task<double> ZoomAndResetAsync(string action)
+        {
+            await page.GetByRole(AriaRole.Button, new() { Name = action }).ClickAsync();
+            var width = await WidthAsync();
+            await page.GetByRole(AriaRole.Button, new() { Name = "Reset zoom" }).ClickAsync();
+            Assert.AreEqual(baseline, await WidthAsync());
+            return width;
+        }
+        Assert.IsLessThan(baseline, await ZoomAndResetAsync("Zoom in"));
+        Assert.IsGreaterThan(baseline, await ZoomAndResetAsync("Zoom out"));
+    }
 
     private static async Task OpenViewerAsync(IPage page, Uri origin)
     {

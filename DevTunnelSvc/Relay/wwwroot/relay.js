@@ -1,5 +1,6 @@
 const list = document.querySelector('#tunnels');
 const statusLine = document.querySelector('#status');
+const portActions = document.querySelector('#port-actions');
 const cards = new Map();
 
 function command(text) {
@@ -24,18 +25,25 @@ function showPorts(container, name, ports) {
     const published = ports.join(', ') || 'None';
     if (container.dataset.published === published) return false;
     container.dataset.published = published;
-    if (!ports.length || list.dataset.browser !== 'true') {
+    if (!ports.length || !portActions) {
         container.textContent = published;
         return true;
     }
     container.replaceChildren(...ports.map(port => {
-        const link = document.createElement('a');
-        link.href = `/connect?${new URLSearchParams({ name, port })}`;
-        link.target = '_blank';
-        link.rel = 'noopener';
-        link.title = `Connect to ${name} on tunnel port ${port}`;
-        link.textContent = port;
-        return link;
+        const group = portActions.content.firstElementChild.cloneNode(true);
+        group.setAttribute('aria-label', `Open ${name}:${port}`);
+        group.querySelector('.port-number').textContent = port;
+        for (const link of group.querySelectorAll('a')) {
+            const query = new URLSearchParams({ name, port });
+            const protocol = link.dataset.protocol;
+            if (protocol) query.set('protocol', protocol);
+            link.href = `/connect?${query}`;
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.title = protocol ? `Open ${name}:${port} with ${link.textContent}` : `Connect to ${name}:${port}`;
+            link.setAttribute('aria-label', link.title);
+        }
+        return group;
     }));
     return true;
 }

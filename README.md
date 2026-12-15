@@ -130,7 +130,9 @@ The dashboard stays signed in for seven days from sign-in, including across brow
 
 #### Connect from the dashboard
 
-If the operator [enables browser access](#enable-browser-access), click a published port under **My tunnels**. No DevTunnelSvc installation is needed on the viewing device. The host still runs DevTunnelSvc. The suggested protocol is SSH for 22, HTTPS for 443, and HTTP for 80, 8080 or other ports. You can change it before connecting. These are **tunnel ports**, not necessarily the application's local ports.
+If the operator [enables browser access](#enable-browser-access), choose **HTTP**, **HTTPS** or **SSH** next to any published port under **My tunnels**. For example, choose **HTTP** next to `5173` or **SSH** next to `2222`. Clicking the port number suggests SSH for 22, HTTPS for 443 and HTTP otherwise. You can change the protocol before connecting. These are **tunnel ports**, not necessarily the application's local ports. Only the host needs DevTunnelSvc installed.
+
+In either viewer, use **-** and **+** to zoom out or in. Click the percentage to reset to 100% without reconnecting.
 
 **Web preview:** enter the hostname expected by your application (default `localhost`). For HTTPS, use a hostname covered by its trusted certificate. The virtual browser runs [Gecko WASM](https://github.com/HeyPuter/firefox-wasm) locally in an isolated tab. It loads on demand, uses a temporary profile and can reach only the selected hostname and port through the tunnel. External assets, third-party login redirects, other ports and untrusted certificates won't work. Use a current desktop browser with WebAssembly threads and JSPI. For unsupported applications use `devtunnelsvc connect` and a native browser.
 
