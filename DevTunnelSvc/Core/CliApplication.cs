@@ -93,7 +93,7 @@ internal sealed class CliApplication(IHostPlatform platform)
             return 0;
         }
 
-        if (args is ["service", ..])
+        if (args is ["service", ..] && !actions.PlatformCommands.Any(command => command.Name == "service"))
         {
             error.WriteLine("Invalid arguments. The 'service' prefix was removed. Use 'devtunnelsvc install', 'start', 'run', or 'stop' directly.");
             return 2;
@@ -104,7 +104,7 @@ internal sealed class CliApplication(IHostPlatform platform)
         catch (Exception ex) { error.WriteLine(AppLog.Detail(ex)); return 1; }
     }
 
-    private Task<GitHubCredential> LoginAsync(TextWriter output, LoginOptions options, CancellationToken ct) =>
+    internal Task<GitHubCredential> LoginAsync(TextWriter output, LoginOptions options, CancellationToken ct) =>
         new DeviceLogin(Http, Task.Delay, options.OpenBrowser ? platform.Desktop.OpenAsync : null,
             options.CopyToClipboard ? platform.Desktop.CopyUserCodeAsync : null).SignInAsync(output, ct, options.Relay);
 

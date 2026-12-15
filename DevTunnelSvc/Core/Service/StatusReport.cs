@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Tunnels;
@@ -8,6 +9,12 @@ internal sealed record LocalStatus(bool SignedIn, LocalMappingStatus[] Mappings,
 {
     internal const string Command = "status-details";
     [JsonIgnore] internal bool CanList => SignedIn || HasSshServers || HasRelays;
+
+    internal static LocalStatus Parse(string message)
+    {
+        var local = JsonSerializer.Deserialize(message, StatusJson.Default.LocalStatus);
+        return local is not null && !local.Mappings.Contains(null) ? local : throw new InvalidDataException("Invalid service status report.");
+    }
 }
 
 internal sealed record LocalMappingStatus(bool Host, string Tunnel, int TunnelPort, int LocalPort, string State)

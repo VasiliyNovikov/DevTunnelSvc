@@ -15,7 +15,7 @@ if (!(OperatingSystem.IsWindows() || OperatingSystem.IsLinux()) || RuntimeInform
 }
 
 var eng = (string)AppContext.GetData("EntryPointFileDirectoryPath")!;
-var bootInstaller = Path.Combine(Directory.GetParent(eng)!.FullName, "install-windows-service.ps1");
+var bootInstaller = Path.Combine(Directory.GetParent(eng)!.FullName, "DevTunnelSvc", "Windows", "ServiceRegistration.ps1");
 if (args is ["--windows-service"] && OperatingSystem.IsWindows())
 {
     await TestBootRegistrationAsync(bootInstaller);

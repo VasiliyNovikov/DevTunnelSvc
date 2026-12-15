@@ -47,6 +47,7 @@ internal static class WindowsDesktopClient
         using var ready = EventWaitHandle.OpenExisting(ReadyName(instance));
         var log = new AppLog(directory, "tray", Console.Error.WriteLine);
         var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var exit = new DesktopExit(instance.Name, () => stopped.TrySetResult(null));
         var remote = new DesktopQueries(instance.Pipe);
         using var icon = new TrayIcon(instance.Pipe, log.Write, remote.Queries, ex => stopped.TrySetResult(ex), "DevTunnelSvc",
             tag => TrayMenu.StartWorker(registration.Worker, remote.ServicePid, tag, Process.Start, Environment.ProcessId),
@@ -99,5 +100,44 @@ internal static class WindowsDesktopClient
         catch (ArgumentException) { old = null; } // The old private UI has already exited.
         using (old) { if (old is not null) await old.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(30), ct); }
         await LaunchAsync(registration, directory, ct);
+    }
+}
+
+// Only the desktop client listens here. A mode change waits for its icon to be disposed
+// before the per-user worker creates a replacement in the same session.
+internal sealed class DesktopExit : IDisposable
+{
+    private static readonly NamedWaitHandleOptions Scope = new() { CurrentUserOnly = true, CurrentSessionOnly = true };
+    private readonly EventWaitHandle request, closed;
+    private readonly RegisteredWaitHandle listener;
+
+    internal DesktopExit(string name, Action exit)
+    {
+        closed = new(false, EventResetMode.ManualReset, name + "-desktop-closed", Scope);
+        request = new(false, EventResetMode.ManualReset, name + "-desktop-exit", Scope);
+        listener = ThreadPool.RegisterWaitForSingleObject(request, (_, _) => exit(), null, Timeout.Infinite, executeOnlyOnce: true);
+    }
+
+    internal static void Request(string name)
+    {
+        if (!EventWaitHandle.TryOpenExisting(name + "-desktop-exit", Scope, out var request)) return;
+        using (request)
+        {
+            if (!EventWaitHandle.TryOpenExisting(name + "-desktop-closed", Scope, out var closed)) return;
+            using (closed)
+            {
+                request.Set();
+                if (!closed.WaitOne(TimeSpan.FromSeconds(30)))
+                    throw new TimeoutException("The desktop tray did not close. Exit it and run 'devtunnelsvc install' and 'devtunnelsvc start'.");
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        listener.Unregister(null);
+        request.Dispose();
+        closed.Set();
+        closed.Dispose();
     }
 }

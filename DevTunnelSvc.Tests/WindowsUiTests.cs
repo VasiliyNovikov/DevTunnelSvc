@@ -98,6 +98,125 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    public async Task ServiceModeSwitchesTheWorkerAndTrayButStatusAndRepeatedRequestsAreReadOnly()
+    {
+        var host = new ModeHost();
+        Assert.Contains("mode: disabled", (await host.RunAsync("status")).Output);
+        Assert.AreEqual(2, (await host.RunAsync("start")).Code);
+        Assert.IsEmpty(host.Changes);
+        var enabled = await host.RunAsync("enable");
+        Assert.AreEqual(0, enabled.Code, enabled.Error);
+        Assert.Contains("interrupts active connections", enabled.Output);
+        Assert.AreEqual("register,stop personal,start service,open tray,login", string.Join(',', host.Changes));
+        host.Changes.Clear();
+        Assert.Contains("Windows Service: Running", (await host.RunAsync("status")).Output);
+        Assert.Contains("already enabled", (await host.RunAsync("enable")).Output);
+        Assert.IsEmpty(host.Changes);
+
+        var disabled = await host.RunAsync("disable");
+        Assert.AreEqual(0, disabled.Code, disabled.Error);
+        Assert.Contains("already disabled", (await host.RunAsync("disable")).Output);
+        Assert.AreEqual("remove,close tray,start personal", string.Join(',', host.Changes));
+    }
+
+    [TestMethod]
+    public async Task DeclinedElevationPreservesTheCurrentWorkerInBothModes()
+    {
+        var host = new ModeHost { Decline = true };
+        Assert.AreEqual(1, (await host.RunAsync("enable")).Code);
+        Assert.IsNull(host.Registration);
+        Assert.IsEmpty(host.Changes);
+
+        host.Decline = false;
+        host.SignedIn = true;
+        Assert.AreEqual(0, (await host.RunAsync("enable")).Code);
+        Assert.DoesNotContain("login", host.Changes);
+        host.Changes.Clear();
+        host.Decline = true;
+        var result = await host.RunAsync("disable");
+        Assert.AreEqual(1, result.Code);
+        Assert.Contains("approval", result.Error);
+        Assert.IsNotNull(host.Registration);
+        Assert.IsEmpty(host.Changes);
+    }
+
+    private sealed class ModeHost : IWindowsModeHost
+    {
+        internal List<string> Changes { get; } = [];
+        internal bool Decline { get; set; }
+        internal bool SignedIn { get; set; }
+        public WindowsServiceRegistration? Registration { get; private set; }
+
+        internal Task<(int Code, string Output, string Error)> RunAsync(string verb) =>
+            Cli.CaptureAsync(["service", verb], actions: Cli.NoLocalActions with { PlatformCommands = [new WindowsServiceMode(this).Command()] });
+
+        public Task<string> WorkerStateAsync(WindowsServiceRegistration? service, CancellationToken ct) => Task.FromResult("Running");
+        public IDisposable LockChanges() => new MemoryStream();
+
+        public Task ConfigureAsync(bool enable, CancellationToken ct)
+        {
+            if (Decline) throw new InvalidOperationException("Administrator approval declined.");
+            Changes.Add(enable ? "register" : "remove");
+            Registration = enable ? new("fixture", (_, _) => throw new AssertFailedException("Unexpected SCM call.")) : null;
+            return Task.CompletedTask;
+        }
+
+        public Task StopPersonalAsync() { Changes.Add("stop personal"); return Task.CompletedTask; }
+        public void CloseDesktop(WindowsServiceRegistration service) => Changes.Add("close tray");
+        public Task<bool> InstallAndStartAsync(WindowsServiceRegistration? service)
+        {
+            Changes.Add(service is null ? "start personal" : "start service");
+            return Task.FromResult(SignedIn);
+        }
+        public Task OpenDesktopAsync(WindowsServiceRegistration service) { Changes.Add("open tray"); return Task.CompletedTask; }
+        public Task<string> LoginAsync(WindowsServiceRegistration service, TextWriter output, CancellationToken ct)
+        {
+            Changes.Add("login");
+            return Task.FromResult("Signed in.");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ElevationUsesSystemPowerShellAndPassesTheOriginalOwnerAndClientAsData(bool enable)
+    {
+        var owner = new SecurityIdentifier("S-1-5-21-10-20-30-1001");
+        const string client = @"C:\O'Brien $HOME (test)\devtunnelsvc.exe";
+        var info = WindowsServiceSetup.Registration(owner, client, enable);
+        Assert.IsTrue(info.UseShellExecute);
+        Assert.AreEqual("runas", info.Verb);
+        Assert.AreEqual(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"), info.FileName);
+        var command = info.ArgumentList[^1];
+        Assert.DoesNotContain(client, command);
+        // Only bind the real arguments to a harmless command. Never launch the elevated helper here.
+        var parameters = command[command.LastIndexOf("} -OwnerSid", StringComparison.Ordinal)..];
+        var probe = "& { param($OwnerSid, $UserExecutable, [switch]$Remove) $OwnerSid; $UserExecutable; $Remove.IsPresent " + parameters;
+        var result = await Process.RunAndCaptureTextAsync(new ProcessStartInfo(info.FileName,
+            ["-NoProfile", "-NonInteractive", "-Command", probe])
+        { RedirectStandardOutput = true, RedirectStandardError = true });
+        Assert.AreEqual(0, result.ExitStatus.ExitCode, result.StandardError);
+        Assert.AreEqual($"{owner.Value}\n{client}\n{!enable}", result.StandardOutput.Trim().ReplaceLineEndings("\n"));
+    }
+
+    [TestMethod]
+    public async Task SwitchingBackWaitsForTheSelectedDesktopToClose()
+    {
+        var name = "dts-test-" + Guid.NewGuid().ToString("N");
+        var stop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var desktop = new DesktopExit(name, () => stop.TrySetResult());
+        var request = Task.Run(() => DesktopExit.Request(name));
+        try
+        {
+            await stop.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsFalse(request.IsCompleted);
+        }
+        finally { desktop.Dispose(); }
+        await request.WaitAsync(TimeSpan.FromSeconds(5));
+        DesktopExit.Request(name);
+    }
+
+    [TestMethod]
     public async Task ManagedPipeRejectsAnImpersonatorBeforeSendingTheGitHubGrant()
     {
         using var link = new TestPipe(10);

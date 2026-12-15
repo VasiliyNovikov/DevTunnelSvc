@@ -1,4 +1,3 @@
-using System.Text.Json;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 
@@ -42,8 +41,7 @@ internal sealed class TrayStatusReader(ControlPipe pipeName, Func<CancellationTo
         try
         {
             var message = await Control.SendAsync(new(LocalStatus.Command), pipeName, limit.Token);
-            var local = JsonSerializer.Deserialize(message, StatusJson.Default.LocalStatus);
-            return local is not null && !local.Mappings.Contains(null) ? local : throw new InvalidDataException("Invalid service status report.");
+            return LocalStatus.Parse(message);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is OperationCanceledException or IOException { InnerException: TimeoutException })
         {

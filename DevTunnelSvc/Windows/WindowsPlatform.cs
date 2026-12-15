@@ -14,13 +14,15 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
     internal Func<UpdateOptions, CancellationToken, Task<string>>? ManagedUpdate { get; init; }
     public ControlPipe Endpoint => registration()?.Instance?.Pipe ?? new ControlPipe(Control.PipeName);
 
-    public async Task<string> SendAsync(Request request, CancellationToken ct)
+    public Task<string> SendAsync(Request request, CancellationToken ct)
     {
         var managed = registration()?.Instance;
-        if (managed is null) return await Control.SendAsync(request, Control.PipeName, ct);
-        if (request.Command == "login") request = await PrepareLoginAsync(request, managed.Pipe, ct);
-        return await Control.SendAsync(request, managed.Pipe, ct);
+        if (managed is null) return Control.SendAsync(request, Control.PipeName, ct);
+        return request.Command == "login" ? LoginManagedAsync(request, managed.Pipe, ct) : Control.SendAsync(request, managed.Pipe, ct);
     }
+
+    internal async Task<string> LoginManagedAsync(Request login, ControlPipe pipe, CancellationToken ct) =>
+        await Control.SendAsync(await PrepareLoginAsync(login, pipe, ct), pipe, ct);
 
     private async Task<Request> PrepareLoginAsync(Request login, ControlPipe pipe, CancellationToken ct) =>
         (await Control.SendAsync(new("mapping-import-status"), pipe, ct)) switch

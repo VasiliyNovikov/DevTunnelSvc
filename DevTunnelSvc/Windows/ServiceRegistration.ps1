@@ -1,8 +1,8 @@
 #requires -Version 5.1
 [CmdletBinding(DefaultParameterSetName = 'Install')]
 param(
-    [Parameter(Mandatory)] [string] $Account,
-    [Parameter(Mandatory, ParameterSetName = 'Install')] [string] $UserExecutable,
+    [Parameter(Mandatory)] [string] $OwnerSid,
+    [Parameter(Mandatory)] [string] $UserExecutable,
     [Parameter(ParameterSetName = 'Install')] [string] $PackagePath,
     [Parameter(ParameterSetName = 'Install')] [string] $Sha256,
     [Parameter(Mandatory, ParameterSetName = 'Remove')] [switch] $Remove
@@ -10,13 +10,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$env:PSModulePath = "$PSHOME\Modules"
 $admin = [Security.Principal.WindowsBuiltInRole]::Administrator
 if (![Environment]::Is64BitProcess -or !([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole($admin)) {
-    throw 'Run this installer from a native 64-bit administrator PowerShell.'
+    throw 'Service registration requires an elevated 64-bit Windows PowerShell process.'
 }
 $sidType = [Security.Principal.SecurityIdentifier]
-$sid = ([Security.Principal.NTAccount]$Account).Translate($sidType)
+$sid = [Security.Principal.SecurityIdentifier]::new($OwnerSid)
 if (!$sid.IsAccountSid() -and !$sid.Value.StartsWith('S-1-12-1-')) { throw 'Specify the Windows user who will control the service.' }
+$Account = $sid.Translate([Security.Principal.NTAccount]).Value
 $name = 'DevTunnelSvc-' + $sid.Value
 $virtual = "NT SERVICE\$name"
 $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
@@ -51,19 +53,20 @@ function Set-InstanceAccess([string] $Path, [string] $Rules) {
 }
 
 function Get-ReleasePackage([string] $Destination) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $arch = switch ((Get-CimInstance Win32_Processor -Property Architecture | Select-Object -First 1).Architecture) {
         9 { 'x64' }; 12 { 'arm64' }; default { throw 'Expected x64 or Arm64 Windows.' }
     }
     $assetName = "devtunnelsvc-win-$arch.zip"
     $repo = 'VasiliyNovikov/DevTunnelSvc'
-    $release = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$repo/releases/latest"
-    if ($release.draft -ne $false -or $release.prerelease -ne $false -or $release.tag_name -cnotmatch '^v(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$') {
+    $release = Invoke-RestMethod -UseBasicParsing -TimeoutSec 30 -Uri "https://api.github.com/repos/$repo/releases/latest"
+    if ($release.draft -ne $false -or $release.prerelease -ne $false -or $release.tag_name -cnotmatch '\Av(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}\z') {
         throw 'Expected a stable GitHub release.'
     }
     $asset = @($release.assets | Where-Object { $_.name -ceq $assetName })
-    if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or $asset[0].digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+    if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or $asset[0].digest -cnotmatch '\Asha256:[0-9a-f]{64}\z' -or
         $asset[0].size -le 0 -or $asset[0].size -gt 256MB) { throw "Missing verified metadata for $assetName." }
-    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$repo/releases/download/$($release.tag_name)/$assetName" -OutFile $Destination
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri "https://github.com/$repo/releases/download/$($release.tag_name)/$assetName" -OutFile $Destination
     if ([IO.FileInfo]::new($Destination).Length -ne $asset[0].size) { throw 'Release size mismatch.' }
     return $asset[0].digest.Substring(7)
 }
@@ -95,10 +98,22 @@ function Install-VerifiedImage([string] $Directory, [string] $Image) {
 if ($Remove) {
     $existing = Get-ItemProperty -LiteralPath $key
     $expectedImage = '"' + (Join-Path $existing.DevTunnelSvcHome 'app\devtunnelsvc.exe') + '" __managed-scm ' + $sid.Value
-    if ($existing.ObjectName -ine $virtual -or $existing.ImagePath -ine $expectedImage) { throw 'Not this managed-identity registration.' }
-    if ((Get-Service -Name $name).Status -ne 'Stopped') { throw 'Run devtunnelsvc stop before removing its Windows Service.' }
+    if ($existing.ObjectName -ine $virtual -or $existing.ImagePath -ine $expectedImage -or $existing.DevTunnelSvcWorker -ine $UserExecutable) {
+        throw 'Not this managed-identity registration.'
+    }
+    $service = Get-Service -Name $name
+    try {
+        if ($service.Status -ne 'Stopped') {
+            if ($service.Status -ne 'StopPending') { Invoke-ServiceConfig @('stop', $name) }
+            $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+        }
+    } finally { $service.Dispose() }
     Invoke-ServiceConfig @('delete', $name)
-    Write-Output "Removed $name. Private files remain at $($existing.DevTunnelSvcHome). The user installation was not changed."
+    $timeout = [Diagnostics.Stopwatch]::StartNew()
+    while (Test-Path -LiteralPath $key) {
+        if ($timeout.Elapsed.TotalSeconds -gt 30) { throw 'Windows has not finished removing the service. Close Services and retry.' }
+        Start-Sleep -Milliseconds 100
+    }
     return
 }
 
@@ -142,4 +157,3 @@ try {
     Invoke-ServiceConfig @('delete', $name)
     throw
 }
-Write-Output "Registered $name as $virtual. As $Account, run: devtunnelsvc install; devtunnelsvc start; devtunnelsvc login; devtunnelsvc tray"

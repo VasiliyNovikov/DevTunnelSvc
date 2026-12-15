@@ -32,7 +32,7 @@ internal sealed class WindowsEntry(HttpClient http, Func<WindowsServiceRegistrat
         if (ShouldCatchUp(args) && await CatchUpAndDispatchAsync(args) is { } code) return code;
         return await app.RunAsync(args, (name, log, queries, stopped) => new TrayIcon(name, log, queries, stopped, app.RequireSingleFileUpdate),
             [TrayUpdateUI.Command((pid, selected, tag, tray, ct) => TrayUpdateAsync(app, pid, selected, tag, tray, ct)),
-                PowerShellCompletion.Command(), .. WindowsDesktopCommands.Create((tag, ct) => Client(RequireManaged()).CatchUpAsync(tag, ct))]);
+                .. WindowsDesktopCommands.Create(platform, registration, app, (tag, ct) => Client(RequireManaged()).CatchUpAsync(tag, ct))]);
     }
 
     private async Task<int?> CatchUpAndDispatchAsync(string[] args)

@@ -55,7 +55,7 @@ internal sealed class ManagedInstance(SecurityIdentifier owner, SecurityIdentifi
         var account = new NTAccount("NT SERVICE", name);
         if (!string.Equals(key.GetValue("ObjectName") as string, account.Value, StringComparison.OrdinalIgnoreCase) ||
             key.GetValue("DevTunnelSvcHome") is not string home || !Path.IsPathFullyQualified(home))
-            throw new InvalidOperationException("Not a managed-identity installation. Run the Windows Service installer to change modes.");
+            throw new InvalidOperationException("Not a managed-identity installation. Have an administrator inspect the Windows Service registration.");
         return new(owner, (SecurityIdentifier)account.Translate(typeof(SecurityIdentifier)), home);
     }
 

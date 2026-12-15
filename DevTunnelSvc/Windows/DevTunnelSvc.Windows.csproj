@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Core\DevTunnelSvc.Core.csproj" />
+    <EmbeddedResource Include="ServiceRegistration.ps1" LogicalName="ServiceRegistration.ps1" />
     <!-- The test runner launches our XAML host out of process. Keep its SDK targets private
          but explicitly publish the runtime; PrivateAssets=all alone drops it from the bundle. -->
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" PrivateAssets="all" Publish="true" />

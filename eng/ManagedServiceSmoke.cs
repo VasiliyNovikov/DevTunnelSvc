@@ -12,7 +12,6 @@ internal sealed class ManagedServiceSmoke
     private readonly string user = "dts" + Guid.NewGuid().ToString("N")[..12];
     private readonly string password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)) + "a!";
     private readonly string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "dts-test-" + Guid.NewGuid().ToString("N"));
-    private string Account => Environment.MachineName + "\\" + user;
     private string Feed => Path.Combine(root, "feed");
     private string sid = "", client = "";
     private string Service => "DevTunnelSvc-" + sid;
@@ -57,7 +56,8 @@ internal sealed class ManagedServiceSmoke
                 catch { ShowServiceDiagnostic(); throw; }
                 finally
                 {
-                    Execute(Shell("Stop-Service -Name $env:DTS_SERVICE -ErrorAction Stop; & $env:DTS_INSTALLER -Account $env:DTS_ACCOUNT -Remove"));
+                    Execute(Shell("& $env:DTS_INSTALLER -OwnerSid $env:DTS_OWNER -UserExecutable $env:DTS_CLIENT -Remove"));
+                    Require(User(["service", "status"]), "mode: disabled");
                 }
             }
         }
@@ -66,7 +66,7 @@ internal sealed class ManagedServiceSmoke
 
     private void Install(string oldZip)
     {
-        var p = Shell("& $env:DTS_INSTALLER -Account $env:DTS_ACCOUNT -UserExecutable $env:DTS_CLIENT -PackagePath $env:DTS_ZIP -Sha256 $env:DTS_HASH");
+        var p = Shell("& $env:DTS_INSTALLER -OwnerSid $env:DTS_OWNER -UserExecutable $env:DTS_CLIENT -PackagePath $env:DTS_ZIP -Sha256 $env:DTS_HASH");
         p.Environment["DTS_ZIP"] = oldZip;
         p.Environment["DTS_HASH"] = FixtureFiles.HashFile(oldZip);
         Execute(p);
@@ -83,7 +83,9 @@ internal sealed class ManagedServiceSmoke
         }
         Execute(new ProcessStartInfo("icacls.exe", [Feed, "/grant", $@"NT SERVICE\{Service}:(OI)(CI)RX", $"*{sid}:(OI)(CI)RX"]));
         FixtureFiles.WriteUpdateRelease(Feed, archive, rid, bad: !automatic);
+        Require(User(["service", "status"]), "Windows Service: Stopped");
         Require(User(["start"]), "signed out");
+        Require(User(["service", "status"]), "Windows Service: Running");
         Require(User(["smoke-login"]), "Signed in");
         User(["smoke-isolation"]);
         var before = User(["smoke-pid"]);
@@ -141,10 +143,10 @@ internal sealed class ManagedServiceSmoke
             ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; " + command]);
         p.Environment["PSModulePath"] = Path.Combine(psHome, "Modules");
         p.Environment["DTS_USER"] = user;
-        p.Environment["DTS_ACCOUNT"] = Account;
+        p.Environment["DTS_OWNER"] = sid;
         p.Environment["DTS_SERVICE"] = Service;
         p.Environment["DTS_CLIENT"] = client;
-        p.Environment["DTS_INSTALLER"] = Path.Combine(Repository.Root, "install-windows-service.ps1");
+        p.Environment["DTS_INSTALLER"] = Path.Combine(Repository.Root, "DevTunnelSvc", "Windows", "ServiceRegistration.ps1");
         return p;
     }
 

@@ -22,7 +22,7 @@ internal sealed record WindowsServiceRegistration(string Worker, Func<bool, Canc
         using var key = Registry.LocalMachine.OpenSubKey(KeyFor(owner));
         if (key is null) return null;
         if (key.GetValue("DevTunnelSvcWorker") is not string path || !Path.IsPathFullyQualified(path))
-            throw new InvalidOperationException("The Windows Service registration is incomplete. Repair it with install-windows-service.ps1.");
+            throw new InvalidOperationException("The Windows Service registration is incomplete. Have an administrator inspect it before changing modes.");
         var instance = ManagedInstance.Read(owner, key);
         return new(path, (start, ct) => ChangeAsyncCore(instance.Name, start, ct)) { Instance = instance };
     }
