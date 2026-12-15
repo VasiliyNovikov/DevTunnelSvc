@@ -65,6 +65,27 @@ public sealed class CliTests
     }
 
     [TestMethod]
+    public async Task HostAppKeepsProgramArgumentsOutOfCliParsing()
+    {
+        Request? request = null;
+        const string target = "blue-tunnel.use2:8022";
+        string[] arguments = ["a b", "", "--help", "@literal", "--", "-t", "session"];
+        var executable = Environment.ProcessPath!;
+        var result = await Cli.CaptureAsync(["host-app", target, "--mode", "independent", "--", executable, .. arguments],
+            (r, _) => { request = r; return Task.FromResult("ok"); });
+        Assert.AreEqual(0, result.Code, result.Error);
+        Assert.IsNotNull(request);
+        Assert.AreEqual("host-app", request.Command);
+        Assert.AreEqual(8022, request.LocalPort);
+        Assert.IsNotNull(request.App);
+        Assert.AreEqual(executable, request.App.Executable);
+        Assert.AreEqual(Environment.CurrentDirectory, request.App.WorkingDirectory);
+        CollectionAssert.AreEqual(arguments, request.App.Arguments);
+        Assert.AreNotEqual(0, (await Cli.CaptureAsync(["host-app", target, "--mode", "shared", "--", executable])).Code);
+        Assert.Contains("application", (await Cli.CaptureAsync(["host-app", target, "--"])).Error);
+    }
+
+    [TestMethod]
     public async Task SshRegistrationAndCreateUseDistinctRequestsAndKeepTheSelectedKey()
     {
         var requests = new List<Request>();

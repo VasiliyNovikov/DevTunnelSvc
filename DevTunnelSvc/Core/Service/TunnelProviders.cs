@@ -1,3 +1,4 @@
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
@@ -13,7 +14,7 @@ internal sealed record TunnelListing(IReadOnlyList<TunnelSummary> Tunnels, strin
 }
 
 internal sealed class TunnelProviders(ICloudTunnelProvider cloud, Func<bool> signedIn, SshServers servers,
-    Func<SshServer, ITunnelProvider> ssh, RelayServers? relays = null)
+    Func<SshServer, ITunnelProvider> ssh, RelayServers? relays = null, AppAccess? appAccess = null)
 {
     internal SshServers Servers => servers;
     internal RelayServers Relays => relays ?? throw new InvalidOperationException("Relay support is not configured.");
@@ -25,6 +26,14 @@ internal sealed class TunnelProviders(ICloudTunnelProvider cloud, Func<bool> sig
     {
         if (key.IsRelay) return Relays.Get(key.Server);
         return key.Server is null ? Cloud : ssh(servers.Get(key.Server));
+    }
+
+    internal Task<ILiveTunnel> OpenAsync(Mapping map, Action<string> writeEvent, CancellationToken ct)
+    {
+        var provider = For(map.Tunnel);
+        if (map.App is null) return provider.OpenAsync(map, ct);
+        if (appAccess is null) throw new InvalidOperationException("App hosting is not configured.");
+        return AppTunnel.OpenAsync(map with { App = null }, map.App, provider, appAccess, writeEvent, ct);
     }
 
     // The original --server catalog requests carry an alias, not a provider. Mapping IDs also specify the provider.

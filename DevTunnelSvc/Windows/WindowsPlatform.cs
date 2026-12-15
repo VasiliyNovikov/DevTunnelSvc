@@ -27,7 +27,7 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
     private async Task<Request> PrepareLoginAsync(Request login, ControlPipe pipe, CancellationToken ct) =>
         (await Control.SendAsync(new("mapping-import-status"), pipe, ct)) switch
         {
-            "pending" => login with { Command = "login-with-mappings", Import = [.. readUserMappings().Select(SavedMapping.From)] },
+            "pending" => login with { Command = "login-with-mappings", Import = [.. readUserMappings().Where(m => m.App is null).Select(SavedMapping.From)] },
             "complete" => login,
             _ => throw new InvalidDataException("Invalid mapping enrollment status.")
         };

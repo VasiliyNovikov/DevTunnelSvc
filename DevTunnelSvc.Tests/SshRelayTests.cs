@@ -231,7 +231,7 @@ internal sealed class LoopbackSshd : IDisposable
         await File.WriteAllTextAsync(path, rsa.ExportPkcs8PrivateKeyPem(), ct);
     }
 
-    private static Task KeygenAsync(string path, string kind, CancellationToken ct)
+    internal static Task KeygenAsync(string path, string kind, CancellationToken ct)
     {
         string[] size = kind == "rsa" ? ["-b", "2048"] : [];
         return RunKeygenAsync(["-q", "-t", kind, .. size, "-N", "", "-f", path], ct);

@@ -1,4 +1,5 @@
 using System.Globalization;
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Protocol;
 using Microsoft.DevTunnels.Contracts;
 
@@ -37,12 +38,21 @@ internal sealed record TunnelKey(string Id, string? Cluster, string? Server = nu
 internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int LocalPort, string? PortProtocol)
 {
     internal static readonly string[] SupportedProtocols = [TunnelProtocol.Auto, TunnelProtocol.Http, TunnelProtocol.Https];
+    internal HostedApp? App { get; init; }
     private const string HostPrefix = "host:";
     private const string ClientPrefix = "connect:";
     internal string Role => Host ? "host" : "client";
     // The tunnel port identifies a mapping in either role, so a client maps each tunnel port to one listener.
     public string Name => $"{(Host ? HostPrefix : ClientPrefix)}{Tunnel}:{TunnelPort}";
-    public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";
+    public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}{(App is null ? "" : " (SSH app)")}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";
+
+    internal Mapping WithApp(HostedApp? app)
+    {
+        if (!Host || app is null) throw new ArgumentException("Missing hosted application.");
+        RequireRawTcp();
+        app.Validate();
+        return this with { App = app, PortProtocol = TunnelProtocol.Auto };
+    }
 
     internal void RequireRawTcp()
     {

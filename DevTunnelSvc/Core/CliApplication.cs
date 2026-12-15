@@ -46,6 +46,8 @@ internal sealed class CliApplication(IHostPlatform platform)
           host <tunnel>:<port>[:<target-port>] [--protocol auto|http|https]
           connect <tunnel>:<port>[:<listen-port>]
                                           Host or connect a tunnel port; the local port defaults to it
+          host-app <tunnel>:<port>[:<ssh-port>] [--mode independent] -- <program> [args...]
+                                          Run one interactive app per authorized SSH client
           status                          Show active and restoring mappings
           unhost <tunnel>:<port>          Stop hosting and forget a host mapping
           disconnect <tunnel>:<port>      Close and forget a client connection

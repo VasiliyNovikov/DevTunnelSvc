@@ -1,4 +1,5 @@
 using System.CommandLine;
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.RelayClient;
@@ -27,7 +28,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private readonly Option<bool> noBrowser = new("--no-browser") { Description = "Print the GitHub URL and one-time code without opening a browser." };
     private readonly Option<bool> noClipboard = new("--no-clipboard") { Description = "Leave the clipboard unchanged during sign-in." };
 
-    public async Task<int> InvokeAsync(string[] args)
+    private RootCommand CreateRoot(string[] program)
     {
         var root = new RootCommand("Control the per-user Dev Tunnels service.");
         foreach (var name in new[] { "regions", "status", "logout" })
@@ -41,12 +42,21 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         root.Subcommands.Add(WithName("delete", "tunnel"));
         root.Subcommands.Add(Forward(true));
         root.Subcommands.Add(Forward(false));
+        root.Subcommands.Add(HostApp(program));
         AddLifetimeCommands(root);
         root.Subcommands.Add(Update());
         root.Subcommands.Add(AutoUpdate());
         root.Subcommands.Add(AutoUpdateWorker());
         foreach (var command in localActions.PlatformCommands) root.Subcommands.Add(command);
-        var parsed = root.Parse(args);
+        return root;
+    }
+
+    public async Task<int> InvokeAsync(string[] args)
+    {
+        // Don't let System.CommandLine expand response files or interpret options in the app's argv.
+        var separator = args is ["host-app", ..] ? Array.IndexOf(args, "--") : -1;
+        var root = CreateRoot(separator < 0 ? [] : args[(separator + 1)..]);
+        var parsed = root.Parse(separator < 0 ? args : args[..separator]);
         if (parsed.Errors.Count != 0)
         {
             error.WriteLine("Invalid arguments. " + string.Join(" ", parsed.Errors.Select(e => e.Message)) + RemovedPortOptionsHint(args));
@@ -247,6 +257,21 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         });
         command.Arguments.Add(mapping);
         if (host) command.Options.Add(protocol);
+        return command;
+    }
+
+    private Command HostApp(string[] program)
+    {
+        var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT[:SSH_PORT], with the SSH listener on host loopback." };
+        var mode = new Option<string>("--mode") { Description = "Independent terminal per SSH client (default)." };
+        mode.AcceptOnlyFromAmong("independent");
+        var command = Action("host-app", (r, ct) =>
+        {
+            var map = Mapping.Parse(true, r.GetRequiredValue(mapping));
+            return send(new("host-app", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { App = HostedApp.FromCli(program) }, ct);
+        }, "Publish an interactive SSH app. Append -- PROGRAM [ARGS...]. Uses the host user's ~/.ssh/authorized_keys.");
+        command.Arguments.Add(mapping);
+        command.Options.Add(mode);
         return command;
     }
 

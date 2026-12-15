@@ -77,6 +77,29 @@ Connect to `localhost:8080` on the client to reach the host app. Both commands u
 
 </details>
 
+### Forward an interactive CLI app over SSH
+
+`host-app` publishes a **fixed program** instead of a TCP application. Each SSH connection gets a new process and a new terminal (Linux PTY or Windows ConPTY). The host needs no system SSH server, port 22, or terminal window. Use the per-user service, not Windows Service mode: the virtual account never runs a program supplied by the desktop user.
+
+On the host, put the clients' **public** keys in the service user's `~/.ssh/authorized_keys` (`%USERPROFILE%\.ssh\authorized_keys` on Windows). Plain Ed25519, RSA and ECDSA keys are supported. Entries with options are ignored, not stripped of their restrictions. On Linux, remove group and other write access to `.ssh` and `authorized_keys`. Every plain key in this file can use every app you publish; changes take effect on the next login.
+
+```shell
+# Host: publish htop on tunnel port 8022, with a private SSH listener on 127.0.0.1:10022
+devtunnelsvc host-app TUNNEL:8022:10022 -- htop
+
+# Client: make the tunnel available on 127.0.0.1:2222
+devtunnelsvc connect TUNNEL:8022:2222
+ssh -p 2222 app@127.0.0.1
+```
+
+Use the full tunnel ID as for `host`. Each local port defaults to the tunnel port. Verify the SSH host key fingerprint against the host's `host-app` output or `devtunnelsvc status`. Other SSH clients can use the same address, port and username `app` with their usual private key. Request an interactive terminal (`ssh -t`); remote commands, non-terminal sessions, SFTP and additional SSH forwards are not supported.
+
+SSH carries the terminal type and size, resize requests, keystrokes, combined terminal output and exit status on the same connection. An `INT` request sends Ctrl+C to the terminal. `TERM`, `HUP` and `KILL` ask the terminal provider to stop the session's process group or Windows job; `KILL` skips the grace period. Linux reports the actual exit signal when available.
+
+The service saves the resolved executable, arguments after `--`, and current working directory with the mapping. Don't put secrets in arguments. The app runs with **the host user's permissions**, not in a sandbox. Only authorize trusted users: some programs can run commands or access files. `unhost TUNNEL:8022` removes the listener and ends its app sessions. A service restart restores the mapping, not running processes.
+
+`independent` is the only mode and the default. To share a Linux terminal instead, let `tmux` own a named session: `devtunnelsvc host-app TUNNEL:8022:10022 -- tmux new-session -A -s work`. Each login starts a separate tmux client attached to `work`. Both can type, and the session can outlive an SSH disconnect. **This grants shell access** as the host user.
+
 ### Use a WebSocket relay
 
 Both machines run DevTunnelSvc. Register a **trusted** HTTPS origin on each. `server add` starts GitHub sign-in automatically; approve the relay OAuth App with the same account on both machines. This sign-in is independent of Microsoft Dev Tunnels. For relay-only use, [download the binary](#manual-download) and run `devtunnelsvc install` and `devtunnelsvc start` without the default `login`.

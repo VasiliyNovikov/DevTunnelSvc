@@ -62,7 +62,7 @@ internal sealed class TunnelService : IAsyncDisposable
                 new LocalStatus(credential.IsSignedIn, [.. sessions.Values.Select(LocalMappingStatus.From)], providers.Servers.All.Count != 0, providers.HasRelays), StatusJson.Default.LocalStatus)),
             "service-pid" => () => Task.FromResult(Environment.ProcessId.ToString(CultureInfo.InvariantCulture)),
             "logout" => () => EndSessionAsync(logout: true),
-            "host" or "host-with-protocol" or "connect" => () => OpenAsync(request, ct),
+            "host" or "host-with-protocol" or "host-app" or "connect" => () => OpenAsync(request, ct),
             "unhost" => () => RemoveMappingAsync(request.Tunnel, host: true),
             "disconnect-tunnel-port" => () => RemoveMappingAsync(request.Tunnel, host: false),
             // Older CLIs name a client mapping by its listen port. Never let that match another mapping's tunnel port.
@@ -130,17 +130,17 @@ internal sealed class TunnelService : IAsyncDisposable
     {
         if (!mappings.ImportPending || request.Import is null) throw new InvalidOperationException("Mapping enrollment is not pending.");
         var imported = MappingFile.Imported(request.Import);
-        var routes = imported.Where(map => map.Tunnel.Server is null).ToArray();
+        var routes = imported.Where(map => map.Tunnel.Server is null && map.App is null).ToArray();
         var message = await LoginAsync(request.SignIn, ct);
         mappings.Save(SavedMappings.Concat(routes));
         Restore(routes);
         mappings.FinishImport();
-        var notice = imported.Length == routes.Length ? "" : " Personal SSH mappings were not imported. Register SSH and HTTPS relays for this service identity separately.";
+        var notice = imported.Length == routes.Length ? "" : " Personal SSH mappings were not imported. Register SSH and HTTPS relays separately. Apps require the per-user service.";
         return $"{message} Imported {routes.Length} saved mappings.{notice}";
     }
 
     private string Status() => string.Join(Environment.NewLine,
-        sessions.Values.Select(s => $"{s.Map.Name}  {s.State}  {s.Map.Route}")
+        sessions.Values.Select(s => $"{s.Map.Name}  {s.State}  {s.Description}")
             .Prepend(credential.IsSignedIn ? "Service running; signed in." : "Service running; signed out."));
 
     private async Task<string> ListAsync(CancellationToken ct) => (await providers.ListAsync(ct)).Format();
@@ -151,22 +151,29 @@ internal sealed class TunnelService : IAsyncDisposable
     {
         if (request is { Command: "host-with-protocol", PortProtocol: null }) throw new ArgumentException("Missing port protocol.");
         var map = Mapping.Create(request.Command != "connect", request.Tunnel, request.TunnelPort, request.LocalPort, request.PortProtocol);
+        if (request.Command == "host-app") map = map.WithApp(request.App);
+        CheckDuplicate(map);
+        var relay = await OpenMappingAsync(map, ct);
+        try { mappings.Save(SavedMappings.Append(map)); }
+        catch { await relay.DisposeAsync(); throw; }
+        var session = Track(map, relay);
+        sessions.Add(map.Name, session);
+        return $"{map.Name}  {session.Description}";
+    }
+
+    private void CheckDuplicate(Mapping map)
+    {
         if (sessions.ContainsKey(map.Name))
             throw new InvalidOperationException($"Mapping {map.Name} already exists.");
         // With relay protocol v2, a tunnel's ports share one SSH session, which forwards to each local port only once.
         if (map.Host && map.Tunnel.Server is null && sessions.Values.Any(s => s.Map.Host && s.Map.Tunnel == map.Tunnel && s.Map.LocalPort == map.LocalPort))
             throw new InvalidOperationException($"Tunnel {map.Tunnel} already forwards a port to localhost:{map.LocalPort}.");
-        var relay = await OpenMappingAsync(map, ct);
-        try { mappings.Save(SavedMappings.Append(map)); }
-        catch { await relay.DisposeAsync(); throw; }
-        sessions.Add(map.Name, Track(map, relay));
-        return $"{map.Name}  {map.Route}";
     }
 
     private MappingSession Track(Mapping map, ILiveTunnel? connected = null) =>
         new(map, ct => OpenMappingAsync(map, ct), Task.Delay, writeEvent, connected);
 
-    private Task<ILiveTunnel> OpenMappingAsync(Mapping map, CancellationToken ct) => providers.For(map.Tunnel).OpenAsync(map, ct);
+    private Task<ILiveTunnel> OpenMappingAsync(Mapping map, CancellationToken ct) => providers.OpenAsync(map, writeEvent, ct);
 
     private string? RenamedClient(string? legacyName) => sessions.Values.FirstOrDefault(s => s.Map.WasNamed(legacyName))?.Map.Name;
 

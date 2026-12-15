@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
@@ -7,14 +8,21 @@ namespace DevTunnelSvc.Service;
 internal sealed record SavedMapping(string Kind, string Tunnel, int TunnelPort, int LocalPort,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null)
 {
-    internal static SavedMapping From(Mapping map) => new(map.Host ? "host" : "connect", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort, map.PortProtocol);
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HostedApp? App { get; init; }
 
-    internal Mapping ToMapping() => Mapping.Create(Kind switch
+    // Old services must not restore an app as an ordinary forward to an unowned port.
+    internal static SavedMapping From(Mapping map) => new(map.App is not null ? "host-app" : map.Host ? "host" : "connect", map.Tunnel.ToString(),
+        map.TunnelPort, map.LocalPort, map.PortProtocol)
+    { App = map.App };
+
+    internal Mapping ToMapping()
     {
-        "host" => true,
-        "connect" => false,
-        _ => throw new InvalidDataException("Unknown saved mapping kind.")
-    }, Tunnel, TunnelPort, LocalPort, PortProtocol);
+        if (Kind is not ("host" or "connect" or "host-app") || (Kind == "host-app") != (App is not null))
+            throw new InvalidDataException("Invalid saved mapping kind or application.");
+        var map = Mapping.Create(Kind != "connect", Tunnel, TunnelPort, LocalPort, PortProtocol);
+        return App is null ? map : map.WithApp(App);
+    }
 }
 
 internal sealed record SavedMappings(int Version, SavedMapping[] Mappings);

@@ -1,3 +1,4 @@
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
@@ -12,6 +13,7 @@ internal sealed class MappingSession : IAsyncDisposable
     private volatile ILiveTunnel? relay;
     private volatile string state = "Restoring";
     internal Mapping Map { get; }
+    internal string Description => relay is AppTunnel app ? $"{Map.Route}  SSH host key: {app.Fingerprint}" : Map.Route;
     internal bool Saved { get; set; } = true;
     internal string State => !Saved ? "Close failed (not saved)" : relay is { ConnectionLost.IsCompleted: false } live ? live.State : state;
 
