@@ -41,6 +41,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     internal TunnelRegistry Registry => app.Services.GetRequiredService<TunnelRegistry>();
     internal string? AllowedUsers { get; set; }
     internal bool RejectGitHub { get; set; }
+    internal bool SharedHost { get; private init; }
     internal BrowserProfiles Profiles => app.Services.GetRequiredService<BrowserProfiles>();
 
     internal static X509Certificate2 IssueCertificate()
@@ -100,9 +101,9 @@ internal sealed class LoopbackRelay : IAsyncDisposable
         return HttpStub.Json(result, access == "unavailable" ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
     }
 
-    internal static async Task<LoopbackRelay> StartAsync(string? allowedUsers = "*", ISshVault? vault = null, string? webRoot = null)
+    internal static async Task<LoopbackRelay> StartAsync(string? allowedUsers = "*", ISshVault? vault = null, string? webRoot = null, bool sharedHost = false)
     {
-        var relay = new LoopbackRelay(allowedUsers, vault, webRoot);
+        var relay = new LoopbackRelay(allowedUsers, vault, webRoot) { SharedHost = sharedHost };
         try { await relay.ListenAsync(0); return relay; }
         catch { await relay.DisposeAsync(); throw; }
     }
@@ -111,8 +112,8 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     {
         builder.Services.AddSingleton(vault);
         builder.Configuration["Browser:DashboardHost"] = "127.0.0.1";
-        builder.Configuration["Browser:TerminalHost"] = "terminal.localhost";
-        builder.Configuration["Browser:PreviewHost"] = "preview.localhost";
+        builder.Configuration["Browser:TerminalHost"] = SharedHost ? "127.0.0.1" : "terminal.localhost";
+        builder.Configuration["Browser:PreviewHost"] = SharedHost ? "127.0.0.1" : "preview.localhost";
         builder.Configuration["Browser:DataDirectory"] = Path.Combine(root.FullName, "profiles");
         builder.Configuration["Browser:Imports:0:Name"] = "operator-key";
         builder.Configuration["Browser:Imports:0:Owner"] = "42";

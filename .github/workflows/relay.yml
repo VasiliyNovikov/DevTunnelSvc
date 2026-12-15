@@ -2,6 +2,12 @@ name: Deploy relay
 
 on:
   workflow_dispatch:
+    inputs:
+      provision_ssh_vault:
+        description: 'One-time setup: provision the dedicated Standard SSH vault in RELAY_VAULT_URI and grant the Web App signing access'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -10,6 +16,7 @@ concurrency: devtunnelsvc-relay
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     environment: relay
     runs-on: ubuntu-24.04
     env:
@@ -21,6 +28,16 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v6
+      - name: Validate the one-time vault setup
+        if: inputs.provision_ssh_vault
+        shell: bash
+        run: |
+          : "${RELAY_TERMINAL_HOST:?Set RELAY_TERMINAL_HOST for SSH access}"
+          if [[ ! "$RELAY_VAULT_URI" =~ ^https://([a-z][a-z0-9-]{1,22}[a-z0-9])\.vault\.azure\.net/?$ ]]; then
+            echo "::error::Set RELAY_VAULT_URI to https://NEW-VAULT.vault.azure.net/ using a dedicated vault name."
+            exit 1
+          fi
+          echo "RELAY_PROVISION_VAULT_NAME=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
@@ -76,12 +93,19 @@ jobs:
 
           group_location=$(az group show --name "$AZURE_RESOURCE_GROUP" --query location --output tsv --only-show-errors)
           export RELAY_LOCATION="${RELAY_LOCATION:-$group_location}"
-          az deployment group create \
+          outputs=$(az deployment group create \
             --resource-group "$AZURE_RESOURCE_GROUP" \
             --parameters eng/relay.bicepparam \
             --no-prompt true --only-show-errors \
-            --query 'properties.outputs.{origin:origin.value,redirectUri:redirectUri.value}' --output json |
-            jq -er '"Relay URL: \(.origin)\n\nGitHub OAuth redirect URI: `\(.redirectUri)`"' >> "$GITHUB_STEP_SUMMARY"
+            --query 'properties.outputs.{origin:origin.value,redirectUri:redirectUri.value,assignment:signingAssignment.value}' --output json)
+          jq -er '"Relay URL: \(.origin)\n\nGitHub OAuth redirect URI: `\(.redirectUri)`"' <<< "$outputs" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "${RELAY_PROVISION_VAULT_NAME:-}" ]]; then
+            assignment=$(jq -er '.assignment | select(length > 0)' <<< "$outputs")
+            principal=$(az webapp identity show --resource-group "$AZURE_RESOURCE_GROUP" --name "$RELAY_APP_NAME" --query principalId -o tsv)
+            assigned=$(az rest --method get --url "https://management.azure.com${assignment}?api-version=2022-04-01" --query properties.principalId -o tsv)
+            [[ -n "$principal" && "$assigned" == "$principal" ]] || { echo "::error::Vault assignment does not match the app identity."; exit 1; }
+            echo "SSH signing access verified for the Web App on ${RELAY_PROVISION_VAULT_NAME}. Remove the temporary deployment roles." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: azure/webapps-deploy@v3
         with:
           resource-group-name: ${{ vars.AZURE_RESOURCE_GROUP }}

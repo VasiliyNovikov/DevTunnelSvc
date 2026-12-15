@@ -18,14 +18,18 @@ public sealed class RelayVaultTests
     private static readonly string[] VerifyOnly = ["verify"];
 
     [TestMethod]
-    public void EnablingViewersRequiresPrivateStorageAndDistinctHosts()
+    public void ViewersCanShareTheDashboardButRequirePrivateStorageAndSeparateDedicatedHosts()
     {
         var configuration = new ConfigurationManager { ["TerminalHost"] = "terminal.test" };
         BrowserSites Read() => new(configuration);
         Assert.Contains("DashboardHost", Assert.ThrowsExactly<InvalidOperationException>(Read).Message);
         configuration["DashboardHost"] = "Terminal.Test";
-        Assert.Contains("distinct HTTPS hostnames", Assert.ThrowsExactly<InvalidOperationException>(Read).Message);
+        configuration["PreviewHost"] = "terminal.test";
+        configuration["DataDirectory"] = Path.GetTempPath();
+        Assert.AreEqual(Read().Dashboard, Read().Site("ssh"));
         configuration["DashboardHost"] = "dashboard.test";
+        Assert.Contains("distinct HTTPS hostnames", Assert.ThrowsExactly<InvalidOperationException>(Read).Message);
+        configuration["PreviewHost"] = null;
         configuration["DataDirectory"] = "relative";
         Assert.Contains("DataDirectory", Assert.ThrowsExactly<InvalidOperationException>(Read).Message);
         configuration["DataDirectory"] = Path.GetTempPath();

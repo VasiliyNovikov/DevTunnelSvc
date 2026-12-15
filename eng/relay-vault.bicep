@@ -3,6 +3,7 @@ param appName string
 
 @description('Globally unique name for a new, dedicated SSH signing vault.')
 param vaultName string
+param location string = resourceGroup().location
 
 resource app 'Microsoft.Web/sites@2024-11-01' existing = {
   name: appName
@@ -10,7 +11,7 @@ resource app 'Microsoft.Web/sites@2024-11-01' existing = {
 
 resource vault 'Microsoft.KeyVault/vaults@2025-05-01' = {
   name: vaultName
-  location: resourceGroup().location
+  location: location
   properties: {
     tenantId: tenant().tenantId
     sku: {
@@ -56,3 +57,4 @@ resource signingAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 }
 
 output vaultUri string = vault.properties.vaultUri
+output signingAssignment string = signingAccess.id

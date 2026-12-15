@@ -4,8 +4,8 @@ using Microsoft.AspNetCore.WebUtilities;
 
 namespace DevTunnelSvc.Relay.Pages;
 
-// Cross-origin handoff: the dashboard issued the single-use code on an
-// antiforgery-checked POST. No dashboard cookie is sent to this host.
+// The dashboard issued the single-use code on an antiforgery-checked POST.
+// A dedicated viewer hostname cannot receive the dashboard's antiforgery cookie.
 [IgnoreAntiforgeryToken]
 public sealed class ViewerModel : PageModel
 {
@@ -21,6 +21,7 @@ public sealed class ViewerModel : PageModel
     {
         var sites = HttpContext.RequestServices.GetRequiredService<BrowserSites>();
         Grant = HttpContext.RequestServices.GetRequiredService<BrowserAccess>().Redeem(HttpContext, code);
+        sites.ApplyViewerPolicy(HttpContext, Grant);
         Reconnect = QueryHelpers.AddQueryString(BrowserSites.Origin(Request, sites.Dashboard!) + "/connect",
             new Dictionary<string, string?>
             {

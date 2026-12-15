@@ -10,10 +10,12 @@ param gitHubClientSecret string
 
 param location string = resourceGroup().location
 
-@description('Optional distinct TLS-bound hostnames on this same Web App. Empty disables that viewer.')
+@description('The dashboard hostname or another TLS-bound hostname on this Web App. Empty disables the viewer.')
 param previewHost string = ''
 param terminalHost string = ''
 param vaultUri string = ''
+@description('Only set during initial provisioning of a new dedicated vault. Normal deployments reuse vaultUri.')
+param provisionVaultName string = ''
 param sshImports object = {}
 
 var viewerHosts = filter([previewHost, terminalHost], value => !empty(value))
@@ -59,17 +61,27 @@ resource relay 'Microsoft.Web/sites@2024-11-01' = {
   }
 }
 
+module sshVault 'relay-vault.bicep' = if (!empty(provisionVaultName)) {
+  name: 'relay-ssh-vault'
+  params: {
+    appName: appName
+    vaultName: provisionVaultName
+    location: location
+  }
+  dependsOn: [relay]
+}
+
 resource settings 'Microsoft.Web/sites/config@2024-11-01' = {
   name: 'appsettings'
   parent: relay
   properties: union(importSettings, {
     GitHub__ClientSecret: gitHubClientSecret
     RELAY_ALLOWED_GITHUB_USER_IDS: allowedGitHubUserIds
-    AllowedHosts: join(concat([relay.properties.defaultHostName], viewerHosts), ';')
+    AllowedHosts: join(union([relay.properties.defaultHostName], viewerHosts), ';')
     Browser__DashboardHost: relay.properties.defaultHostName
     Browser__PreviewHost: previewHost
     Browser__TerminalHost: terminalHost
-    Browser__VaultUri: vaultUri
+    Browser__VaultUri: empty(provisionVaultName) ? vaultUri : sshVault!.outputs.vaultUri
     Browser__DataDirectory: '/home/data/devtunnelsvc-browser'
     ASPNETCORE_FORWARDEDHEADERS_ENABLED: 'true'
     WEBSITE_RUN_FROM_PACKAGE: '1'
@@ -78,3 +90,4 @@ resource settings 'Microsoft.Web/sites/config@2024-11-01' = {
 
 output origin string = 'https://${relay.properties.defaultHostName}'
 output redirectUri string = 'https://${relay.properties.defaultHostName}/auth/github/callback'
+output signingAssignment string = empty(provisionVaultName) ? '' : sshVault!.outputs.signingAssignment

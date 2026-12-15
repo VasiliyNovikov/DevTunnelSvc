@@ -80,7 +80,7 @@ public sealed partial class RelayTests
         {
             Assert.AreEqual("origin", result.Headers.GetValues("Referrer-Policy").Single());
             var kind = fields["protocol"] == "ssh" ? "terminal" : "preview";
-            var viewer = $"https://{kind}.localhost:{relay.Origin.Port}";
+            var viewer = "https://" + ViewerHost(relay, kind);
             Assert.Contains($"form-action {viewer}", result.Headers.GetValues("Content-Security-Policy").Single());
             Assert.Contains($"action=\"{viewer}/Viewer\"", content);
         }
@@ -88,10 +88,10 @@ public sealed partial class RelayTests
         return content;
     }
 
-    private static async Task WithBrowserAsync(Func<LoopbackRelay, TestVault, Task> run, string? webRoot = null)
+    private static async Task WithBrowserAsync(Func<LoopbackRelay, TestVault, Task> run, string? webRoot = null, bool sharedHost = false)
     {
         using var vault = new TestVault();
-        await using var relay = await LoopbackRelay.StartAsync(vault: vault, webRoot: webRoot);
+        await using var relay = await LoopbackRelay.StartAsync(vault: vault, webRoot: webRoot, sharedHost: sharedHost);
         await run(relay, vault);
     }
 
@@ -234,9 +234,12 @@ public sealed partial class RelayTests
             socket.ConnectAsync(new UriBuilder(relay.Origin) { Scheme = "wss", Path = $"/view-socket/{Code}" }.Uri, relay.Transport, relay.Token);
     }
 
+    private static string ViewerHost(LoopbackRelay relay, string kind) =>
+        relay.SharedHost ? relay.Origin.Authority : $"{kind}.localhost:{relay.Origin.Port}";
+
     private static async Task<Viewer> GrantAsync(LoopbackRelay relay, string protocol, int port, Guid? key = null)
     {
-        var host = (protocol == "ssh" ? "terminal" : "preview") + ".localhost:" + relay.Origin.Port;
+        var host = ViewerHost(relay, protocol == "ssh" ? "terminal" : "preview");
         var page = await SubmitAsync(relay, "/connect", new()
         {
             ["name"] = "web",
@@ -253,7 +256,7 @@ public sealed partial class RelayTests
             using var post = new HttpRequestMessage(HttpMethod.Post, "/Viewer") { Content = new FormUrlEncodedContent(form) };
             post.Headers.Host = host;
             post.Headers.Add("Origin", relay.Origin.GetLeftPart(UriPartial.Authority));
-            return await relay.Transport.SendAsync(post, relay.Token);
+            return await (relay.SharedHost ? relay.Http : relay.Transport).SendAsync(post, relay.Token);
         }
         using var launch = await TransferAsync();
         Assert.AreEqual(HttpStatusCode.OK, launch.StatusCode);
@@ -277,16 +280,36 @@ public sealed partial class RelayTests
         Assert.AreEqual("nosniff", Header("X-Content-Type-Options"));
         var csp = Header("Content-Security-Policy");
         Assert.Contains("frame-ancestors 'none'", csp);
-        Assert.Contains("worker-src 'self' blob:", csp);
-        Assert.Contains($"wss://{host}", csp);
+        Assert.Contains("worker-src blob:", csp);
+        Assert.DoesNotContain("'self'", csp);
+        var socket = html.Split("data-socket=\"")[1].Split('"')[0];
+        Assert.Contains($"wss://{host}{socket} ", csp);
         Assert.DoesNotContain("'unsafe-eval'", csp);
         var web = protocol != "ssh";
-        Assert.AreEqual(web, csp.Contains("script-src 'self' blob:", StringComparison.Ordinal));
-        Assert.AreEqual(web, csp.Contains("connect-src 'self' blob: data:", StringComparison.Ordinal));
+        Assert.AreEqual(web, csp.Contains("script-src 'wasm-unsafe-eval' blob:", StringComparison.Ordinal));
+        Assert.AreEqual(web, csp.Contains("connect-src blob: data:", StringComparison.Ordinal));
+        Assert.AreEqual(web, csp.Contains("/vendor/gecko-", StringComparison.Ordinal));
+        Assert.AreNotEqual(web, csp.Contains("/vendor/ssh/", StringComparison.Ordinal));
         Assert.Contains(web ? "/viewer/browser.js" : "/viewer/terminal.js", html);
         Assert.Contains(web ? $"{protocol}://localhost:{port}/" : $"tester@web:{port}", html);
         Assert.Contains($"{dashboard}connect?name=web&port={port}&protocol={protocol}", WebUtility.HtmlDecode(html));
     }
+
+    [TestMethod]
+    public Task SharedHostRequiresTheLaunchingLoginAsWellAsTheViewerProof() => WithBrowserAsync(async (relay, _) =>
+    {
+        var login = await SignInBrowserAsync(relay);
+        await using var host = await (await relay.MachineAsync()).OpenAsync(
+            Mapping.Create(true, Tunnel, 80, LoopbackSshd.FreePort()), relay.Token);
+        var ticket = await GrantAsync(relay, "http", 80);
+        await ExpectRejectedAsync(relay, ticket, HttpStatusCode.NotFound);
+        Viewer Device(SetCookieHeaderValue cookie) => ticket with { Proof = $"{ticket.Proof}; {cookie.Name}={cookie.Value}" };
+        await ExpectRejectedAsync(relay, Device(await SignInBrowserAsync(relay)), HttpStatusCode.NotFound);
+        using var socket = Device(login).Socket();
+        await ticket.OpenAsync(relay, socket);
+        Assert.AreEqual(3, (await ReceiveAsync(socket, relay.Token))[0]);
+        await ExpectRejectedAsync(relay, Device(login), HttpStatusCode.NotFound);
+    }, sharedHost: true);
 
     private static async Task ExpectRejectedAsync(LoopbackRelay relay, Viewer viewer, HttpStatusCode status, string? origin = null)
     {

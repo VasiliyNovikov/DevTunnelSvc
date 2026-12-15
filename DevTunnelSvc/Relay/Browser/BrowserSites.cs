@@ -19,9 +19,8 @@ internal sealed class BrowserSites
         Preview = Host(settings["PreviewHost"]);
         if (!Enabled) return;
         Dashboard = Host(settings["DashboardHost"]) ?? throw new InvalidOperationException("Set Browser:DashboardHost.");
-        var hosts = new[] { Dashboard, Preview, Terminal }.OfType<string>().ToArray();
-        if (hosts.Distinct(StringComparer.OrdinalIgnoreCase).Count() != hosts.Length)
-            throw new InvalidOperationException("Dashboard, terminal and web preview need distinct HTTPS hostnames.");
+        if (Terminal is not null && Terminal == Preview && Terminal != Dashboard)
+            throw new InvalidOperationException("Use the dashboard hostname or distinct HTTPS hostnames for the viewers.");
         if (settings["DataDirectory"] is not { } path || !Path.IsPathFullyQualified(path))
             throw new InvalidOperationException("Set Browser:DataDirectory to a persistent private directory.");
         Directory = Path.GetFullPath(path);
@@ -58,10 +57,12 @@ internal sealed class BrowserSites
     internal static string Origin(HttpRequest request, string host) => "https://" +
         (request.Host.Port is int port and not 443 ? new HostString(host, port).Value : host);
 
+    internal bool IsDashboard(HttpRequest request) =>
+        string.Equals(request.Host.Host, Dashboard, StringComparison.OrdinalIgnoreCase);
+
     internal void RequireDashboard(HttpRequest request)
     {
-        if (!Enabled || !string.Equals(request.Host.Host, Dashboard, StringComparison.OrdinalIgnoreCase))
-            throw RelayError.Missing();
+        if (!Enabled || !IsDashboard(request)) throw RelayError.Missing();
     }
 
     internal static void AddStaticFiles(WebApplication app)
@@ -85,22 +86,30 @@ internal sealed class BrowserSites
     internal Task PolicyAsync(HttpContext context, RequestDelegate next)
     {
         var request = context.Request;
-        if (!Enabled || string.Equals(request.Host.Host, Dashboard, StringComparison.OrdinalIgnoreCase))
-            return next(context);
+        if (!Enabled || IsDashboard(request)) return next(context);
         var host = request.Host.Host.ToLowerInvariant();
         if ((host != Terminal && host != Preview) || !ViewerPath(request.Path)) throw RelayError.Missing();
+        return next(context);
+    }
+
+    // Apply WASM permissions to the authorized viewer document only, never the
+    // dashboard. In particular, 'self' would also permit fetches to /keys.
+    internal void ApplyViewerPolicy(HttpContext context, ViewerGrant grant)
+    {
+        var origin = Origin(context.Request, Site(grant.Target.Protocol));
+        var socket = $"wss:{origin["https:".Length..]}/view-socket/{grant.Id}";
+        var terminal = grant.Target.Protocol == "ssh";
+        var assets = terminal ? $"{origin}/vendor/ghostty-0.4.0/ {origin}/vendor/ssh/" : $"{origin}/vendor/gecko-0.0.1/";
+        var glue = terminal ? "" : "blob: ";
+        var decoder = terminal ? "" : "blob: data: ";
         var headers = context.Response.Headers;
-        var source = Origin(request, host)["https:".Length..];
-        var scripts = host == Preview ? "blob: " : "";
-        var decoder = host == Preview ? "blob: data: " : "";
-        headers.ContentSecurityPolicy = $"default-src 'none'; script-src 'self' {scripts}'wasm-unsafe-eval'; " +
-            $"connect-src 'self' {decoder}wss:{source}; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; " +
-            "img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+        headers.ContentSecurityPolicy = $"default-src 'none'; script-src 'wasm-unsafe-eval' {glue}{origin}/viewer/ {assets}; " +
+            $"connect-src {decoder}{socket} {assets}; worker-src blob:; style-src {origin}/relay.css 'unsafe-inline'; " +
+            "img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
         headers["Cross-Origin-Opener-Policy"] = "same-origin";
         headers["Cross-Origin-Embedder-Policy"] = "require-corp";
         headers["Cross-Origin-Resource-Policy"] = "same-origin";
         headers["X-Content-Type-Options"] = "nosniff";
-        return next(context);
     }
 
     private static bool ViewerPath(PathString path) => path.StartsWithSegments("/view-socket") ||

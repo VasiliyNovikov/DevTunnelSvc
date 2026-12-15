@@ -185,9 +185,15 @@ For a manual deployment into an existing group, run `az deployment group create 
 
 #### Enable browser access
 
-Both viewers are **off by default**. Deploy the relay first; [the template](eng/relay.bicep) enables a system-assigned identity. Bind a separate DNS hostname and valid HTTPS certificate for each viewer to **the same single-instance Web App**. Keep the dashboard and OAuth callback on the original app hostname. Don't share cookies or serve the viewers under dashboard paths. No wildcard DNS, public port forwarding or external Wisp proxy is required.
+Both viewers are **off by default**. To enable them without custom DNS or certificates, set both viewer hosts to the existing relay hostname, e.g. `devtunnelsvc-relay.azurewebsites.net`. Keep the OAuth callback unchanged. The viewer accepts only its one-use grant, the associated login and the selected tunnel port. Gecko uses a temporary browser profile. The viewer page restricts network requests to its assets and its own WebSocket, but shares the dashboard's origin. For an additional browser security boundary, bind a different HTTPS hostname for each viewer to **the same single-instance Web App**.
 
-For the terminal, an administrator must register `Microsoft.KeyVault` and provision a dedicated **billable** Standard vault. The [one-time template](eng/relay-vault.bicep) grants the app only key creation, public-key reads and signing on that vault. Run it separately with role-definition and assignment permissions, not with the normal deployment identity:
+For SSH, [the template](eng/relay.bicep) enables the Web App's system-assigned managed identity. The optional [vault deployment](eng/relay-vault.bicep) creates a dedicated **billable** Standard vault with purge protection and grants the app only key creation, public-key reads and signing on that vault.
+
+1. Register `Microsoft.KeyVault` on the subscription. Set the GitHub `relay` environment variables below, using a globally unique new vault name in `RELAY_VAULT_URI`.
+2. For one run only, grant the **deployment identity** `Key Vault Contributor` and `User Access Administrator` on the dedicated relay resource group. The latter can grant access broadly in that group; restrict the `relay` environment to trusted `main` deployments.
+3. Run **Deploy relay** on `main` with **One-time setup** checked. After it verifies the signing assignment, remove both temporary roles. Leave the checkbox off for normal deployments. They reuse `RELAY_VAULT_URI` without changing vault permissions.
+
+Alternatively, an administrator can deploy the vault separately after the first relay deployment, then use the returned URI and leave the setup checkbox off:
 
 ```sh
 az deployment group create --resource-group GROUP --template-file eng/relay-vault.bicep \
@@ -198,9 +204,9 @@ Set these optional GitHub `relay` environment variables, then run **Deploy relay
 
 | Variable | Value |
 |---|---|
-| `RELAY_PREVIEW_HOST` | Web preview hostname, e.g. `preview.example.net`, without scheme, path or port. |
-| `RELAY_TERMINAL_HOST` | SSH viewer hostname, e.g. `terminal.example.net`. Requires the vault URI. |
-| `RELAY_VAULT_URI` | `https://NEW-VAULT.vault.azure.net/` from the administrator deployment. |
+| `RELAY_PREVIEW_HOST` | Relay hostname or dedicated web preview hostname, without scheme, path or port. |
+| `RELAY_TERMINAL_HOST` | Relay hostname or dedicated SSH viewer hostname. Requires the vault URI. |
+| `RELAY_VAULT_URI` | `https://NEW-VAULT.vault.azure.net/` for initial setup or the URI of an existing dedicated vault. |
 | `RELAY_SSH_IMPORTS` | Optional JSON assigning operator-imported RSA signing keys, e.g. `{"build-key":{"owner":123456,"version":"0123456789abcdef0123456789abcdef"}}`. Use the numeric GitHub ID and exact Key Vault version. Never supply private keys. |
 
 With browser access enabled, protected profiles under `/home/data/devtunnelsvc-browser` store revocable login IDs, public keys, pinned vault references and trusted host fingerprints, not private keys or terminal traffic. Existing dashboard users sign in once when first enabling this feature. Keep this directory and the Data Protection key ring private and persistent. Removing a key assignment or changing its owner/version takes effect on redeploy. Use a new version to reassign a revoked key.

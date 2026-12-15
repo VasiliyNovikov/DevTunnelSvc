@@ -16,7 +16,7 @@ namespace DevTunnelSvc.Tests;
 public sealed partial class RelayTests
 {
     private static Task WithViewerAssetsAsync(Func<LoopbackRelay, TestVault, Task> run) =>
-        WithBrowserAsync(run, LoopbackRelay.WebRoot());
+        WithBrowserAsync(run, LoopbackRelay.WebRoot(), sharedHost: true);
 
     private static async Task WithPageAsync(LoopbackRelay relay, Func<IPage, Task> test)
     {
@@ -24,8 +24,7 @@ public sealed partial class RelayTests
         using var playwright = await Playwright.CreateAsync();
         await using var browser = await playwright.Chromium.LaunchAsync(new()
         {
-            Channel = OperatingSystem.IsWindows() ? "msedge" : null,
-            Args = ["--host-resolver-rules=MAP *.localhost 127.0.0.1"]
+            Channel = OperatingSystem.IsWindows() ? "msedge" : null
         });
         await using var context = await browser.NewContextAsync(new() { IgnoreHTTPSErrors = true });
         await context.AddCookiesAsync([new()
@@ -77,11 +76,9 @@ public sealed partial class RelayTests
         {
             var address = await page.Locator(".ports a").GetAttributeAsync("href");
             await page.GotoAsync(new Uri(relay.Origin, address).AbsoluteUri);
-            await page.Locator("#connection button").ClickAsync();
-            await page.WaitForURLAsync("https://preview.localhost:*/Viewer");
+            await OpenViewerAsync(page, relay.Origin);
             await Task.WhenAny(connected.Task, page.Locator(".viewer-status.error").WaitForAsync(new() { Timeout = 50000 }));
             Assert.IsTrue(connected.Task.IsCompletedSuccessfully, "The embedded app did not reach its WebSocket.");
-            Assert.IsTrue(await page.EvaluateAsync<bool>("crossOriginIsolated"));
             await Assertions.Expect(page.Locator("#screen")).ToBeVisibleAsync();
             await page.Locator("#refresh").ClickAsync();
         });
@@ -99,7 +96,7 @@ public sealed partial class RelayTests
         {
             await page.GotoAsync(new Uri(relay.Origin, "/connect?name=web&port=443").AbsoluteUri);
             await Assertions.Expect(page.Locator("#Protocol")).ToHaveValueAsync("https");
-            await page.Locator("#connection button").ClickAsync();
+            await OpenViewerAsync(page, relay.Origin);
             using var client = await site.AcceptTcpClientAsync(relay.Token);
             await using var tls = new SslStream(client.GetStream());
             try
@@ -146,8 +143,7 @@ public sealed partial class RelayTests
                     Object.defineProperty(window, 'relayTerminal', { configurable: true, value: ui });
                 }});
                 """);
-            await page.Locator("#connection button").ClickAsync();
-            await page.WaitForURLAsync("https://terminal.localhost:*/Viewer");
+            await OpenViewerAsync(page, relay.Origin);
             await page.Locator("body[data-ready]").WaitForAsync();
             await page.SetViewportSizeAsync(930, 520);
             await page.Keyboard.TypeAsync("loopback");
@@ -156,4 +152,12 @@ public sealed partial class RelayTests
             Assert.AreEqual(1, vault.Signatures);
         });
     });
+
+    private static async Task OpenViewerAsync(IPage page, Uri origin)
+    {
+        await page.Locator("#connection button").ClickAsync();
+        await page.WaitForURLAsync(new Uri(origin, "/Viewer").AbsoluteUri);
+        Assert.IsTrue(await page.EvaluateAsync<bool>("crossOriginIsolated"));
+        Assert.IsTrue(await page.EvaluateAsync<bool>("() => fetch('/?handler=Catalog').then(() => false, () => true)"));
+    }
 }

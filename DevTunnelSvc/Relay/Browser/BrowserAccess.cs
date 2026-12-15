@@ -77,13 +77,13 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
         }
     }
 
-    // The POST transfers a one-use launch code to the isolated origin. The
+    // The POST transfers a one-use launch code to the viewer. The
     // subsequent socket URL contains only an ID, never its required HttpOnly proof.
     internal ViewerGrant Redeem(HttpContext context, Guid id)
     {
         lock (gate)
         {
-            var grant = Require(id, context.Request, sites.Dashboard);
+            var grant = Require(id, context, sites.Dashboard);
             if (grant.Proof is not null) throw RelayError.Missing();
             grant.Proof = RandomNumberGenerator.GetHexString(64);
             context.Response.Cookies.Append(grant.Cookie, grant.Proof, new CookieOptions
@@ -103,7 +103,7 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
         lock (gate)
         {
             var request = context.Request;
-            var grant = Require(id, request, request.Host.Host);
+            var grant = Require(id, context, request.Host.Host);
             if (grant.Proof is not { Length: 64 } proof || request.Cookies[grant.Cookie] != proof)
                 throw RelayError.Missing();
             grant.Proof = "";
@@ -112,13 +112,17 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
         }
     }
 
-    private ViewerGrant Require(Guid id, HttpRequest request, string? origin)
+    private ViewerGrant Require(Guid id, HttpContext context, string? origin)
     {
+        var request = context.Request;
         if (origin is null || request.Headers.Origin.ToString() != BrowserSites.Origin(request, origin))
             throw new RelayError(403, "Unexpected viewer origin.");
         if (!viewers.TryGetValue(id, out var grant) || Expired(grant) ||
             !sites.Site(grant.Target.Protocol).Equals(request.Host.Host, StringComparison.OrdinalIgnoreCase))
             throw RelayError.Missing();
+        // When the login cookie is present by design, require the very same
+        // login that launched this tab, not merely the same GitHub account.
+        if (sites.IsDashboard(request) && LoginId(context.User) != grant.Login.Id) throw RelayError.Missing();
         return grant;
     }
 
