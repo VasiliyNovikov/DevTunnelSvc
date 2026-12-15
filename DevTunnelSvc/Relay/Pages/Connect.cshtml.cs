@@ -19,7 +19,13 @@ public sealed class ConnectModel : DashboardModel
     {
         var user = RequireOwner();
         HttpContext.RequestServices.GetRequiredService<TunnelRegistry>().Capture(user, Name, Port);
-        Protocol ??= Port switch { 22 => "ssh", 443 => "https", _ => "http" };
+        Protocol ??= Sites switch
+        {
+            { Preview: null } => "ssh",
+            { Terminal: not null } when Port % 100 == 22 => "ssh",
+            _ when Port % 1000 == 443 => "https",
+            _ => "http"
+        };
         Keys = Profiles.Read(user).Keys;
         return Page();
     }

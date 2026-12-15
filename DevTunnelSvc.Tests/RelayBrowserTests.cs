@@ -162,11 +162,13 @@ public sealed partial class RelayTests
 
     private static async Task SelectViewerAsync(IPage page, Uri origin, int port, string protocol)
     {
-        var link = page.GetByRole(AriaRole.Link, new() { Name = $"Open web:{port} with {protocol.ToUpperInvariant()}", Exact = true });
+        var number = port.ToString(CultureInfo.InvariantCulture);
+        var link = page.Locator(".ports a");
+        await Assertions.Expect(link).ToHaveTextAsync([number]);
         var address = await link.GetAttributeAsync("href");
         await page.GotoAsync(new Uri(origin, address).AbsoluteUri);
         await Assertions.Expect(page.Locator("#Protocol")).ToHaveValueAsync(protocol);
-        await Assertions.Expect(page.Locator("#Port")).ToHaveValueAsync(port.ToString(CultureInfo.InvariantCulture));
+        await Assertions.Expect(page.Locator("#Port")).ToHaveValueAsync(number);
     }
 
     private static async Task CheckZoomAsync(IPage page, string logicalWidth)

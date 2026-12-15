@@ -91,7 +91,7 @@ input:focus { outline: none; border-bottom-color: var(--accent); box-shadow: ins
 article { margin-bottom: 8px; }
 .heading { padding: 14px 20px 0; min-height: 46px; }
 .heading form { margin-left: auto; }
-dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13.5rem, 100%), 1fr)); gap: 12px; margin: 12px 20px 16px; }
+dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: 12px; margin: 12px 20px 16px; }
 dt, #status, .state, #tunnels + p { font-size: .75rem; }
 dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
 #tunnels + p { margin-top: 16px; }
@@ -112,17 +112,8 @@ details[open] > summary::after { transform: rotate(225deg); }
 code { font: .8125rem/1.55 "Cascadia Mono", Consolas, monospace; }
 a { color: var(--accent); text-underline-offset: 3px; }
 .ports { display: flex; flex-wrap: wrap; gap: 8px; }
-.port-actions, .tools {
-    display: inline-flex; align-items: center; border-radius: 6px;
-    border: 1px solid var(--stroke); border-bottom-color: var(--control-edge); background: var(--control);
-}
-.port-actions { flex-wrap: wrap; }
-.port-actions a {
-    padding: 5px 8px; font-size: .75rem; font-weight: 600; text-decoration: none;
-    border-radius: 4px; min-height: 28px;
-}
-.port-actions .port-number { color: var(--text); min-width: 3.5rem; text-align: center; background: var(--window); }
-.port-actions a:hover { background: var(--hover); text-decoration: underline; }
+.ports a { padding: 2px 8px; border-radius: 4px; border: 1px solid var(--stroke); background: var(--control); }
+.ports a:hover { background: var(--hover); }
 .notice, .connection, .host-pin {
     margin: 16px 0; border: 1px solid var(--stroke); border-radius: 8px;
     background: var(--surface); padding: 16px 20px;
@@ -143,7 +134,10 @@ a { color: var(--accent); text-underline-offset: 3px; }
 .viewer header { justify-content: flex-start; gap: 8px; padding: 8px 12px; }
 .viewer header strong { display: block; max-width: 26rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .viewer-status { margin-left: auto; }
-.tools { gap: 2px; padding: 2px; }
+.tools {
+    display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 6px;
+    border: 1px solid var(--stroke); border-bottom-color: var(--control-edge); background: var(--control);
+}
 .tools :is(button, a) {
     display: inline-grid; place-items: center; width: 32px; height: 32px; min-width: 0;
     padding: 0; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 4px;
@@ -172,7 +166,7 @@ a { color: var(--accent); text-underline-offset: 3px; }
     #address { flex-basis: 100%; }
 }
 @media (forced-colors: active) {
-    input, select, button, .primary, article, .setup, .welcome, .connection, .notice, .host-pin, .port-actions, .tools { border-color: ButtonText; }
+    input, select, button, .primary, article, .setup, .welcome, .connection, .notice, .host-pin, .ports a, .tools { border-color: ButtonText; }
     .notice { border-inline-start-color: Highlight; }
     :focus-visible, input:focus { outline: 2px solid Highlight; }
     button:hover, .primary:hover, summary:hover { outline: 1px solid Highlight; }

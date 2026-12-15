@@ -187,7 +187,7 @@ public sealed partial class RelayTests
         }
         var dashboard = await relay.Http.GetStringAsync("/", relay.Token);
         Assert.DoesNotContain("SSH keys", dashboard);
-        Assert.DoesNotContain("data-protocol=", dashboard);
+        Assert.Contains("data-browser=\"false\"", dashboard);
     }
 
     [TestMethod]
@@ -377,6 +377,15 @@ public sealed partial class RelayTests
             Assert.Contains("SSH username", await Invalid("ssh", "username", username));
         await Invalid("ssh", "username", "user", HttpStatusCode.NotFound);
     });
+
+    [TestMethod]
+    [DataRow(2222, "ssh")]
+    [DataRow(10022, "ssh")]
+    [DataRow(10080, "http")]
+    [DataRow(8443, "https")]
+    [DataRow(5173, "http")]
+    public Task ConnectSuggestsProtocolFromPublishedPort(int port, string protocol) =>
+        WithPreviewAsync(port, (relay, _, _) => CheckProtocolAsync(relay, $"port={port}", protocol));
 
     private static async Task CheckProtocolAsync(LoopbackRelay relay, string query, string protocol)
     {
