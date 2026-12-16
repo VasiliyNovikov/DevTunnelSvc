@@ -56,6 +56,21 @@ internal class RelayServers : IAsyncDisposable
 
     internal virtual OpenTunnel Resolve(TunnelKey tunnel) => Get(tunnel.Server).OpenAsync;
 
+    internal Task CloseMappingsAsync(IEnumerable<MappingSession> sessions) =>
+        Task.WhenAll(sessions.GroupBy(s => s.Map.Tunnel).Select(CloseTunnelAsync));
+
+    private async Task CloseTunnelAsync(IGrouping<TunnelKey, MappingSession> group)
+    {
+        try
+        {
+            // A service stop releases the shared lease, not a series of explicit unhosts.
+            // Stop recovery first so a route cannot reclaim the lease during teardown.
+            await Task.WhenAll(group.Select(s => s.StopRecoveryAsync()));
+            if (Find(group.Key.Server) is { } relay) await relay.ReleaseHostAsync(group.Key);
+        }
+        finally { await Task.WhenAll(group.Select(s => s.DisposeAsync().AsTask())); }
+    }
+
     internal string Registered()
     {
         var registered = entries;

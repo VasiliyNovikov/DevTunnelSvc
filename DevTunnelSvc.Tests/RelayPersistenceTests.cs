@@ -89,6 +89,31 @@ public sealed partial class RelayTests
     }
 
     [TestMethod]
+    public async Task FinalBytesAfterReleaseAreSavedWithoutExtendingTheIdleDeadline()
+    {
+        await using var relay = await LoopbackRelay.StartAsync();
+        var host = PublishPort(relay, "drain", 80);
+        var registry = relay.Registry;
+        var pair = registry.Begin(42, "drain", 80);
+        registry.Release(host);
+        var deadline = relay.Clock.GetUtcNow().AddDays(14);
+        registry.Checkpoint(includeTraffic: false);
+        // An in-flight send can finish after the control socket has closed.
+        pair.CountToClient(101);
+        registry.End(pair);
+        relay.Clock.Advance(TimeSpan.FromSeconds(10));
+        await relay.RestartAsync();
+        var row = relay.Registry.List(42).Single();
+        Assert.AreEqual(deadline, row.ExpiresAt);
+        Assert.IsTrue(row.PortTraffic is [{ Port: 80, Bytes: 101 }]);
+        using var session = new RelaySession(42, deadline);
+        var empty = relay.Registry.Claim(session, row.Name);
+        Assert.IsEmpty(relay.Registry.List(42).Single().PortTraffic!);
+        relay.Registry.Release(empty);
+        Assert.IsTrue(relay.Registry.List(42).Single().PortTraffic is [{ Port: 80, Bytes: 101 }]);
+    }
+
+    [TestMethod]
     public async Task ActiveTrafficIsCheckpointedAfterOneMinuteAndFlushedWhenTheRelayStops()
     {
         await using var relay = await LoopbackRelay.StartAsync();

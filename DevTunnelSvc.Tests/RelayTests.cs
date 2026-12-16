@@ -737,6 +737,40 @@ public sealed partial class RelayTests
 public sealed partial class ServiceTests
 {
     [TestMethod]
+    public async Task ShutdownCancelsAPendingRelayRestoreBeforeReleasingTheSharedHost()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var publishing = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var transport = new HttpClient(new HttpStub(async (request, ct) =>
+        {
+            if (request.Method != HttpMethod.Put) return Respond(request);
+            Assert.AreEqual($"{RelayApi.Tunnels}/blue-tunnel", request.RequestUri!.AbsolutePath);
+            publishing.TrySetResult(ct);
+            await release.Task.WaitAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        }));
+        await using var relays = new RelayServers(stateDirectory.FullName, Cli.Credentials, transport, transport, TimeProvider.System, events.Enqueue);
+        relays.Add("lab", Origin);
+        await relays.Get("lab").Login.ReplaceAsync(new("fixture"), limit.Token);
+        mappings.Save([Host.OpenMapping()]);
+        await using var service = CreateService(relays);
+        var restoring = await publishing.Task.WaitAsync(limit.Token);
+        var closing = service.ExecuteAsync(new("shutdown"), limit.Token);
+        try
+        {
+            await closing.WaitAsync(limit.Token);
+            Assert.IsTrue(restoring.IsCancellationRequested);
+            Assert.AreEqual(Host.OpenMapping(), mappings.Read().Single());
+        }
+        finally
+        {
+            release.TrySetResult();
+            await closing;
+        }
+    }
+
+    [TestMethod]
     public async Task PendingRelayUpgradesAreBoundedAndCancelledWhenThePortIsRemoved()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
