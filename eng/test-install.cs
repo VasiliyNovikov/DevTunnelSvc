@@ -95,9 +95,10 @@ static async Task TestInstallAsync(DirectoryInfo fixture, string installer, stri
     }
     await Install();
     string[] linger = windows ? [] : ["enable-linger"];
-    ExpectCalls(root, ["--version", .. linger, "install", "start", "login"]);
+    ExpectCalls(root, ["--version", .. linger, "install", "start"]);
     if (HashFile(cli) != HashFile(target)) throw new InvalidDataException("Installed the wrong CLI.");
     if (OperatingSystem.IsLinux()) File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    File.WriteAllText(Path.Combine(root, "signed"), "existing relay");
     await Install();
     ExpectCalls(root, "--version", "install", "start");
     if (windows && !File.ReadAllLines(Path.Combine(root, "path-history")).SequenceEqual([initialPath, $"{initialPath};{Path.GetDirectoryName(target)}"]))

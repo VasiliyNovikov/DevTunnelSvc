@@ -40,13 +40,13 @@ public sealed class LinuxPlatformTests
             suggest 1 au
             suggest 2 auto-update en
             suggest 2 update --f --check
-            suggest 4 host blue-tunnel.use2:443 --protocol h
+            suggest 4 host-app relay/lab/demo:22 --mode i
             suggest 1 __
             suggest 2 update --update-worker
             """;
         var bash = new ProcessStartInfo("/bin/bash", ["--noprofile", "--norc", "-euc", exercise]);
         bash.Environment.Remove("BASH_ENV");
-        Assert.AreEqual("<auto-update>\n<enable>\n<--force>\n<http https>\n<>\n<>\n", await Cli.CompleteInShellAsync(bash));
+        Assert.AreEqual("<auto-update>\n<enable>\n<--force>\n<independent>\n<>\n<>\n", await Cli.CompleteInShellAsync(bash));
     }
 
     private static LoginDesktop Desktop(string? x11, string? wayland, string? browser = null) =>

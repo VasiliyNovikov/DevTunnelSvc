@@ -10,15 +10,17 @@ using DevTunnelSvc.Updates;
 if (Environment.GetEnvironmentVariable("DEVTUNNELSVC_MANAGED_FIXTURE") is { } feed)
 {
     using var offline = new HttpClient(new OfflineRelease(feed));
+    if (args is ["__managed-scm", var owner])
+        return ManagedServiceHost.Dispatch(ManagedInstance.ForService(owner), offline, WindowsPlatform.UserProtection, OfflineRelay.Create);
     if (args is ["smoke-login"] or ["smoke-pid"])
     {
         var reg = WindowsServiceRegistration.Require();
-        var platform = new WindowsPlatform(() => reg, _ => throw new InvalidOperationException("Unexpected launch."), () => []);
-        var request = args[0] == "smoke-login" ? new Request("login", SignIn: new("synthetic-offline-grant")) : new("service-pid");
-        Console.WriteLine(await platform.SendAsync(request, CancellationToken.None));
+        var platform = new WindowsPlatform(() => reg, _ => throw new InvalidOperationException("Unexpected launch."));
+        Console.WriteLine(args[0] == "smoke-login" ? await OfflineRelay.RegisterAsync(platform) :
+            await platform.SendAsync(new("service-pid"), CancellationToken.None));
         return 0;
     }
-    if (args is ["smoke-isolation"])
+    if (args is ["smoke-isolation", var credential])
     {
         var scope = WindowsServiceRegistration.Require().Instance!;
         static void Denied(Func<FileStream> open)
@@ -28,7 +30,7 @@ if (Environment.GetEnvironmentVariable("DEVTUNNELSVC_MANAGED_FIXTURE") is { } fe
             throw new InvalidOperationException("Unexpected access to the private service installation.");
         }
         Denied(() => File.OpenWrite(scope.Image));
-        Denied(() => File.OpenRead(Path.Combine(scope.State, "auth", "github.dpapi")));
+        Denied(() => File.OpenRead(Path.Combine(scope.State, "auth", Path.GetFileName(credential))));
         return 0;
     }
     return await new WindowsEntry(offline, WindowsServiceRegistration.Find).RunAsync(args);
@@ -36,13 +38,13 @@ if (Environment.GetEnvironmentVariable("DEVTUNNELSVC_MANAGED_FIXTURE") is { } fe
 var state = Environment.GetEnvironmentVariable("DEVTUNNELSVC_SMOKE_STATE") ?? throw new InvalidOperationException("Missing isolated state directory.");
 using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 using var http = new HttpClient(new OfflineRelease(state));
-return await new SmokeService(state, http, limit.Token).RunAsync(args);
+return await new SmokeService(state, http, OfflineRelay.Create, limit.Token).RunAsync(args);
 
-internal sealed class SmokeService(string state, HttpClient http, CancellationToken token)
+internal sealed class SmokeService(string state, HttpClient http, Func<HttpClient> createRelay, CancellationToken token)
 {
     private readonly string pipe = "DevTunnelSvc-smoke-" + Path.GetFileName(state);
     private readonly string image = Environment.ProcessPath!;
-    private readonly WindowsPlatform platform = new(() => null, _ => throw new InvalidOperationException("Unexpected interactive launch."), () => []);
+    private readonly WindowsPlatform platform = new(() => null, _ => throw new InvalidOperationException("Unexpected interactive launch."));
 
     internal async Task<int> RunAsync(string[] args)
     {
@@ -83,7 +85,7 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
         var background = new AutoUpdateActions(new CliApplication(platform).RequireSingleFileUpdate,
             t => new ReleaseUpdate(http).FindNewerAsync(CliApplication.Version, t),
             (pid, t) => AutoUpdateLauncher.LaunchAsync(platform, image, pid, t), TimeProvider.System);
-        await ServiceLifetime.RunAsync(log, pipe, state, new(state), background, platform.Credentials, lifetime.Token, SmokeTray.RecordNotifications(state));
+        await ServiceLifetime.RunAsync(log, pipe, state, new(state), background, platform.Credentials, createRelay, lifetime.Token, SmokeTray.RecordNotifications(state));
     }
 }
 
@@ -109,6 +111,30 @@ internal static class SmokeTray
         File.AppendAllText(Path.Combine(state, "dialogs"), $"{(copy ? "copy" : "installed")}|{action ?? "OK"}|{dialog.Title}|{content.Text.ReplaceLineEndings(" ")}\n");
         dialog.Close();
         return Task.FromResult(action is not null);
+    }
+}
+
+internal sealed class OfflineRelay : HttpMessageHandler
+{
+    private const string Origin = "https://relay.invalid/";
+    private const string Grant = "synthetic-offline-grant";
+    internal static HttpClient Create() => new(new OfflineRelay());
+
+    internal static async Task<string> RegisterAsync(WindowsPlatform platform)
+    {
+        await platform.SendAsync(new("relay-add", Server: "fixture") { RelayOrigin = Origin }, CancellationToken.None);
+        return await platform.SendAsync(new("relay-login", SignIn: new(Grant), Server: "fixture") { RelayOrigin = Origin }, CancellationToken.None);
+    }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (request.RequestUri?.AbsoluteUri != Origin + "api/v1/auth/exchange" || request.Headers.Authorization?.Parameter != Grant)
+            throw new InvalidOperationException("Unexpected relay request.");
+        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent($$"""{"token":"{{new string('a', 64)}}","expiresIn":900}""", Encoding.UTF8, "application/json")
+        });
     }
 }
 

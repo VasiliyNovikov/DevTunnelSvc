@@ -3,11 +3,11 @@
 > [!IMPORTANT]
 > This repository is **100% vibe-coded**.
 
-DevTunnelSvc forwards TCP traffic through private Microsoft Dev Tunnels, the [DevTunnelSvc WebSocket relay](#use-a-websocket-relay), or your own [OpenSSH relay](#use-your-own-ssh-relay) on Windows and Linux. A per-user service keeps tunnels running after you close the CLI.
+DevTunnelSvc forwards private TCP traffic on Windows and Linux through the [DevTunnelSvc WebSocket relay](#use-a-websocket-relay). Use a trusted deployment or [deploy one to Azure](#deploy-to-azure-with-github-actions). A per-user service keeps tunnels running after you close the CLI.
 
 ## Install
 
-On both machines, run the installer as your normal user (**no sudo or elevation**). It verifies the latest stable release's size and SHA-256 digest, registers and starts the service, and prompts for GitHub sign-in in a browser if needed.
+On both machines, run the installer as your normal user (**no sudo or elevation**). It verifies the latest stable release's size and SHA-256 digest, then registers and starts the service. [Register a relay](#forward-an-application) to sign in.
 
 **Linux** ([inspect script](install.sh)): glibc 2.28+ (not musl/Alpine), ICU, OpenSSL, `sh`, `curl`, `jq`, GNU coreutils, `loginctl`, and a running systemd user manager.
 
@@ -51,31 +51,43 @@ Open a new shell and try `devtunnelsvc auto-update en<Tab>`. Suggestions come fr
 
 ## Forward an application
 
-**Host:** Start your application on `127.0.0.1:8080`. Create a tunnel, then replace `TUNNEL` with the full `id.cluster` it prints:
+**Both machines:** replace the example URL with the HTTPS origin of a relay you trust. `server add` starts GitHub sign-in. Approve the relay OAuth App with the same account on both machines.
 
 ```shell
-devtunnelsvc create
-devtunnelsvc host TUNNEL:8080
+devtunnelsvc server add https://relay.example.net
 ```
 
-**Client:** Using the same GitHub account and tunnel ID, run:
+**Host:** start your application on `127.0.0.1:3000`. Publish it as tunnel `web`, port `8080`:
 
 ```shell
-devtunnelsvc connect TUNNEL:8080
+devtunnelsvc host web:8080:3000
 ```
 
-Connect to `localhost:8080` on the client to reach the host app. Both commands use the tunnel port locally by default. Append `:LOCAL_PORT` to `TUNNEL:PORT` only if the host target or client listener needs a different port. The client listens only on loopback and maps each tunnel port once; an occupied listen port is an error.
+**Client:** listen on `localhost:5000` and connect to the application there:
 
-`devtunnelsvc list` shows available tunnels, connection counts, UTC expiration and registered ports (`-` means unreported). `devtunnelsvc status` shows local mappings, including those still restoring.
+```shell
+devtunnelsvc list
+devtunnelsvc connect web:8080:5000
+```
 
-<details>
-<summary>Choosing a region, setting a protocol, or hosting multiple ports</summary>
+Both commands default the local port to the tunnel port: `host web:8080` and `connect web:8080` use port `8080` everywhere. The client listens only on loopback and maps each tunnel port once; an occupied listen port is an error. Run `host` once per tunnel port to share one host connection. Removing one port leaves the others up.
 
-- **ID and region:** `create` generates an ID in the recommended region by default. `devtunnelsvc create build-vm --region euw` requests `build-vm.euw` and fails if taken. Give `create` the bare ID; use `id.cluster` with `host`, `connect`, and `delete`. Regions are fixed. `devtunnelsvc regions` ranks them by HTTPS round-trip time from this machine (`-` means unreachable); availability, load and reason cover only regions assessed for your account.
-- **Protocol:** `host` accepts `--protocol auto|http|https`. Use `auto` for raw TCP (including SSH). Omitting the flag keeps an existing port's protocol or uses `auto` for a new port. For example, `devtunnelsvc host TUNNEL:443 --protocol https` sets and saves HTTPS; `unhost` before changing an active mapping.
-- **Multiple ports:** Run `host` once per tunnel port, each with its own target. Ports share a host connection; removing one leaves the others up. If that connection drops, the service restores the routes together without displacing another reported active host.
+`host` allocates the name automatically. You can also reserve a name with `devtunnelsvc create web` or let `devtunnelsvc create` generate one. Choose 1–32 lowercase letters, digits or hyphens, starting with a letter or digit. `list` shows available tunnels, connection counts, UTC expiration and registered ports. `status` shows local mappings across **all** relays, including those still restoring.
 
-</details>
+### Multiple relays
+
+The first registration is the default. If you omit its local name, it is called `default`. Give additional relays a name. `server list` marks the default and shows each sign-in state. `server default` prints the current name; pass a name to switch.
+
+```shell
+devtunnelsvc server add azure https://another.example.net
+devtunnelsvc server list
+devtunnelsvc list --server azure
+devtunnelsvc host relay/azure/web:8080:3000
+devtunnelsvc server default azure
+devtunnelsvc unhost web:8080
+```
+
+Use `--server NAME` with `login`, `create` and `list`, or `relay/SERVER/NAME` instead of a bare tunnel name with `host`, `host-app`, `connect`, `unhost`, `disconnect` and `delete`. These names are local to each machine. Switching defaults never moves a saved mapping or sign-in. `server remove [NAME]` forgets the selected registration and credential after you remove its mappings. Removing the default promotes the next registration.
 
 ### Forward an interactive CLI app over SSH
 
@@ -85,14 +97,14 @@ On the host, put the clients' **public** keys in the service user's `~/.ssh/auth
 
 ```shell
 # Host: publish htop on tunnel port 8022, with a private SSH listener on 127.0.0.1:10022
-devtunnelsvc host-app TUNNEL:8022:10022 -- htop
+devtunnelsvc host-app terminal:8022:10022 -- htop
 
 # Client: make the tunnel available on 127.0.0.1:2222
-devtunnelsvc connect TUNNEL:8022:2222
+devtunnelsvc connect terminal:8022:2222
 ssh -p 2222 app@127.0.0.1
 ```
 
-Use the full tunnel ID as for `host`. Each local port defaults to the tunnel port. Verify the SSH host key fingerprint against the host's `host-app` output or `devtunnelsvc status`. Other SSH clients can use the same address, port and username `app` with their usual private key. Request an interactive terminal (`ssh -t`); remote commands, non-terminal sessions, SFTP and additional SSH forwards are not supported.
+Each local port defaults to the tunnel port. Verify the SSH host key fingerprint against the host's `host-app` output or `devtunnelsvc status`. Other SSH clients can use the same address, port and username `app` with their usual private key. Request an interactive terminal (`ssh -t`); remote commands, non-terminal sessions, SFTP and additional SSH forwards are not supported.
 
 SSH carries the terminal type and size, resize requests, keystrokes, combined terminal output and exit status on the same connection. An `INT` request sends Ctrl+C to the terminal. `TERM`, `HUP` and `KILL` ask the terminal provider to stop the session's process group or Windows job; `KILL` skips the grace period. Linux reports the actual exit signal when available.
 
@@ -118,27 +130,9 @@ Review includes all plain keys in `authorized_keys` (1–12). The approved list 
 
 ### Use a WebSocket relay
 
-Both machines run DevTunnelSvc. Register a **trusted** HTTPS origin on each. `server add` starts GitHub sign-in automatically; approve the relay OAuth App with the same account on both machines. This sign-in is independent of Microsoft Dev Tunnels. For relay-only use, [download the binary](#manual-download) and run `devtunnelsvc install` and `devtunnelsvc start` without the default `login`.
+Only GitHub accounts allowed by the operator can use the relay. Each account has its own private tunnels, so two allowed accounts can independently host `web`. You can also reserve names through the dashboard at the relay origin.
 
-```shell
-# Both machines
-devtunnelsvc server add azure https://relay.example.net
-
-# Host: publish local port 3000 as tunnel port 8080
-devtunnelsvc host relay/azure/web:8080:3000
-
-# Client: listen on localhost:5000
-devtunnelsvc list --server azure
-devtunnelsvc connect relay/azure/web:8080:5000
-```
-
-With `server add`, use `--no-browser` to skip opening GitHub, `--no-clipboard` to leave the clipboard unchanged, or both. If sign-in fails or you cancel it, the relay stays registered. Retry with `devtunnelsvc login --server azure`.
-
-`azure` is a local alias; `web` is a name within your account. Choose 1–32 lowercase letters, digits or hyphens, starting with a letter or digit. `host` allocates the name automatically. You can also reserve it with `devtunnelsvc create web --server azure` or through the dashboard at the relay origin. Only GitHub accounts allowed by the operator can use the relay. Each account still has its own private tunnels, so two allowed accounts can independently host `web`.
-
-One host can publish multiple ports. `unhost`, `disconnect`, `delete`, `status` and the Windows **Manage** dialog work as for other providers. Stop hosting before deleting a tunnel. `server list` shows the sign-in state for each HTTPS relay; the first line of `status` refers to Microsoft Dev Tunnels. `server remove azure` removes the local registration and its credential after its mappings are removed. `logout` clears all mappings and all saved GitHub grants, not the registrations.
-
-Both sides open outbound secure WebSockets. The relay forwards private TCP, not public web URLs. TLS protects each hop, **not the payload from the relay operator**. The selected origin also receives the relay app's GitHub access token during exchange, never your Microsoft grant or a GitHub refresh token. Use only deployments you trust. Use application-layer encryption if the traffic must stay confidential from the relay.
+Both sides open outbound secure WebSockets. The relay forwards private TCP, not public web URLs. TLS protects each hop, **not the payload from the relay operator**. The selected origin receives the relay app's GitHub access token during exchange, never a GitHub refresh token. Use only deployments you trust. Use application-layer encryption if the traffic must stay confidential from the relay.
 
 The relay keeps names, ports, API sessions and per-tunnel counters in memory only. Operators can collect [aggregate metrics](#relay-metrics) across all tunnels. Inactive names expire after 15 minutes. After a restart the service automatically reclaims hosted names and restores listeners from local mappings; applications must reopen interrupted TCP connections.
 
@@ -260,82 +254,20 @@ Under `/api/v1`, `PUT /tunnels/{name}` ensures the allocation exists. A WebSocke
 
 Clients subscribe at `/tunnels/{name}/ports/{port}/listen` and open a separate `/connect` WebSocket under the same port for each TCP connection. The host receives a notice with the port and a single-use stream ID and opens `/streams/{id}` within 15 seconds. Both sides send binary messages of up to 16 KiB; an empty message signals a TCP half-close. Limits per account are 64 names, 32 sessions, 64 listener subscriptions and 64 concurrent TCP streams, with up to 32 published ports per tunnel.
 
-### Use your own SSH relay
-
-Use a Linux OpenSSH server with SFTP and Unix-socket forwarding. No DevTunnelSvc installation or GitHub login is needed on the relay. Register the **same SSH account** on the host and client; use the same local server name (`lab` below) to see identical tunnel IDs. Each machine can use its own key; only its **public** key goes on the server. First verify the server's host-key fingerprint with its administrator and add the verified key to the user's `~/.ssh/known_hosts` on **each** machine. Unknown or changed host keys are rejected, including during automatic recovery.
-
-For SSH-only use on the host and client, [download the binary](#manual-download), then run `devtunnelsvc install` and `devtunnelsvc start`. Unlike the bootstrap scripts, these commands don't start a GitHub sign-in.
-
-```shell
-# On each machine; defaults to SSH port 22 and ~/.ssh/id_rsa
-devtunnelsvc server add lab tunnel@relay.example.net
-# Alternatively, register with an explicit identity and SSH port:
-# devtunnelsvc server add lab tunnel@relay.example.net --key ~/.ssh/lab_ed25519 --port 2222
-
-# Host: create a named tunnel in the shared catalog, then publish the application on port 3000
-devtunnelsvc create web --server lab
-devtunnelsvc host ssh/lab/web:8080:3000
-
-# Client: discover the published port and forward local port 5000 to it
-devtunnelsvc list
-devtunnelsvc connect ssh/lab/web:8080:5000
-```
-
-`list` and the Windows **Manage** dialog show the same shared names and ports even when signed out of GitHub. `list --server lab` queries just that relay. `status`, `unhost`, `disconnect`, and `delete` use the same commands as Microsoft tunnels. SSH forwards raw TCP only: HTTP and HTTPS applications work, but there is no public web-forwarding URL or `--protocol http|https` setting. SSH does not report cloud connection counts or expiration. `server list` shows local registrations; `server remove lab` forgets only the local registration after its mappings are removed. `logout` forgets mappings, not registered servers or SSH key files.
-
-Use a private key readable by the service user without a passphrase prompt: an OpenSSH-format key (`BEGIN OPENSSH PRIVATE KEY`) or an RSA PEM key (PKCS#1 `BEGIN RSA PRIVATE KEY` or PKCS#8 `BEGIN PRIVATE KEY`). If your usual key requires a prompt, use a dedicated relay key rather than removing its protection. No password, agent fallback, or key copying is used. DevTunnelSvc saves the registration and key **path**, not the key material.
-
-**v0.1.39 troubleshooting:** That release reads only OpenSSH-format private keys and can report `publickey` as *skipped* for a valid RSA PEM file. The name `id_rsa` does not identify its format. This is a client-side file-format issue: the same key pair has the same authorized public key regardless of how its private key is encoded.
-
-**What is on the relay?** The administrator sets up stock `sshd`, a dedicated non-sudo Unix account, its `authorized_keys`, and the account-specific SFTP and socket-forwarding settings below. Only the machines' **public** keys go there; their private keys stay on the host and client. There is no DevTunnelSvc daemon, database, or GitHub credential on the relay.
-
-At runtime, `create web --server lab` creates a `web` directory in that account's private `~/.devtunnelsvc` catalog. `host` asks `sshd` to listen on a private Unix socket and publishes `web/8080` as a symlink to it. `connect` listens on the **client's** loopback port `5000`; traffic crosses SSH to the relay socket and then the host's SSH connection to its application on `3000`. Port `8080` is a catalog name, not a TCP listener on the relay. Only the SSH port needs to be reachable. Every key authorized as that Unix account shares the catalog; use separate accounts for separate trust groups.
-
-#### Set up the relay with a coding agent
-
-Give this prompt to an agent with administrative access to the **relay**, substituting your account and public keys:
-
-```text
-Configure this Linux OpenSSH server as a DevTunnelSvc relay. Use a dedicated, non-sudo Unix account
-with a short home path. Ask me for the host and client PUBLIC keys only; never request private keys,
-passwords, or tokens. Install those public keys in its authorized_keys with appropriate ownership
-and permissions; the account needs a writable home and a private ~/.devtunnelsvc directory (0700).
-
-Keep my current admin session open. Back up the configuration and preserve all other users' policies.
-Ensure the global sftp subsystem is available (don't add a duplicate). Under Match User for the
-relay account, require AuthenticationMethods publickey and PubkeyAuthentication yes, disable password
-and keyboard-interactive authentication, and use ForceCommand internal-sftp. Allow at least one
-session for SFTP. Set AllowStreamLocalForwarding yes, StreamLocalBindUnlink yes and StreamLocalBindMask
-0177. Keep GatewayPorts no. Stock OpenSSH also gates socket forwarding on AllowTcpForwarding yes;
-scope this to the dedicated account, never the whole server. Its key holders must be trusted to
-forward to services reachable by that account. If that is not acceptable, use an isolated relay.
-Disable agent and X11 forwarding, tunnels, user RC files and PTYs. Do not use DisableForwarding yes,
-MaxSessions 0, or an authorized_keys option that disables forwarding: these also block socket
-forwarding or SFTP. Expose only the existing SSH port; do not open application ports in the firewall.
-
-Validate with sshd -t and sshd -T -C for BOTH the relay and admin accounts before reloading sshd.
-Show me the relay host public key and its SHA256 fingerprint so I can verify it out of band and enroll
-it in known_hosts on each machine (use [hostname]:port for a non-default SSH port). Don't ask clients
-to disable host-key checking. Verify SFTP and the documented host/list/connect example before closing
-the admin session. If any step would change admin access, stop instead of applying it.
-```
-
-An unclean disconnect can leave a published port reserved for its original registration. Restarting that host reclaims its socket. If the host is permanently lost, verify it is stopped before an administrator removes that port's symlink from the remote tunnel directory. `delete` never recursively removes another machine's published ports.
-
 ## Saved sign-in
 
-`devtunnelsvc login` prints GitHub's one-time code, copies only that code if a clipboard is available, and opens the approval page. Use `--no-clipboard`, `--no-browser`, or both. On Linux, copying uses `wl-copy` (Wayland) or `xclip`/`xsel` (X11); the browser uses `xdg-open` or the executable in `BROWSER`. You can enter the code on another device.
+`server add` and `login` print GitHub's one-time code, copy only that code if a clipboard is available, and open the approval page. Use `--no-clipboard`, `--no-browser`, or both. On Linux, copying uses `wl-copy` (Wayland) or `xclip`/`xsel` (X11); the browser uses `xdg-open` or the executable in `BROWSER`. You can enter the code on another device. If sign-in fails or you cancel it, the relay stays registered. Retry with `devtunnelsvc login` or `devtunnelsvc login --server NAME`.
 
-The service refreshes its own credential, separate from the official `devtunnel` CLI, and keeps it across reboots and updates:
+The service refreshes a separate credential per relay and keeps it across reboots and updates. `status` reports signed in if any registration has a usable grant; use `server list` for details.
 
-- **Windows:** `%LOCALAPPDATA%\DevTunnelSvc\auth\github.dpapi`, encrypted for the signed-in user with DPAPI.
-- **Linux:** `$XDG_DATA_HOME/DevTunnelSvc/auth/github.json` (normally `~/.local/share/DevTunnelSvc/auth/github.json`), **unencrypted** with file mode `0600` and directory mode `0700`. Protect disks and backups.
+- **Windows:** `%LOCALAPPDATA%\DevTunnelSvc\auth\relay-<id>-github.dpapi`, encrypted for the signed-in user with DPAPI.
+- **Linux:** `$XDG_DATA_HOME/DevTunnelSvc/auth/relay-<id>-github.json` (normally under `~/.local/share/DevTunnelSvc/auth/`), **unencrypted** with file mode `0600` and directory mode `0700`. Protect disks and backups.
 
-`devtunnelsvc logout` stops and forgets **all mappings** and deletes the local credential, not cloud tunnels or the GitHub App authorization. Revoke authorization in GitHub settings. If authorization is revoked or the refresh token expires, run `logout` then `login`.
+`devtunnelsvc logout` stops and forgets **all mappings on all relays** and deletes the saved grants, not registrations, relay allocations or the GitHub App authorization. Revoke authorization in GitHub settings. Before changing accounts on one relay, remove its mappings with `unhost` and `disconnect`, then run `login --server NAME`.
 
 ## Stop, update, and remove
 
-Successful mappings are saved separately from credentials in the per-user `DevTunnelSvc` state directory (`mappings.json`). Startup tries each mapping immediately. If an established relay disconnects and the SDK cannot recover it, the service retries after 30 seconds, using fresh endpoint information and the original ports. Failed attempts also wait 30 seconds before retrying; an offline peer doesn't block other tunnels. Applications must reopen TCP connections interrupted by the loss.
+Successful mappings are saved separately from credentials in the per-user `DevTunnelSvc` state directory (`mappings.json`). Startup tries each mapping immediately. If an established relay disconnects, the service retries after 30 seconds with the original ports. Failed attempts also wait 30 seconds before retrying; an offline peer doesn't block other tunnels. Applications must reopen TCP connections interrupted by the loss.
 
 | `devtunnelsvc` command | Effect |
 | --- | --- |
@@ -343,7 +275,7 @@ Successful mappings are saved separately from credentials in the per-user `DevTu
 | `run` | Run in the foreground for diagnostics. |
 | `unhost TUNNEL:PORT` | Close connections and forget only the host mapping. |
 | `disconnect TUNNEL:PORT` | Close connections and forget only the client mapping. |
-| `delete TUNNEL` | Delete the tunnel from its provider. Unhost all published ports before deleting an SSH tunnel. |
+| `delete TUNNEL` | Delete a relay allocation. Remove active mappings first. |
 
 For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` prefix from `status` is optional.
 
@@ -354,6 +286,8 @@ For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` pr
 Use `--scenario signed-out`, `offline`, `current`, or `update-error` to explore those states. `dotnet eng\demo.cs --capture manage.png` saves the sample window and its real tray menu (`manage.tray.png`) without capturing the desktop. The standalone demo is written separately under `artifacts\winui-demo\<rid>\standalone`.
 
 ### Updates
+
+On upgrade, the first registered WebSocket relay becomes the default. Existing relay sign-ins and mappings keep their original aliases. The service silently removes saved Microsoft Dev Tunnels and OpenSSH relay mappings at startup. SSH applications and browser terminals still work through the WebSocket relay.
 
 Updates install only newer stable releases and verify the download's SHA-256 digest. If already current, no mode stops, starts, or reinstalls anything.
 
@@ -390,7 +324,8 @@ The service, tray and updater share `app.log`. It survives restarts and updates,
 ```text
 Install DevTunnelSvc for my current user. Follow the Linux or Windows command at
 https://github.com/VasiliyNovikov/DevTunnelSvc#install without sudo or elevation.
-Let me approve GitHub login in the browser; never ask for passwords or tokens.
+Use my trusted HTTPS relay URL with devtunnelsvc server add. Let me approve GitHub login
+in the browser; never ask for passwords or tokens.
 Stop on errors rather than bypassing verification or replacing an existing version.
 Report the version and sign-in state from devtunnelsvc --version and devtunnelsvc status.
 ```
@@ -409,7 +344,7 @@ Use a stable, user-writable directory on `PATH`. On Windows, extract `devtunnels
 ```shell
 devtunnelsvc install
 devtunnelsvc start
-devtunnelsvc login
+devtunnelsvc server add https://relay.example.net
 ```
 
 For manual Linux installs, run `loginctl enable-linger "$(id -u)"` to keep the service running after logout.
@@ -421,18 +356,17 @@ Windows can run your tunnels **before sign-in**, including when your Windows acc
 After the [normal Windows installation](#install), use the installed `devtunnelsvc.exe` in your **non-elevated** terminal. No separate installer, account name, or executable path is needed.
 
 ```powershell
-devtunnelsvc service enable    # Switch to boot-time startup and sign in to GitHub for the service
+devtunnelsvc service enable    # Switch to boot-time startup
+devtunnelsvc server add https://relay.example.net  # Register the trusted relay for this service
 devtunnelsvc service status    # Show the selected mode and worker state, even when stopped
 devtunnelsvc service disable   # Switch back to the original per-user worker and tray
 ```
 
 Changing modes interrupts active connections. Windows prompts for administrator approval only when registration must change. Your account remains the owner even if another administrator approves. Cancelling the prompt leaves the current worker running. The embedded registration helper downloads and verifies its own stable release from GitHub; it never runs the per-user executable elevated.
 
-The CLI switches automatically, updates startup, starts the selected worker and opens the matching tray. `devtunnelsvc start`, `stop` and `status` still control or inspect that worker. Closing the independent tray doesn't stop the Windows Service; reopen it with `devtunnelsvc tray`. If GitHub sign-in is interrupted, retry with `devtunnelsvc login`.
+The CLI switches automatically, updates startup, starts the selected worker and opens the matching tray. `devtunnelsvc start`, `stop` and `status` still control or inspect that worker. Closing the independent tray doesn't stop the Windows Service; reopen it with `devtunnelsvc tray`.
 
-**State and access:** Services shows `DevTunnelSvc (CONTOSO\alex)`. The CLI verifies the service's Windows identity before sending any request, including the GitHub grant. Only the configured owner and service identity are granted local control. The first GitHub login imports the owner's Microsoft tunnel mappings once and stores a **new**, service-account DPAPI grant. The old per-user grant is neither copied nor deleted. Service credentials, mappings, settings and `app.log` are private to the instance's `data` directory; the service cannot update the user's client or profile.
-
-For SSH relays in this mode, an administrator provisions `known_hosts` and dedicated private keys under `data\.ssh` in the protected service instance. Register the server again with `server add`: omit `--key` for `id_rsa`, or pass a quoted `--key '~/.ssh/KEY_NAME'` for another provisioned file. The virtual account does not use or import the desktop user's keys, registrations, or SSH mappings.
+**State and access:** Services shows `DevTunnelSvc (CONTOSO\alex)`. The CLI verifies the service's Windows identity before sending any request, including the GitHub grant. Only the configured owner and service identity are granted local control. Register relays and create mappings separately for this account. The service never imports your personal registrations, grants or mappings. Service credentials, mappings, settings and `app.log` are private to the instance's `data` directory; the service cannot update the user's client or profile.
 
 **Updates:** `update --check`, `update --force`, tray confirmation and opt-in `auto-update enable` require no elevation. A private helper running as the service identity independently verifies the selected GitHub release, updates only its own `app` directory, and starts the installed service again even after an install failure. This works when nobody is signed in. A stopped service can activate a maintenance-only helper without opening tunnels. The user's CLI/tray independently verifies and installs its own copy: an open tray refreshes automatically, or the client catches up to the installed stable service version on next use. There is no shared executable to replace by hand. Active connections briefly drop; saved mappings reconnect. `devtunnelsvc run` refuses to start a competing foreground service.
 

@@ -79,7 +79,7 @@ public sealed class WindowsUiTests
         const string image = @"C:\user bin\devtunnelsvc.exe";
         List<bool> changes = [];
         var registration = new WindowsServiceRegistration(image, (start, _) => { changes.Add(start); return Task.CompletedTask; });
-        var platform = new WindowsPlatform(() => registration, _ => throw new AssertFailedException("Launched a second host."), () => []);
+        var platform = new WindowsPlatform(() => registration, _ => throw new AssertFailedException("Launched a second host."));
         Assert.IsFalse(platform.ProbeBeforeLaunch);
         Assert.ThrowsExactly<InvalidOperationException>(platform.RequireForegroundAllowed);
         var actions = Cli.NoLocalActions with
@@ -108,7 +108,8 @@ public sealed class WindowsUiTests
         var enabled = await host.RunAsync("enable");
         Assert.AreEqual(0, enabled.Code, enabled.Error);
         Assert.Contains("interrupts active connections", enabled.Output);
-        Assert.AreEqual("register,stop personal,start service,open tray,login", string.Join(',', host.Changes));
+        Assert.Contains("server add", enabled.Output);
+        Assert.AreEqual("register,stop personal,start service,open tray", string.Join(',', host.Changes));
         host.Changes.Clear();
         Assert.Contains("Windows Service: Running", (await host.RunAsync("status")).Output);
         Assert.Contains("already enabled", (await host.RunAsync("enable")).Output);
@@ -129,7 +130,6 @@ public sealed class WindowsUiTests
         Assert.IsEmpty(host.Changes);
 
         host.Decline = false;
-        host.SignedIn = true;
         Assert.AreEqual(0, (await host.RunAsync("enable")).Code);
         Assert.DoesNotContain("login", host.Changes);
         host.Changes.Clear();
@@ -145,7 +145,6 @@ public sealed class WindowsUiTests
     {
         internal List<string> Changes { get; } = [];
         internal bool Decline { get; set; }
-        internal bool SignedIn { get; set; }
         public WindowsServiceRegistration? Registration { get; private set; }
 
         internal Task<(int Code, string Output, string Error)> RunAsync(string verb) =>
@@ -164,17 +163,12 @@ public sealed class WindowsUiTests
 
         public Task StopPersonalAsync() { Changes.Add("stop personal"); return Task.CompletedTask; }
         public void CloseDesktop(WindowsServiceRegistration service) => Changes.Add("close tray");
-        public Task<bool> InstallAndStartAsync(WindowsServiceRegistration? service)
+        public Task InstallAndStartAsync(WindowsServiceRegistration? service)
         {
             Changes.Add(service is null ? "start personal" : "start service");
-            return Task.FromResult(SignedIn);
+            return Task.CompletedTask;
         }
         public Task OpenDesktopAsync(WindowsServiceRegistration service) { Changes.Add("open tray"); return Task.CompletedTask; }
-        public Task<string> LoginAsync(WindowsServiceRegistration service, TextWriter output, CancellationToken ct)
-        {
-            Changes.Add("login");
-            return Task.FromResult("Signed in.");
-        }
     }
 
     [TestMethod]
@@ -286,7 +280,7 @@ public sealed class WindowsUiTests
         using var link = new TestPipe(10);
         using var server = link.Listen();
         var endpoint = new ManagedPipe(link.Name, new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null), WindowsServiceRegistration.CurrentUser());
-        var send = Control.SendAsync(new("login", SignIn: new("synthetic-grant")), endpoint, link.Token);
+        var send = Control.SendAsync(new("relay-login", SignIn: new("synthetic-grant")), endpoint, link.Token);
         await server.WaitForConnectionAsync(link.Token);
         await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => send);
         Assert.AreEqual(0, await server.ReadAsync(new byte[1], link.Token));
@@ -328,7 +322,7 @@ public sealed class WindowsUiTests
                 $env:PATH = $env:COMPLETION_TEST_BIN
                 $env:PSModulePath = $env:COMPLETION_TEST_MODULES + ';' + "$PSHOME\Modules"
                 Import-Module DevTunnelSvc.Completion
-                foreach ($line in 'devtunnelsvc ''auto-update'' en', 'devtunnelsvc.exe host demo.use2:443 --protocol h',
+                foreach ($line in 'devtunnelsvc ''auto-update'' en', 'devtunnelsvc.exe host-app relay/lab/demo:22 --mode i',
                     'echo ok; devtunnelsvc update --f --check', 'devtunnelsvc @context au') {
                     $cursor = $line.IndexOf(' --check')
                     if ($cursor -lt 0) { $cursor = $line.Length }
@@ -337,7 +331,7 @@ public sealed class WindowsUiTests
                 """]) { WorkingDirectory = documents.FullName };
             shell.Environment.Remove("PSModulePath");
             shell.Environment["COMPLETION_TEST_MODULES"] = Path.Combine(documents.FullName, edition, "Modules");
-            Assert.AreEqual("enable\nhttp,https\n--force\nauto-update\n", await Cli.CompleteInShellAsync(shell));
+            Assert.AreEqual("enable\nindependent\n--force\nauto-update\n", await Cli.CompleteInShellAsync(shell));
         }
         finally { documents.Delete(true); }
     }
@@ -426,8 +420,7 @@ public sealed partial class ServiceTests
         var port = await helper.WithApprovedAppAsync(worker => worker.ExecuteAsync(new("shutdown"), helper.Token));
         Assert.AreEqual(1, helper.LiveApprovals);
 
-        var platform = new WindowsPlatform(() => null, _ => throw new AssertFailedException("Unexpected worker launch."),
-            () => throw new AssertFailedException("Unexpected mapping import."))
+        var platform = new WindowsPlatform(() => null, _ => throw new AssertFailedException("Unexpected worker launch."))
         { AppElevation = helper.Client };
         using var service = new TestPipe(10);
         using var server = service.Listen();
@@ -442,7 +435,7 @@ public sealed partial class ServiceTests
         Assert.Contains("Awaiting elevation", await resumed.ExecuteAsync(new("status"), helper.Token));
         AssertPortFree(port);
         Assert.AreEqual(1, helper.Launches);
-        Assert.IsTrue(credential.IsSignedIn);
+        Assert.IsTrue(backend.SignedIn);
     }
 
     [TestMethod]
@@ -476,7 +469,7 @@ public sealed partial class ServiceTests
         AuthorizeTestKey();
         var keys = AppAccess.ReadKeys(new(stateDirectory.FullName));
         var program = HostedApp.FromCli([.. InteractiveProgram, "quoted \"argument\"\nsecond line"]);
-        var offer = new AppOffer("blue-tunnel.use2", 8022, 10022, program, [.. keys], AppOffer.CurrentVersion);
+        var offer = new AppOffer("relay/lab/blue-tunnel", 8022, 10022, program, [.. keys], AppOffer.CurrentVersion);
         var prompts = new List<string>();
         var review = new WindowsAppReview(stateDirectory.FullName, Cli.Credentials, "approved user",
             (text, _) => { prompts.Add(text); return Task.FromResult(true); });

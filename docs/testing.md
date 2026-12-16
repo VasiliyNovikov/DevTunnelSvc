@@ -20,11 +20,11 @@ Never sleep and assume readiness. A real deadline should only bound a hung test.
 
 When changing a wire or storage contract, keep a synthetic payload in the shape emitted by a released version, independent of current serializers. Check the observable effect on today's reader and read critical fields from today's output independently. Permit compatible additions; do not assert property ordering or regenerate old inputs from today's records. Add a versioned fixture for intentional breaks and test rejection before side effects.
 
-`ServiceTests` covers v0.1.6 ephemeral hosts, v0.1.16 `stop`, v0.1.22 listen-port `disconnect`, the v1 mapping file and a v3 shutdown exchange. `AutoUpdateTests` covers the v0.1.44 consent and retry timestamp layout. Use synthetic examples only, never captured traffic, keys or real state.
+`ServiceTests` covers v0.1.6 ephemeral hosts, v0.1.16 `stop`, v0.1.22 listen-port `disconnect`, v1 mapping migration, relay registration order and a v3 shutdown exchange. `AutoUpdateTests` covers the v0.1.44 consent and retry timestamp layout. Use synthetic examples only, never captured traffic, keys or real state.
 
 ## Isolation
 
-Keep the default suite independent of live tunnels, fixed ports, GitHub credentials and the desktop. Test the SDK with real SSH peers on loopback and substitute HTTP responses for GitHub and tunnel management. Use a substitute clipboard, temporary credential directories and synthetic tokens.
+Keep the default suite independent of live tunnels, fixed ports, GitHub credentials and the desktop. Use `LoopbackRelay` for HTTPS and WebSocket forwarding, with a temporary certificate and substitute GitHub responses. Use a substitute clipboard, temporary credential directories and synthetic tokens.
 
 Wire real per-user resources (control pipe, state directory and local CLI actions) only in `Main` and public production overloads. Internals used by tests must take them as required arguments: Stryker can remove the left operand of `testValue ?? realDefault`, driving the developer's running service or overwriting their saved sign-in.
 
@@ -34,7 +34,7 @@ Tests and engineering drivers must support simultaneous runs under the same user
 
 On Windows, use `wslc run --rm` with `mcr.microsoft.com/dotnet/sdk:11.0`. Mount the checkout read-only and build a clean copy of the intended commit inside the container; never share Windows `bin` or `obj`. A linked worktree's `.git` file is not the Git object database. Mount the main checkout read-only, clone it with `--no-hardlinks` inside the container and check out the proposed SHA explicitly. Verify `git rev-parse HEAD` and an empty `git status --porcelain` before testing.
 
-In the disposable environment provide `openssh-server`, `ssh-keygen`, `/run/sshd` and `tmux` for the terminal-sharing case. Set `DEVTUNNELSVC_TEST_SSHD=1` for the real forwarding and recovery fixture as CI does. It uses temporary keys, separate client homes and a loopback-only daemon. Never use developer keys or a live server.
+In the disposable environment provide `ssh`, `ssh-keygen` and `tmux` for hosted terminal tests, plus `openssh-server` and `/run/sshd` for the browser terminal. Set `DEVTUNNELSVC_TEST_SSHD=1` as CI does. The terminal fixtures use temporary keys and loopback only. Never use developer keys or a live server.
 
 ## Browser viewers
 

@@ -71,6 +71,5 @@ switch (args)
         if (File.Exists(Path.Combine(root, "refuse-start"))) { Console.Error.WriteLine("Fixture startup failed."); return 7; }
         Console.WriteLine(File.Exists(Path.Combine(root, "signed")) ? "Service running; signed in." : "Service running; signed out.");
         return 0;
-    case ["login"]: File.WriteAllText(Path.Combine(root, "signed"), "test"); return 0;
     default: throw new ArgumentException("Unexpected fixture CLI command.");
 }

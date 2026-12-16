@@ -7,7 +7,7 @@ using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.RelayClient;
 
-internal sealed class RelayHost : IHostedConnection
+internal sealed class RelayHost : IAsyncDisposable
 {
     private readonly RelayTransport relay;
     private readonly string hostPath;
@@ -24,7 +24,7 @@ internal sealed class RelayHost : IHostedConnection
         ConnectionLost = RunAsync(control);
     }
 
-    internal static async Task<IHostedConnection> ConnectAsync(RelayTransport transport, Mapping[] maps, CancellationToken ct)
+    internal static async Task<RelayHost> ConnectAsync(RelayTransport transport, Mapping[] maps, CancellationToken ct)
     {
         var path = $"{RelayApi.Tunnels}/{maps[0].Tunnel.Id}";
         await transport.ChangeAsync(HttpMethod.Put, path, ct);

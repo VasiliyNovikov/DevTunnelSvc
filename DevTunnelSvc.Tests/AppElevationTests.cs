@@ -37,10 +37,10 @@ public sealed partial class ServiceTests
             Client = new(pipe, () => Running, Launch, () => AppAccess.ReadKeys(new(test.stateDirectory.FullName)));
         }
 
-        internal TunnelService Worker(bool fail = false) => test.AppService(fail: fail, elevation: Client);
+        internal TunnelService Worker() => test.CreateService(test.backend, elevation: Client);
 
         internal Task<(int Code, string Output, string Error)> HostAsync(TunnelService worker, int port, int tunnelPort = 8080) =>
-            Cli.CaptureAsync(["host-app", $"blue-tunnel.use2:{tunnelPort}:{port}", "--elevated", "--", .. InteractiveProgram],
+            Cli.CaptureAsync(["host-app", $"blue-tunnel:{tunnelPort}:{port}", "--elevated", "--", .. InteractiveProgram],
                 worker.ExecuteAsync, Cli.NoLocalActions with { Elevation = Client });
 
         internal async Task<int> WithApprovedAppAsync(Func<TunnelService, Task> finish)
@@ -199,7 +199,7 @@ public sealed partial class ServiceTests
         await WaitForStateAsync(restored, "8080  Connected", helper.Token);
         await Assert.ThrowsAsync<SshException>(() => LoginAsync(port, added, known, helper.Token));
         await UseApprovedTerminalAsync(port, identity, known, helper.Token);
-        await restored.ExecuteAsync(Request.RemoveMapping(true, "blue-tunnel.use2:8080"), helper.Token);
+        await restored.ExecuteAsync(Request.RemoveMapping(true, "host:relay/lab/blue-tunnel:8080"), helper.Token);
         AssertPortFree(port);
         Assert.AreEqual(1, helper.LiveApprovals);
         await restored.ExecuteAsync(new("logout"), helper.Token);
@@ -263,7 +263,7 @@ public sealed partial class ServiceTests
         await using var fixture = new ApprovalFixture(this);
         await fixture.WithApprovedAppAsync(worker => worker.ExecuteAsync(new("shutdown"), fixture.Token));
         var map = mappings.Read().Single();
-        foreach (var changed in new[] { map with { Tunnel = TunnelKey.Parse("other-tunnel.use2") },
+        foreach (var changed in new[] { map with { Tunnel = TunnelKey.Parse("relay/lab/other-tunnel") },
             map with { TunnelPort = 9876 }, map with { LocalPort = 0 } })
         {
             var denied = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => fixture.Client.AttachAsync(changed, fixture.Token));
@@ -281,7 +281,7 @@ public sealed partial class ServiceTests
         using var deadline = AppDeadline(8);
         var ct = deadline.Token;
         var address = new ControlPipe($"limit-{Guid.NewGuid():N}");
-        var offer = new AppOffer("blue-tunnel.use2", 8022, 10022, HostedApp.FromCli(InteractiveProgram), [], AppOffer.CurrentVersion);
+        var offer = new AppOffer("relay/lab/blue-tunnel", 8022, 10022, HostedApp.FromCli(InteractiveProgram), [], AppOffer.CurrentVersion);
         var rejected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var app = new ApprovedApp(new(Guid.NewGuid(), offer, "fixture"), new EchoEndpoint(), new MemoryStream());
         app.Attach(address, _ => { }, message => rejected.TrySetResult(message));
@@ -317,7 +317,7 @@ public sealed partial class ServiceTests
         var running = true;
         var client = new AppElevation(helper, () => running, _ => throw new AssertFailedException("Restore cannot prompt."),
             () => throw new AssertFailedException("Restore cannot reread keys."));
-        var route = Mapping.Create(true, "blue-tunnel.use2", 8022, 2222).WithApproval(Guid.NewGuid());
+        var route = Mapping.Create(true, "relay/lab/blue-tunnel", 8022, 2222).WithApproval(Guid.NewGuid());
         using var listener = helper.Listen();
         var accepted = listener.WaitForConnectionAsync(ct);
         var attaching = client.AttachAsync(route, ct);
@@ -337,7 +337,7 @@ public sealed partial class ServiceTests
         var address = new ControlPipe($"swap-{Guid.NewGuid():N}");
         var client = new AppElevation(address, () => true, _ => throw new AssertFailedException("Unexpected UAC."),
             () => throw new AssertFailedException("Unexpected key lookup."));
-        var approved = Mapping.Create(true, "blue-tunnel.use2", 8022, 10022).WithApproval(Guid.NewGuid());
+        var approved = Mapping.Create(true, "relay/lab/blue-tunnel", 8022, 10022).WithApproval(Guid.NewGuid());
         Task command;
         using (var retiring = address.Listen())
         {
@@ -397,25 +397,53 @@ public sealed partial class ServiceTests
         Assert.AreEqual(0, helper.LiveApprovals);
     }
 
-    [TestMethod]
-    public async Task HelperNeverTransfersToAnUnreadyPeer()
+    private static async Task WithHandoffAsync(Func<Stream, Stream, CancellationToken, Task> exercise)
     {
         using var link = new TestPipe(8);
         using var server = link.Listen();
         using var peer = new ControlPipe(link.Name).Open();
         await Task.WhenAll(peer.ConnectAsync(link.Token), server.WaitForConnectionAsync(link.Token));
-        var transfer = AppHandoff.SendAsync(server, "2.0.0", [], link.Token);
-        _ = await Control.ReadAsync(peer, AppOfferJson.Default.ApprovalTransfer, link.Token);
-        await Control.WriteReplyAsync(peer, new(true, "not-ready"), link.Token);
+        await exercise(server, peer, link.Token);
+    }
+
+    [TestMethod]
+    public Task HelperUpgradeSkipsRetiredApprovalsBeforeReopeningPrograms() => WithHandoffAsync(async (server, peer, ct) =>
+    {
+        await using var helper = new ApprovalFixture(this);
+        var broker = helper.Broker();
+        AppGrant Grant(string tunnel) => new(Guid.NewGuid(),
+            new(tunnel, 8022, 8023, HostedApp.FromCli(InteractiveProgram), [], AppOffer.CurrentVersion), "fixture");
+        var received = new List<string>();
+        Task<ApprovedApp> Adopt(AppGrant grant, CancellationToken token)
+        {
+            received.Add(grant.Offer.Tunnel);
+            return Task.FromResult(new ApprovedApp(grant, new EchoEndpoint(), new MemoryStream()));
+        }
+        try
+        {
+            var transfer = AppHandoff.SendAsync(server, "2.0.0",
+                [Grant("blue-tunnel.use2"), Grant("relay/lab/web"), Grant("ssh/lab/web")], ct);
+            await Task.WhenAll(transfer, AppHandoff.ReceiveAsync(peer, "2.0.0", broker, Adopt, ct));
+            Assert.AreEqual("relay/lab/web", received.Single());
+        }
+        finally { await broker.CloseAppsAsync(); }
+    });
+
+    [TestMethod]
+    public Task HelperNeverTransfersToAnUnreadyPeer() => WithHandoffAsync(async (server, peer, ct) =>
+    {
+        var transfer = AppHandoff.SendAsync(server, "2.0.0", [], ct);
+        _ = await Control.ReadAsync(peer, AppOfferJson.Default.ApprovalTransfer, ct);
+        await Control.WriteReplyAsync(peer, new(true, "not-ready"), ct);
         var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(() => transfer);
         Assert.Contains("not ready", error.Message);
-    }
+    });
 
     [TestMethod]
     public void AppReviewRequiresValidKeysAndACompatibleOffer()
     {
         var app = HostedApp.FromCli(InteractiveProgram);
-        var empty = new AppOffer("blue-tunnel.use2", 8022, 8023, app, [], AppOffer.CurrentVersion);
+        var empty = new AppOffer("relay/lab/blue-tunnel", 8022, 8023, app, [], AppOffer.CurrentVersion);
         Assert.Contains("SSH keys", Assert.ThrowsExactly<InvalidDataException>(() => empty.Validate()).Message);
         Assert.Contains("protocol", Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Version = 0 }).Validate()).Message);
         AuthorizeTestKey();
@@ -434,7 +462,8 @@ public sealed partial class ServiceTests
         var port = appPorts.Reserve();
         await using var unavailable = CreateService(backend);
         Assert.Contains("per-user service", (await fixture.HostAsync(unavailable, port)).Error);
-        await using var worker = fixture.Worker(fail: true);
+        backend.Fail = true;
+        await using var worker = fixture.Worker();
         await SignInAsync(worker, "fixture");
         Assert.Contains("authorized_keys", (await fixture.HostAsync(worker, port)).Error);
         Assert.AreEqual(0, fixture.Launches);
@@ -446,7 +475,7 @@ public sealed partial class ServiceTests
         Assert.Contains("service changed", changed.Message);
         Assert.ThrowsExactly<ArgumentException>(() => (invalid with { App = HostedApp.FromCli(InteractiveProgram) }).OpenMapping());
         Assert.ThrowsExactly<ArgumentException>(() => (invalid with { ApprovalId = Guid.Empty }).OpenMapping());
-        Assert.ThrowsExactly<ArgumentException>(() => (invalid with { PortProtocol = "https" }).OpenMapping());
+        Assert.ThrowsExactly<ArgumentException>(() => (invalid with { Tunnel = "ssh/lab/web" }).OpenMapping());
         AssertNoMappings(backend);
         AssertPortFree(port);
     }

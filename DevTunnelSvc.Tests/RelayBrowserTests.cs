@@ -180,7 +180,8 @@ public sealed partial class RelayTests
                 ? [Path.Combine(Environment.SystemDirectory, "choice.exe"), "/M", "Hosted app"]
                 : ["/usr/bin/cat", "-n"]);
             var map = Mapping.Create(true, Tunnel, 8022, relay.Ports.Reserve());
-            await using var route = await AppTunnel.OpenAsync(map, await relay.MachineAsync(), new AppEndpoint(app, access), Console.WriteLine, relay.Token);
+            var machine = await relay.MachineAsync();
+            await using var route = await AppTunnel.OpenAsync(map, machine.OpenAsync, new AppEndpoint(app, access), Console.WriteLine, relay.Token);
             var fingerprint = ((AppTunnel)route).Fingerprint;
             await WithPageAsync(relay, async page =>
             {
@@ -211,7 +212,7 @@ public sealed partial class RelayTests
             Assert.Inconclusive("The real SSH terminal requires the disposable Linux sshd fixture.");
         using var sshd = new LoopbackSshd();
         vault.Key.KeySize = 3072;
-        await sshd.StartAsync(relay.Token, $"ssh-rsa {Convert.ToBase64String(vault.PublicKey)}\n", hostKeyType, loginAlgorithm);
+        await sshd.StartAsync($"ssh-rsa {Convert.ToBase64String(vault.PublicKey)}\n", hostKeyType, loginAlgorithm, relay.Token);
         var machine = await relay.MachineAsync();
         await using var route = await machine.OpenAsync(Mapping.Create(true, Tunnel, 2222, sshd.Port), relay.Token);
         await WithPageAsync(relay, async page =>

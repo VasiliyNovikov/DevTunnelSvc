@@ -3,14 +3,10 @@
     <ProjectReference Include="..\RelayProtocol\DevTunnelSvc.RelayProtocol.csproj" />
     <!-- Both native hosts ship as devtunnelsvc; the core is an implementation library, not a public SDK. -->
     <InternalsVisibleTo Include="devtunnelsvc" />
-    <!-- The SDK's minimum WebUtilities version has a published security advisory. -->
-    <PackageReference Include="Microsoft.AspNetCore.WebUtilities" />
-    <PackageReference Include="Microsoft.DevTunnels.Connections" />
-    <!-- The SSH SDK has no Ed25519 verifier; Tmds.Ssh already uses Bouncy Castle. -->
+    <!-- Hosted terminals use SSH inside the TCP stream, not as the relay transport. -->
+    <PackageReference Include="Microsoft.DevTunnels.Ssh" />
     <PackageReference Include="BouncyCastle.Cryptography" />
     <PackageReference Include="Porta.Pty" />
     <PackageReference Include="System.CommandLine" />
-    <!-- A stock OpenSSH relay needs SFTP, stream-local forwarding, and known_hosts verification. -->
-    <PackageReference Include="Tmds.Ssh" />
   </ItemGroup>
 </Project>

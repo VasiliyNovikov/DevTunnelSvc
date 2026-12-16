@@ -4,14 +4,15 @@ using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed class ManagedServiceHost(ManagedInstance instance, HttpClient http, CredentialProtection credentials) : ServiceBase
+internal sealed class ManagedServiceHost(ManagedInstance instance, HttpClient http, CredentialProtection credentials,
+    Func<HttpClient> createRelayTransport) : ServiceBase
 {
     private readonly CancellationTokenSource lifetime = new();
     private Task? running;
 
-    internal static int Dispatch(ManagedInstance instance, HttpClient http, CredentialProtection credentials)
+    internal static int Dispatch(ManagedInstance instance, HttpClient http, CredentialProtection credentials, Func<HttpClient> createRelayTransport)
     {
-        using var service = new ManagedServiceHost(instance, http, credentials) { ServiceName = instance.Name, AutoLog = false, CanShutdown = true };
+        using var service = new ManagedServiceHost(instance, http, credentials, createRelayTransport) { ServiceName = instance.Name, AutoLog = false, CanShutdown = true };
         Run(service);
         return service.ExitCode;
     }
@@ -38,7 +39,7 @@ internal sealed class ManagedServiceHost(ManagedInstance instance, HttpClient ht
             (pid, ct) => ManagedMaintenance.LaunchAutomaticAsync(instance, pid, ct), TimeProvider.System)
         { PrepareMaintenance = id => ManagedMaintenance.Launch(instance, id) };
         return ServiceLifetime.RunAsync(Console.Error, instance.Pipe, instance.State, new(instance.State, ServiceOwned: true),
-            background, credentials, lifetime.Token, serveDesktop: true);
+            background, credentials, createRelayTransport, lifetime.Token, serveDesktop: true);
     }
 
     private async Task EndWhenWorkerExitsAsync(Task task)

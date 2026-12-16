@@ -38,7 +38,7 @@ public sealed class TrayMenuTests
             var listing = client.Queries.ListTunnels(pipe.Token);
             await entered.Task.WaitAsync(pipe.Token);
             Assert.AreEqual("status", await pipe.SendAsync(new("status")));
-            pendingList.SetResult(new([new("ssh/lab/web", null, null, null, [443, 8080])], "Another relay is offline."));
+            pendingList.SetResult(new([new("relay/lab/web", 1, 0, null, [443, 8080])], "Another relay is offline."));
             var report = await listing;
             Assert.IsTrue(report.Tunnels.Single().TunnelPorts.SequenceEqual([443, 8080]));
             Assert.AreEqual("Another relay is offline.", report.Error);
@@ -54,12 +54,12 @@ public sealed class TrayMenuTests
     [TestMethod]
     public async Task DesktopWithoutCatalogCapabilityUsesTheLegacyArray()
     {
-        var catalog = new TunnelListing([new("cloud.euw", 1, 0, null, [443])]);
+        var catalog = new TunnelListing([new("relay/lab/cloud", 1, 0, null, [443])]);
         var model = NoQueries with { ListTunnels = _ => Task.FromResult(catalog) };
         await WithDesktopAsync(model, async (pipe, _) =>
         {
             var oldWire = new DesktopQueries(pipe.Name).Queries;
-            Assert.AreEqual("cloud.euw", (await oldWire.ListTunnels(pipe.Token)).Tunnels.Single().Tunnel);
+            Assert.AreEqual("relay/lab/cloud", (await oldWire.ListTunnels(pipe.Token)).Tunnels.Single().Tunnel);
             catalog = catalog with { Error = "Relay offline." };
             Assert.Contains("Relay offline", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => oldWire.ListTunnels(pipe.Token))).Message);
         });
@@ -76,16 +76,16 @@ public sealed class TrayMenuTests
     }
 
     [TestMethod]
-    public async Task ManageShowsTheSharedSshCatalogWhileSignedOutOfGitHub()
+    public async Task ManageShowsTheCatalogAndErrorsForRegisteredRelays()
     {
         using var pipe = new TestPipe(5);
         using var server = pipe.Listen();
-        var tunnel = new TunnelSummary("ssh/lab/sample", null, null, null, [8080]);
+        var tunnel = new TunnelSummary("relay/lab/sample", 1, 0, null, [8080]);
         var reader = new TrayStatusReader(pipe.Name, _ => Task.FromResult(new TunnelListing([tunnel], "Other relay offline.")), _ => { });
         var result = new TaskCompletionSource<(TunnelSummary, string?)>();
         var open = reader.ShowAsync(_ => new((rows, warning) => result.SetResult((rows.Single(), warning)), CancellationToken.None), pipe.Token);
         Assert.AreEqual(LocalStatus.Command, (await pipe.ReadRequestAsync(server)).Command);
-        var report = new LocalStatus(false, [], HasSshServers: true);
+        var report = new LocalStatus(false, [], HasRelays: true);
         await Control.WriteAsync(server, new Reply(true, JsonSerializer.Serialize(report, StatusJson.Default.LocalStatus)), ControlJson.Default.Reply, pipe.Token);
         await open;
         Assert.AreEqual((tunnel, "Other relay offline."), await result.Task.WaitAsync(pipe.Token));
@@ -118,7 +118,7 @@ public sealed class TrayMenuTests
         var about = dialogs.Single();
         Assert.AreEqual("About DevTunnelSvc", about.Title);
         Assert.Contains(CliApplication.Version, about.Text);
-        Assert.Contains("Microsoft Dev Tunnels", about.Text);
+        Assert.Contains("WebSocket relay", about.Text);
         Assert.IsFalse(about.Scrollable);
         await menu.SelectAsync(TrayMenu.Command.Exit, CancellationToken.None);
         Assert.AreEqual(1, exits);
@@ -150,7 +150,7 @@ public sealed class TrayMenuTests
         var state = Directory.CreateTempSubdirectory("devtunnel-tray-consent-");
         using var pipe = new TestPipe(8);
         var actions = Cli.NoBackgroundUpdates with { RequireSupported = () => { }, FindNewer = _ => Task.FromResult<ReleaseInfo?>(null) };
-        var server = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, state.FullName, new(state.FullName), actions, Cli.Credentials, pipe.Token);
+        var server = ServiceLifetime.RunAsync(TextWriter.Null, pipe.Name, state.FullName, new(state.FullName), actions, Cli.Credentials, HttpStub.OfflineRelay, pipe.Token);
         try
         {
             using var menu = Menu(pipe.Name, () => Assert.Fail(), _ => Assert.Fail(), _ => { });
@@ -179,7 +179,7 @@ public sealed class TrayMenuTests
         using var pipe = new TestPipe(10);
         List<LocalStatus> local = [];
         List<string> cloud = [];
-        var tunnel = new TunnelSummary("blue.use2", null, 2, null, [8080]);
+        var tunnel = new TunnelSummary("relay/lab/blue", null, 2, null, [8080]);
         var offline = false;
         using var menu = ManageMenu(pipe, _ => offline ? throw new IOException("offline") : Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (report, _) =>
         {
@@ -188,7 +188,7 @@ public sealed class TrayMenuTests
         });
         using var server = pipe.Listen();
         var signedOut = JsonSerializer.Serialize(new LocalStatus(false, []), StatusJson.Default.LocalStatus);
-        var active = new LocalMappingStatus(true, "blue.use2", 8080, 3000, "Connected");
+        var active = new LocalMappingStatus(true, "relay/lab/blue", 8080, 3000, "Connected");
         var signedIn = JsonSerializer.Serialize(new LocalStatus(true, [active]), StatusJson.Default.LocalStatus);
         foreach (var reply in new Reply[] { new(true, signedOut), new(false, "Cannot read status."), new(true, signedIn), new(true, signedIn) })
         {
@@ -204,7 +204,7 @@ public sealed class TrayMenuTests
         Assert.IsFalse(local[0].SignedIn);
         Assert.IsTrue(local[2].SignedIn);
         Assert.AreEqual(active, local[2].Mappings.Single());
-        Assert.AreEqual("blue.use2|Could not list tunnels: offline", string.Join('|', cloud));
+        Assert.AreEqual("relay/lab/blue|Could not list tunnels: offline", string.Join('|', cloud));
     }
 
     [TestMethod]
@@ -213,7 +213,7 @@ public sealed class TrayMenuTests
         using var pipe = new TestPipe(10);
         using var server = pipe.Listen();
         TrayMappingChange? connect = null;
-        var tunnel = new TunnelSummary("sample.euw", 1, 0, null, [443]);
+        var tunnel = new TunnelSummary("relay/lab/sample", 1, 0, null, [443]);
         using var menu = ManageMenu(pipe, _ => Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (_, submit) =>
         {
             connect = submit;

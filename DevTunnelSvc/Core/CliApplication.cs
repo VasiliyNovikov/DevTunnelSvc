@@ -3,6 +3,7 @@ using System.Diagnostics;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 
@@ -34,22 +35,22 @@ internal sealed class CliApplication(IHostPlatform platform)
           start                           Start the service in the background
           run                             Run the service in the foreground
           stop                            Stop the service and keep saved mappings and sign-in
-          login [--server <name>] [--no-browser] [--no-clipboard]  Sign in with GitHub
+          login [--server <name>] [--no-browser] [--no-clipboard]  Sign in to a registered relay with GitHub
           logout                          Forget all mappings and remove saved GitHub sign-ins
-          server add <name> <user@host> [--port <port>] [--key <path>]  Register an SSH relay (default key: ~/.ssh/id_rsa)
-          server add <name> <https://host> [--no-browser] [--no-clipboard]
-                                          Register and sign in to a trusted WebSocket relay for relay/SERVER/NAME tunnels
-          server list | server remove <name>   List or remove local relay registrations
-          create [<tunnel-id>] [--region <region> | --server <name>]  Create a named or generated tunnel
+          server add [<name>] <https://host> [--no-browser] [--no-clipboard]
+                                          Register and sign in to a trusted relay; the first becomes the default
+          server list                     List all relay registrations and mark the default
+          server default [<name>]          Show or change the default relay
+          server remove [<name>]           Remove the default or named registration
+          create [<name>] [--server <name>]  Create a named or generated tunnel
           delete <tunnel>                 Delete an owned tunnel
-          list [--server <name>]          List available tunnels, or just one server's catalog
-          regions                         Compare regions by latency from this machine and recommendation
-          host <tunnel>:<port>[:<target-port>] [--protocol auto|http|https]
+          list [--server <name>]          List tunnels on the default or named relay
+          host <tunnel>:<port>[:<target-port>]
           connect <tunnel>:<port>[:<listen-port>]
-                                          Host or connect a tunnel port; the local port defaults to it
+                                          Use NAME on the default relay or relay/SERVER/NAME; local port defaults to tunnel port
           host-app <tunnel>:<port>[:<ssh-port>] [--mode independent] -- <program> [args...]
                                           Run one interactive app per authorized SSH client
-          status                          Show active and restoring mappings
+          status                          Show active and restoring mappings on all relays
           unhost <tunnel>:<port>          Stop hosting and forget a host mapping
           disconnect <tunnel>:<port>      Close and forget a client connection
           update [--check] [--force]      Check or install a newer release; --force also stops and starts the service without asking
@@ -80,7 +81,7 @@ internal sealed class CliApplication(IHostPlatform platform)
 
     public Task RunServiceAsync(TextWriter log, CancellationToken ct, TrayLifetime.Factory? tray = null, bool serveDesktop = false) =>
         ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory, ServiceLifetime.UserHome, BackgroundUpdates, platform.Credentials,
-            ct, tray, platform.RegisterShutdown, serveDesktop, platform.AppElevation);
+            RelayTransport.CreateClient, ct, tray, platform.RegisterShutdown, serveDesktop, platform.AppElevation);
 
     internal static async Task<int> RunAsync(string[] args, TextReader input, TextWriter output, TextWriter error,
         Func<Request, CancellationToken, Task<string>> send, LocalActions actions)
@@ -112,9 +113,9 @@ internal sealed class CliApplication(IHostPlatform platform)
         catch (Exception ex) { error.WriteLine(AppLog.Detail(ex)); return 1; }
     }
 
-    internal Task<GitHubCredential> LoginAsync(TextWriter output, LoginOptions options, CancellationToken ct) =>
+    private Task<GitHubCredential> LoginAsync(TextWriter output, LoginOptions options, CancellationToken ct) =>
         new DeviceLogin(Http, Task.Delay, options.OpenBrowser ? platform.Desktop.OpenAsync : null,
-            options.CopyToClipboard ? platform.Desktop.CopyUserCodeAsync : null).SignInAsync(output, ct, options.Relay);
+            options.CopyToClipboard ? platform.Desktop.CopyUserCodeAsync : null).SignInAsync(output, ct);
 
     private Task<string> UpdateAsync(UpdateOptions options, CancellationToken ct) =>
         new CliUpdate(Http, Version, GetUpdateInstallation).RunAsync(options, ct);

@@ -15,7 +15,7 @@ internal sealed record AppOffer(string Tunnel, int TunnelPort, int LocalPort, Ho
         App.Validate();
         if (Keys.Length is 0 or > 12 || Keys.Contains(null))
             throw new InvalidDataException("Review requires between 1 and 12 plain SSH keys.");
-        return Mapping.Create(host: true, Tunnel, TunnelPort, LocalPort, "auto");
+        return Mapping.Create(host: true, Tunnel, TunnelPort, LocalPort);
     }
 
     internal FrozenSet<AppPublicKey> ApprovedKeys() => Keys.ToFrozenSet();

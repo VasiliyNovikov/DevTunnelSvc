@@ -41,7 +41,7 @@ internal sealed class SessionCredential(CredentialFile file, Func<string, Cancel
         try
         {
             var value = pendingRotation is { } pending ? CommitRotation(pending) : file.Read();
-            if (value is null) throw new InvalidOperationException("Not signed in. Run 'login' first.");
+            if (value is null) throw new InvalidOperationException("Not signed in. Run 'login --server NAME' first.");
             var now = clock.GetUtcNow();
             if (value.AccessValidAt(now.AddMinutes(1))) return value.AccessToken;
             if (value.CanRefreshAt(now))

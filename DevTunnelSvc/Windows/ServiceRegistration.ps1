@@ -193,7 +193,6 @@ $app = [IO.Directory]::CreateDirectory((Join-Path $root 'app')).FullName
 $data = [IO.Directory]::CreateDirectory((Join-Path $root 'data')).FullName
 $exe = Join-Path $app 'devtunnelsvc.exe'
 Install-VerifiedImage $root $exe
-[IO.File]::WriteAllText((Join-Path $data 'import-mappings.once'), '')
 $image = "`"$exe`" __managed-scm $($sid.Value)"
 # Register disabled first. sc config supplies a NULL password for the virtual account.
 $localService = [Management.Automation.PSCredential]::new('NT AUTHORITY\LocalService', [Security.SecureString]::new())

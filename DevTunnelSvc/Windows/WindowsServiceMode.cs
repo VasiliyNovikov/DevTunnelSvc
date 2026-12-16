@@ -1,5 +1,4 @@
 using System.CommandLine;
-using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 using ServiceController = System.ServiceProcess.ServiceController;
@@ -14,9 +13,8 @@ internal interface IWindowsModeHost
     Task ConfigureAsync(bool enable, CancellationToken ct);
     Task StopPersonalAsync();
     void CloseDesktop(WindowsServiceRegistration service);
-    Task<bool> InstallAndStartAsync(WindowsServiceRegistration? service);
+    Task InstallAndStartAsync(WindowsServiceRegistration? service);
     Task OpenDesktopAsync(WindowsServiceRegistration service);
-    Task<string> LoginAsync(WindowsServiceRegistration service, TextWriter output, CancellationToken ct);
 }
 
 internal sealed class WindowsServiceMode(IWindowsModeHost host)
@@ -63,15 +61,15 @@ internal sealed class WindowsServiceMode(IWindowsModeHost host)
         var current = host.Registration;
         if ((current is not null) != enable)
             throw new InvalidOperationException("Windows Service registration did not change as expected. Run 'devtunnelsvc service status'.");
-        await SwitchAsync(previous, current, output, ct);
+        await SwitchAsync(previous, current, output);
     }
 
-    private async Task SwitchAsync(WindowsServiceRegistration? previous, WindowsServiceRegistration? current, TextWriter output, CancellationToken ct)
+    private async Task SwitchAsync(WindowsServiceRegistration? previous, WindowsServiceRegistration? current, TextWriter output)
     {
         // The registration now selects the new pipe. Address the old worker or tray explicitly.
         if (previous is null) await host.StopPersonalAsync();
         else host.CloseDesktop(previous);
-        var signedIn = await host.InstallAndStartAsync(current);
+        await host.InstallAndStartAsync(current);
         if (current is null)
         {
             output.WriteLine("Windows Service removed. The per-user worker and tray are running.");
@@ -79,14 +77,11 @@ internal sealed class WindowsServiceMode(IWindowsModeHost host)
         }
         await host.OpenDesktopAsync(current);
         output.WriteLine("Windows Service enabled. The service and desktop tray are running.");
-        if (signedIn) return;
-        output.WriteLine("Sign in to GitHub for the Windows Service. If interrupted, retry with 'devtunnelsvc login'.");
-        output.WriteLine(await host.LoginAsync(current, output, ct));
+        output.WriteLine("Register a relay for this service with 'devtunnelsvc server add https://HOST'.");
     }
 }
 
-internal sealed class WindowsModeHost(WindowsPlatform platform, Func<WindowsServiceRegistration?> registration,
-    Func<TextWriter, LoginOptions, CancellationToken, Task<GitHubCredential>> login) : IWindowsModeHost
+internal sealed class WindowsModeHost(WindowsPlatform platform, Func<WindowsServiceRegistration?> registration) : IWindowsModeHost
 {
     public WindowsServiceRegistration? Registration => registration();
 
@@ -127,22 +122,15 @@ internal sealed class WindowsModeHost(WindowsPlatform platform, Func<WindowsServ
 
     public void CloseDesktop(WindowsServiceRegistration service) => DesktopExit.Request(service.Instance!.Name);
 
-    public async Task<bool> InstallAndStartAsync(WindowsServiceRegistration? service)
+    public async Task InstallAndStartAsync(WindowsServiceRegistration? service)
     {
-        // Once UAC succeeded, finish the local handoff even if the user cancels sign-in.
+        // Once UAC succeeds, finish the local handoff even if the user cancels.
         await platform.InstallAsync(ServiceLifetime.ApplicationExecutable(), refreshOnly: false, CancellationToken.None);
         var pipe = service is null ? new ControlPipe(Control.PipeName) : service.Instance!.Pipe;
-        var status = await ServiceLifetime.StartAsync(service is null, t => Control.SendAsync(new(LocalStatus.Command), pipe, t),
+        await ServiceLifetime.StartAsync(service is null, t => Control.SendAsync(new("status"), pipe, t),
             platform.LaunchServiceAsync, CancellationToken.None);
-        return LocalStatus.Parse(status).SignedIn;
     }
 
     public Task OpenDesktopAsync(WindowsServiceRegistration service) =>
         WindowsDesktopClient.LaunchAsync(service, InstanceLease.DefaultDirectory, CancellationToken.None);
-
-    public async Task<string> LoginAsync(WindowsServiceRegistration service, TextWriter output, CancellationToken ct)
-    {
-        var grant = await login(output, new(OpenBrowser: true, CopyToClipboard: true), ct);
-        return await platform.SendManagedAsync(new("login", SignIn: grant), service.Instance!.Pipe, ct);
-    }
 }

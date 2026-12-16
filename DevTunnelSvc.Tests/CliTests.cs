@@ -22,6 +22,11 @@ public sealed class CliTests
         Assert.Contains("Usage: devtunnelsvc", output);
         Assert.Contains("--version", output);
         Assert.Contains("unhost <tunnel>:<port>", output);
+        Assert.Contains("relay/SERVER/NAME", output);
+        Assert.Contains("server default", output);
+        Assert.DoesNotContain("regions", output);
+        Assert.DoesNotContain("--protocol", output);
+        Assert.DoesNotContain("user@host", output);
         Assert.DoesNotContain("stop <mapping>", output);
         Assert.DoesNotContain("service install", output);
         Assert.IsEmpty(error);
@@ -49,26 +54,26 @@ public sealed class CliTests
     }
 
     [TestMethod]
-    public async Task RelayHelpDistinguishesTrustedOriginsAndSshOnlyOptions()
+    public async Task RelayHelpExplainsTrustedOriginsAndSignInOptions()
     {
         var add = await Cli.CaptureAsync(["server", "add", "--help"]);
         Assert.Contains("trusted relay https://host", add.Output);
-        Assert.Contains("SSH server port", add.Output);
-        Assert.Contains("OpenSSH private key", add.Output);
+        Assert.DoesNotContain("--port", add.Output);
+        Assert.DoesNotContain("--key", add.Output);
         Assert.Contains("--no-browser", add.Output);
         Assert.Contains("--no-clipboard", add.Output);
         var login = await Cli.CaptureAsync(["login", "--help"]);
         Assert.Contains("HTTPS relay", login.Output);
         Assert.Contains("without opening a browser", login.Output);
         Assert.Contains("clipboard unchanged", login.Output);
-        Assert.Contains("registered server", (await Cli.CaptureAsync(["list", "--help"])).Output);
+        Assert.Contains("registered HTTPS relay", (await Cli.CaptureAsync(["list", "--help"])).Output);
     }
 
     [TestMethod]
     public async Task HostAppKeepsProgramArgumentsOutOfCliParsing()
     {
         Request? request = null;
-        const string target = "blue-tunnel.use2:8022";
+        const string target = "relay/lab/blue-tunnel:8022";
         string[] arguments = ["a b", "", "--help", "@literal", "--", "-t", "session"];
         var executable = Environment.ProcessPath!;
         var result = await Cli.CaptureAsync(["host-app", target, "--mode", "independent", "--", executable, .. arguments],
@@ -92,29 +97,13 @@ public sealed class CliTests
         Assert.Contains("SSH_PORT", help.Output);
         Assert.Contains("authorized_keys", help.Output);
         Assert.Contains("Independent terminal", help.Output);
-        const string mapping = "blue-tunnel.use2:8022:10022";
+        const string mapping = "relay/lab/blue-tunnel:8022:10022";
         var missing = await Cli.CaptureAsync(["host-app", mapping, "--", $"missing-{Guid.NewGuid():N}"]);
         Assert.Contains("PATH", missing.Error);
         var invalid = await Cli.CaptureAsync(["host-app", mapping, "--", Environment.ProcessPath!, "arg\0suffix"]);
         Assert.Contains("arguments", invalid.Error);
-        var port = await Cli.CaptureAsync(["host-app", "blue-tunnel.use2:8022:invalid", "--", Environment.ProcessPath!]);
+        var port = await Cli.CaptureAsync(["host-app", "relay/lab/blue-tunnel:8022:invalid", "--", Environment.ProcessPath!]);
         Assert.Contains("TARGET_PORT", port.Error);
-    }
-
-    [TestMethod]
-    public async Task SshRegistrationAndCreateUseDistinctRequestsAndKeepTheSelectedKey()
-    {
-        var requests = new List<Request>();
-        Task<string> Record(Request r, CancellationToken ct) { requests.Add(r); return Task.FromResult("ok"); }
-        var add = await Cli.CaptureAsync(["server", "add", "lab", "tunnel@[::1]", "--key", "relay.key", "--port", "2222"], Record);
-        Assert.AreEqual(0, add.Code, add.Error);
-        Assert.AreEqual(new SshRegistration("lab", "tunnel@[::1]", 2222, Path.GetFullPath("relay.key")), requests.Single().Registration);
-        Assert.AreNotEqual(0, (await Cli.CaptureAsync(["server", "add", "lab", "tunnel@host", "--no-browser"], Record)).Code);
-        Assert.AreEqual(0, (await Cli.CaptureAsync(["create", "demo", "--server", "lab"], Record)).Code);
-        Assert.AreEqual(new Request("create-ssh", "demo", Server: "lab"), requests[1]);
-        Assert.AreNotEqual(0, (await Cli.CaptureAsync(["create", "--server", "lab", "--region", "euw"], Record)).Code);
-        Assert.AreNotEqual(0, (await Cli.CaptureAsync(["connect", "ssh/lab/..:80"], Record)).Code);
-        Assert.HasCount(2, requests);
     }
 
     [TestMethod]
@@ -139,18 +128,19 @@ public sealed class CliTests
                 return Task.FromResult(saved);
             }
         };
-        List<string> args = ["login"];
+        const string origin = "https://relay.invalid/";
+        List<string> args = ["login", "--server", "lab"];
         if (noBrowser) args.Add("--no-browser");
         if (noClipboard) args.Add("--no-clipboard");
         var code = await Cli.RunAsync([.. args], output, error, (r, _) =>
         {
             requests.Add(r);
-            return Task.FromResult(r.Command == "login" ? "signed in" : "running");
+            return Task.FromResult(r.Command == "relay-origin" ? origin : "signed in");
         }, actions);
         Assert.AreEqual(0, code);
         Assert.HasCount(2, requests);
-        Assert.AreEqual(new Request("status"), requests[0]);
-        Assert.AreEqual(new Request("login", SignIn: saved), requests[1]);
+        Assert.AreEqual(new Request("relay-origin", Server: "lab"), requests[0]);
+        Assert.AreEqual(new Request("relay-login", SignIn: saved, Server: "lab") { RelayOrigin = origin }, requests[1]);
         Assert.Contains("visit GitHub", output.ToString());
         Assert.DoesNotContain("secret", output.ToString());
         Assert.DoesNotContain("private-refresh", output.ToString());
@@ -185,8 +175,14 @@ public sealed class CliTests
     [DataRow("service run")]
     [DataRow("service stop")]
     [DataRow("service --help")]
-    [DataRow("stop host:blue-tunnel.use2")]
+    [DataRow("stop host:relay/lab/blue-tunnel")]
     [DataRow("unhost")]
+    [DataRow("regions")]
+    [DataRow("create web --server lab --region euw")]
+    [DataRow("server add lab https://relay.invalid --key key")]
+    [DataRow("server add lab https://relay.invalid --port 22")]
+    [DataRow("host relay/lab/web:80 --protocol http")]
+    [DataRow("connect relay/lab/web:80 --protocol auto")]
     public async Task RemovedOrMisusedCommandsFailWithoutContactingTheService(string command)
     {
         var result = await Cli.CaptureAsync(command.Split(' '));
@@ -245,8 +241,8 @@ public sealed class CliTests
     }
 
     [TestMethod]
-    [DataRow("host blue-tunnel.use2 --tunnel-port 8080 --target-port 3000")]
-    [DataRow("connect blue-tunnel.use2:8080 --listen-port=5000")]
+    [DataRow("host relay/lab/blue-tunnel --tunnel-port 8080 --target-port 3000")]
+    [DataRow("connect relay/lab/blue-tunnel:8080 --listen-port=5000")]
     public async Task RemovedPortOptionsPointToTheMappingSyntax(string command)
     {
         using var errors = new StringWriter();
@@ -255,45 +251,40 @@ public sealed class CliTests
     }
 
     [TestMethod]
-    [DataRow("host", "blue-tunnel.use2:8422", 8422)]
-    [DataRow("host", "blue-tunnel.use2:8422:22", 22)]
-    [DataRow("connect", "blue-tunnel.use2:8422", 8422)]
-    [DataRow("connect", "blue-tunnel.use2:8422:18422", 18422)]
+    [DataRow("host", "relay/lab/blue-tunnel:8422", 8422)]
+    [DataRow("host", "relay/lab/blue-tunnel:8422:22", 22)]
+    [DataRow("connect", "relay/lab/blue-tunnel:8422", 8422)]
+    [DataRow("connect", "relay/lab/blue-tunnel:8422:18422", 18422)]
     public Task MappingsNameTheTunnelPortAndOptionallyTheLocalPort(string command, string mapping, int localPort) =>
-        AssertSendsAsync([command, mapping], new(command, "blue-tunnel.use2", 8422, localPort));
+        AssertSendsAsync([command, mapping], new(command, "relay/lab/blue-tunnel", 8422, localPort));
 
     [TestMethod]
-    [DataRow("host", "blue-tunnel.use2", "Expected TUNNEL:PORT[:TARGET_PORT]")]
-    [DataRow("connect", "blue-tunnel.use2:8080:5000:1", "Expected TUNNEL:PORT[:LISTEN_PORT]")]
-    [DataRow("host", "blue-tunnel.use2:ssh", "Expected TUNNEL:PORT[:TARGET_PORT]")]
-    [DataRow("connect", "blue-tunnel.use2:8080:-5000", "Expected TUNNEL:PORT[:LISTEN_PORT]")]
-    [DataRow("host", "blue-tunnel.use2:8080:70000", "between 1 and 65535")]
-    [DataRow("connect", "blue-tunnel:8080", "tunnel ID and cluster")]
+    [DataRow("host", "relay/lab/blue-tunnel", "Expected TUNNEL:PORT[:TARGET_PORT]")]
+    [DataRow("connect", "relay/lab/blue-tunnel:8080:5000:1", "Expected TUNNEL:PORT[:LISTEN_PORT]")]
+    [DataRow("host", "relay/lab/blue-tunnel:ssh", "Expected TUNNEL:PORT[:TARGET_PORT]")]
+    [DataRow("connect", "relay/lab/blue-tunnel:8080:-5000", "Expected TUNNEL:PORT[:LISTEN_PORT]")]
+    [DataRow("host", "relay/lab/blue-tunnel:8080:70000", "between 1 and 65535")]
+    [DataRow("connect", "web:0", "between 1 and 65535")]
+    [DataRow("host", "blue-tunnel.use2:8080", "relay/SERVER/NAME")]
+    [DataRow("connect", "ssh/lab/web:8080", "relay/SERVER/NAME")]
+    [DataRow("delete", "blue-tunnel.use2", "relay/SERVER/NAME")]
+    [DataRow("unhost", "ssh/lab/web:8080", "relay/SERVER/NAME")]
+    [DataRow("disconnect", "connect:blue-tunnel.use2:8080", "relay/SERVER/NAME")]
     public async Task MalformedMappingsFailBeforeSendingARequest(string command, string mapping, string error)
     {
         var result = await Cli.CaptureAsync([command, mapping]);
         Assert.AreEqual(1, result.Code);
         Assert.Contains(error, result.Error);
+        Assert.IsEmpty(result.Output);
     }
 
     [TestMethod]
-    [DataRow("unhost", "blue-tunnel.use2:8080", "unhost", "host:blue-tunnel.use2:8080")]
-    [DataRow("unhost", "host:blue-tunnel.use2:8080", "unhost", "host:blue-tunnel.use2:8080")]
-    [DataRow("disconnect", "blue-tunnel.use2:8080", "disconnect-tunnel-port", "connect:blue-tunnel.use2:8080")]
-    [DataRow("unhost", "connect:blue-tunnel.use2:8080", "unhost", "connect:blue-tunnel.use2:8080")]
+    [DataRow("unhost", "relay/lab/blue-tunnel:8080", "unhost", "host:relay/lab/blue-tunnel:8080")]
+    [DataRow("unhost", "host:relay/lab/blue-tunnel:8080", "unhost", "host:relay/lab/blue-tunnel:8080")]
+    [DataRow("disconnect", "relay/lab/blue-tunnel:8080", "disconnect-tunnel-port", "connect:relay/lab/blue-tunnel:8080")]
+    [DataRow("unhost", "connect:relay/lab/blue-tunnel:8080", "unhost", "connect:relay/lab/blue-tunnel:8080")]
     public Task RemovalCommandsAddTheirMappingPrefixWhenOmitted(string command, string mapping, string request, string name) =>
         AssertSendsAsync([command, mapping], new(request, name));
-
-    [TestMethod]
-    [DataRow(null, "host", null)]
-    [DataRow("auto", "host-with-protocol", "auto")]
-    [DataRow("HTTPS", "host-with-protocol", "https")]
-    public async Task OnlyAnExplicitPortProtocolRequiresAProtocolAwareService(string? option, string operation, string? expected)
-    {
-        List<string> args = ["host", "blue-tunnel.use2:443:8443"];
-        if (option is not null) args.AddRange(["--protocol", option]);
-        await AssertSendsAsync([.. args], new(operation, "blue-tunnel.use2", 443, 8443, PortProtocol: expected));
-    }
 
     // The command sends exactly the expected request and prints the service's reply.
     private static async Task AssertSendsAsync(string[] args, Request expected)
@@ -308,46 +299,25 @@ public sealed class CliTests
     }
 
     [TestMethod]
-    [DataRow("host", "tcp", "Unsupported port protocol")]
-    [DataRow("connect", "http", "--protocol")]
-    public async Task InapplicableProtocolsFailBeforeSendingARequest(string command, string protocol, string error)
-    {
-        var result = await Cli.CaptureAsync([command, "blue-tunnel.use2:22:9422", "--protocol", protocol]);
-        Assert.AreNotEqual(0, result.Code);
-        Assert.Contains(error, result.Error);
-        Assert.IsEmpty(result.Output);
-    }
-
-    [TestMethod]
     public async Task DeletePassesOnlyTheNamedTunnelToTheRunningService()
     {
         Request? received = null;
         using var output = new StringWriter();
-        Assert.AreEqual(0, await Cli.RunAsync(["delete", "blue-tunnel.use2"], output, TextWriter.Null, (r, _) =>
+        Assert.AreEqual(0, await Cli.RunAsync(["delete", "relay/lab/blue-tunnel"], output, TextWriter.Null, (r, _) =>
         { received = r; return Task.FromResult("deleted"); }));
-        Assert.AreEqual(new Request("delete", "blue-tunnel.use2"), received);
+        Assert.AreEqual(new Request("delete", "relay/lab/blue-tunnel"), received);
         Assert.Contains("deleted", output.ToString());
     }
 
     [TestMethod]
-    public async Task CreateOnlyUsesTheNewWireCommandWhenAnIdIsRequested()
+    public async Task RelayCatalogCommandsKeepTheSelectedAliasAndOptionalName()
     {
-        List<Request> requests = [];
-        Task<string> Record(Request request, CancellationToken _) { requests.Add(request); return Task.FromResult("created"); }
-        string[][] commands = [["create"], ["create", "--region", "euw"], ["create", "build-vm"], ["create", "--region", "euw", "lab-host"]];
-        foreach (var command in commands)
-        {
-            var result = await Cli.CaptureAsync(command, Record);
-            Assert.AreEqual(0, result.Code, result.Error);
-            Assert.AreEqual("created" + Environment.NewLine, result.Output);
-        }
-        CollectionAssert.AreEqual(new Request[] { new("create"), new("create-in-region", Region: "euw"),
-            new("create-with-id", "build-vm"), new("create-with-id", "lab-host", Region: "euw") }, requests);
-        using var help = new StringWriter();
-        Assert.AreEqual(0, await Cli.RunAsync(["create", "--help"], help, TextWriter.Null, Record));
-        Assert.Contains("instead of the recommended one", help.ToString());
-        Assert.Contains("tunnel-id", help.ToString());
-        Assert.HasCount(commands.Length, requests);
+        await AssertSendsAsync(["create"], new("relay-create"));
+        await AssertSendsAsync(["create", "web"], new("relay-create", "web"));
+        await AssertSendsAsync(["create", "--server", "lab"], new("relay-create", Server: "lab"));
+        await AssertSendsAsync(["create", "web", "--server", "lab"], new("relay-create", "web", Server: "lab"));
+        await AssertSendsAsync(["list", "--server", "other"], new("relay-list", Server: "other"));
+        await AssertSendsAsync(["list"], new("relay-list"));
     }
 
     [TestMethod]
@@ -356,9 +326,9 @@ public sealed class CliTests
     [DataRow("Bad/Id")]
     public async Task InvalidCustomIdFailsBeforeContactingTheService(string id)
     {
-        var result = await Cli.CaptureAsync(["create", id]);
+        var result = await Cli.CaptureAsync(["create", id, "--server", "lab"]);
         Assert.AreNotEqual(0, result.Code);
-        Assert.Contains("tunnel ID", result.Error);
+        Assert.Contains("lowercase", result.Error);
         Assert.IsEmpty(result.Output);
     }
 }
@@ -367,7 +337,7 @@ public sealed class CliTests
 internal static class Cli
 {
 #if WINDOWS
-    internal static readonly WindowsPlatform Interactive = new(() => null, _ => throw new AssertFailedException("Unexpected launch."), () => []);
+    internal static readonly WindowsPlatform Interactive = new(() => null, _ => throw new AssertFailedException("Unexpected launch."));
     internal static readonly CredentialProtection Credentials = Interactive.Credentials;
 #else
     internal static readonly CredentialProtection Credentials = new LinuxPlatform("unused", "unused", (_, _) => throw new AssertFailedException("Unexpected systemctl.")).Credentials;

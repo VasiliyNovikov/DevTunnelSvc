@@ -1,6 +1,5 @@
 using System.IO.Pipes;
 using DevTunnelSvc.Service;
-using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Apps;
 
@@ -25,7 +24,11 @@ internal sealed class AppLink(NamedPipeClientStream control, ControlPipe name, s
         try { await control.WriteAsync(channel.ToByteArray(), ct); }
         finally { writing.Release(); }
         using var ssh = await AppElevation.OpenAsync(name.Child("-" + channel.ToString("N")), ct);
-        await StreamBridge.CopyAsync(client, ssh, ct);
+        using var ending = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task[] copies = [client.CopyToAsync(ssh, ending.Token), ssh.CopyToAsync(client, ending.Token)];
+        await Task.WhenAny(copies);
+        await ending.CancelAsync();
+        await Task.WhenAll(copies).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
     public async ValueTask DisposeAsync()

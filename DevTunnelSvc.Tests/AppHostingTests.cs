@@ -22,13 +22,6 @@ public sealed partial class ServiceTests
     private AppAccess Access(bool managed = false) => new(stateDirectory.FullName, new(stateDirectory.FullName, managed), Cli.Credentials);
     private static CancellationTokenSource AppDeadline(int seconds = 15) => new(TimeSpan.FromSeconds(seconds));
 
-    private TunnelService AppService(RelayServers? relays = null, bool managed = false, bool fail = false, AppElevation? elevation = null)
-    {
-        var providers = new TunnelProviders(fail ? new TestBackend { Fail = true } : backend, () => credential.IsSignedIn,
-            new(stateDirectory.FullName), _ => backend, relays, Access(managed), elevation);
-        return new(providers, credential, mappings, RecordEvent);
-    }
-
     private string AuthorizeTestKey()
     {
         var key = Path.Combine(stateDirectory.FullName, "identity.pem");
@@ -48,22 +41,25 @@ public sealed partial class ServiceTests
         return known;
     }
 
-    private static Task<SshClient> LoginAsync(int port, string identity, string known, CancellationToken ct, string user = "app") =>
-        SshFileIdentity.WithKeyAsync(identity, async key =>
+    private sealed class TestIdentity(RSA rsa) : PrivateKeyCredential(_ => ValueTask.FromResult(new Key(rsa)), "terminal-test");
+
+    private static async Task<SshClient> LoginAsync(int port, string identity, string known, CancellationToken ct, string user = "app")
+    {
+        using var rsa = RSA.Create();
+        rsa.ImportFromPem(await File.ReadAllTextAsync(identity, ct));
+        var client = new SshClient(new SshClientSettings
         {
-            var client = new SshClient(new SshClientSettings
-            {
-                HostName = "127.0.0.1",
-                UserName = user,
-                Port = port,
-                Credentials = [key],
-                GlobalKnownHostsFilePaths = [],
-                UserKnownHostsFilePaths = [known],
-                AutoConnect = false
-            });
-            try { await client.ConnectAsync(ct); return client; }
-            catch { client.Dispose(); throw; }
-        }, ct);
+            HostName = "127.0.0.1",
+            UserName = user,
+            Port = port,
+            Credentials = [new TestIdentity(rsa)],
+            GlobalKnownHostsFilePaths = [],
+            UserKnownHostsFilePaths = [known],
+            AutoConnect = false
+        });
+        try { await client.ConnectAsync(ct); return client; }
+        catch { client.Dispose(); throw; }
+    }
 
     private static string[] InteractiveProgram => OperatingSystem.IsWindows()
         ? [Path.Combine(Environment.SystemDirectory, "choice.exe"), "/C", "AB", "/N", "/M", "Select"]
@@ -91,12 +87,9 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
-    public async Task HostAppGivesConcurrentSshClientsIndependentTerminalsThroughTheRelay()
+    public Task HostAppGivesConcurrentSshClientsIndependentTerminalsThroughTheRelay() => WithRelayServiceAsync(async (relay, _, service) =>
     {
         var identity = AuthorizeTestKey();
-        await using var relay = await LoopbackRelay.StartAsync();
-        await using var registered = OpenRelays(relay);
-        await using var service = AppService(registered);
         await RegisterAsync(service, relay);
         var ct = relay.Token;
         const string tunnel = "relay/lab/terminal:8022";
@@ -121,13 +114,13 @@ public sealed partial class ServiceTests
             await FinishAsync(a, "a", 1, ct);
             Assert.IsFalse(b.ExecutionAborted.IsCancellationRequested);
             await FinishAsync(b, "b", 2, ct);
-            await pipe.SendAsync(Request.RemoveMapping(true, tunnel));
+            await pipe.SendAsync(Request.RemoveMapping(true, $"host:{tunnel}"));
             Assert.IsFalse(mappings.Read().Single().Host);
             Assert.DoesNotContain("SSH app", await pipe.SendAsync(new("status")));
             AssertPortFree(port);
         }
         finally { await pipe.StopAsync(server); }
-    }
+    });
 
     private static async Task FinishAsync(RemoteProcess app, string answer, int code, CancellationToken ct)
     {
@@ -174,24 +167,23 @@ public sealed partial class ServiceTests
         var identity = AuthorizeTestKey();
         var port = appPorts.Reserve();
         string known;
-        await using (var service = AppService())
+        await using (var service = CreateService(backend))
         {
             known = await PublishAppAsync(service, port, ct);
             var registered = backend.Sessions.Single().Map;
             Assert.IsNull(registered.App);
-            Assert.AreEqual("auto", registered.PortProtocol);
             Assert.AreEqual(port, registered.LocalPort);
             CollectionAssert.AreEqual(InteractiveProgram[1..], mappings.Read().Single().App!.Arguments);
         }
         AssertPortFree(port);
         var ready = NextEvent("Restored host mapping.");
-        await using var restored = AppService();
+        await using var restored = CreateService(backend);
         await ready.WaitAsync(ct);
         using var client = await LoginAsync(port, identity, known, ct);
         using var terminal = await StartTerminalAsync(client, ct);
         var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var observe = terminal.ExecutionAborted.Register(() => aborted.TrySetResult());
-        await restored.ExecuteAsync(Request.RemoveMapping(host: true, "blue-tunnel.use2:8080"), ct).WaitAsync(ct);
+        await restored.ExecuteAsync(Request.RemoveMapping(host: true, "host:relay/lab/blue-tunnel:8080"), ct).WaitAsync(ct);
         await aborted.Task.WaitAsync(ct);
         Assert.IsTrue(backend.Sessions.All(session => session.Disposed));
         Assert.IsEmpty(mappings.Read());
@@ -203,7 +195,7 @@ public sealed partial class ServiceTests
     {
         using var limit = AppDeadline();
         var ct = limit.Token;
-        await using var service = AppService();
+        await using var service = CreateService(backend);
         var (port, identity, known) = await PrepareAppAsync(service, ct);
         async Task DeniedAsync(Func<SshClient, Task> request)
         {
@@ -226,12 +218,11 @@ public sealed partial class ServiceTests
         var port = appPorts.Reserve();
         var request = AppRequest(port);
         var ct = CancellationToken.None;
-        await credential.ReplaceAsync(new("fixture"), ct);
-        await using var service = AppService();
+        await using var service = await SignedInServiceAsync("fixture");
         var missing = await Assert.ThrowsExactlyAsync<FileNotFoundException>(() => service.ExecuteAsync(request, ct));
         Assert.Contains("authorized_keys", missing.Message);
         AuthorizeTestKey();
-        await using var managed = AppService(managed: true);
+        await using var managed = CreateService(backend, managed: true);
         var wrongIdentity = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => managed.ExecuteAsync(request, ct));
         Assert.Contains("per-user service", wrongIdentity.Message);
         using (var occupied = new TcpListener(IPAddress.Loopback, port))
@@ -239,8 +230,8 @@ public sealed partial class ServiceTests
             occupied.Start();
             await Assert.ThrowsExactlyAsync<SocketException>(() => service.ExecuteAsync(request, ct));
         }
-        await using var failed = AppService(fail: true);
-        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => failed.ExecuteAsync(request, ct));
+        backend.Fail = true;
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(request, ct));
         AssertNoMappings(backend);
         AssertPortFree(port);
     }
@@ -248,7 +239,7 @@ public sealed partial class ServiceTests
     [TestMethod]
     public async Task AppRegistrationRequiresLocalAbsolutePathsAndAValidArgumentVector()
     {
-        await using var service = AppService();
+        await using var service = CreateService(backend);
         var request = AppRequest(appPorts.Reserve());
         var app = request.App!;
         async Task RejectAsync(HostedApp? invalid, string reason)
@@ -274,8 +265,7 @@ public sealed partial class ServiceTests
         var ct = deadline.Token;
         var request = AppRequest(appPorts.Reserve());
         var absent = Path.Combine(stateDirectory.FullName, "absent.exe");
-        await using var service = AppService();
-        await SignInAsync(service, "test", ct);
+        await using var service = await SignedInServiceAsync("test");
         AuthorizeTestKey();
         Task Publish(HostedApp app) => service.ExecuteAsync(request with { App = app }, ct);
         var configured = request.App!;
@@ -420,7 +410,7 @@ public sealed partial class ServiceTests
         if (!OperatingSystem.IsLinux()) return;
         using var deadline = AppDeadline();
         var token = deadline.Token;
-        await using var service = AppService();
+        await using var service = CreateService(backend);
         var (port, identity, hosts) = await PrepareAppAsync(service, token, "printenv", "TERM");
         using var client = await LoginAsync(port, identity, hosts, token);
         using var app = await client.ExecuteShellAsync(new ExecuteOptions { AllocateTerminal = true, TerminalType = "vt100" }, token);
@@ -433,7 +423,7 @@ public sealed partial class ServiceTests
     public async Task AppBoundsPendingSshLoginsAndReclaimsTheirSlots()
     {
         using var deadline = AppDeadline();
-        await using var service = AppService();
+        await using var service = CreateService(backend);
         var token = deadline.Token;
         var (port, key, hosts) = await PrepareAppAsync(service, token);
         var pending = new List<TcpClient>();
@@ -465,7 +455,7 @@ public sealed partial class ServiceTests
     [TestMethod]
     public async Task AppReportsTerminationOfTheSelectedPty()
     {
-        await using var service = AppService();
+        await using var service = CreateService(backend);
         using var limit = AppDeadline();
         var ct = limit.Token;
         var (port, key, hosts) = await PrepareAppAsync(service, ct);
@@ -524,7 +514,7 @@ public sealed partial class ServiceTests
     public async Task AppExitLetsTheClientFinishTheSshExchangeWithoutOpeningAnotherTerminal()
     {
         using var deadline = AppDeadline();
-        await using var worker = AppService();
+        await using var worker = CreateService(backend);
         var (port, key, known) = await PrepareAppAsync(worker, deadline.Token);
         using var peer = await LoginAsync(port, key, known, deadline.Token);
         using var app = await StartTerminalAsync(peer, deadline.Token);
@@ -544,7 +534,7 @@ public sealed partial class ServiceTests
         await LoopbackSshd.KeygenAsync(identity, "ed25519", ct);
         File.Copy(identity + ".pub", AuthorizedKeys);
         var port = appPorts.Reserve();
-        await using var service = AppService();
+        await using var service = CreateService(backend);
         var hosts = await PublishAppAsync(service, port, ct, "tty");
         var info = new ProcessStartInfo("ssh", (string[])["-F", "none", "-tt", "-o", "IdentityAgent=none",
             "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -564,7 +554,7 @@ public sealed partial class ServiceTests
         using var limit = AppDeadline(25);
         var ct = limit.Token;
         var socket = Path.Combine(stateDirectory.FullName, "tmux");
-        await using var service = AppService();
+        await using var service = CreateService(backend);
         var (port, key, hosts) = await PrepareAppAsync(service, ct, "tmux", "-S", socket, "-f", "/dev/null",
             "new-session", "-A", "-s", "together", "/usr/bin/cat");
         using var one = await LoginAsync(port, key, hosts, ct);

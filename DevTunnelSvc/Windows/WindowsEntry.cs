@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using DevTunnelSvc.Auth;
+using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 
@@ -27,8 +28,7 @@ internal sealed class WindowsEntry(HttpClient http, Func<WindowsServiceRegistrat
 
     private async Task<int> DispatchAsync(string[] args)
     {
-        var platform = new WindowsPlatform(registration, _ => WindowsPlatform.LaunchAsync(ServiceLifetime.ApplicationExecutable(), i => Process.Start(i)!.Dispose()),
-            () => new MappingFile(InstanceLease.DefaultDirectory).Read())
+        var platform = new WindowsPlatform(registration, _ => WindowsPlatform.LaunchAsync(ServiceLifetime.ApplicationExecutable(), i => Process.Start(i)!.Dispose()))
         { ManagedUpdate = RunUpdateAsync, AppElevation = WindowsAppBroker.Client() };
         if (ManagedServiceCommands.Matches(args))
             return await ManagedServiceCommands.InvokeAsync(args, http, platform.Credentials);
@@ -36,7 +36,7 @@ internal sealed class WindowsEntry(HttpClient http, Func<WindowsServiceRegistrat
         if (ShouldCatchUp(args) && await CatchUpAndDispatchAsync(args) is { } code) return code;
         return await app.RunAsync(args, (name, log, queries, stopped) => new TrayIcon(name, log, queries, stopped, app.RequireSingleFileUpdate),
             [TrayUpdateUI.Command((pid, selected, tag, tray, ct) => TrayUpdateAsync(app, pid, selected, tag, tray, ct)),
-                .. WindowsDesktopCommands.Create(platform, registration, app, (tag, ct) => Client(RequireManaged()).CatchUpAsync(tag, ct))]);
+                .. WindowsDesktopCommands.Create(platform, registration, (tag, ct) => Client(RequireManaged()).CatchUpAsync(tag, ct))]);
     }
 
     private async Task<int?> CatchUpAndDispatchAsync(string[] args)
@@ -50,7 +50,7 @@ internal sealed class WindowsEntry(HttpClient http, Func<WindowsServiceRegistrat
     }
 
     private static bool ShouldCatchUp(string[] args) => args is ["start" or "status" or "login" or "logout" or "tray" or "host" or "connect" or
-        "auto-update" or "disconnect" or "unhost" or "list" or "regions" or "create" or "delete" or "server", ..] && !args.Contains("--help", StringComparer.Ordinal);
+        "auto-update" or "disconnect" or "unhost" or "list" or "create" or "delete" or "server", ..] && !args.Contains("--help", StringComparer.Ordinal);
 
     private Task<string> RunUpdateAsync(UpdateOptions options, CancellationToken ct) =>
         Client(RequireManaged()).CliAsync(options, ct);
@@ -80,7 +80,7 @@ internal static class ManagedServiceCommands
     internal static async Task<int> InvokeAsync(string[] args, HttpClient http, CredentialProtection credentials)
     {
         var managed = ManagedInstance.ForService(args[1]);
-        if (args is ["__managed-scm", _]) return ManagedServiceHost.Dispatch(managed, http, credentials);
+        if (args is ["__managed-scm", _]) return ManagedServiceHost.Dispatch(managed, http, credentials, RelayTransport.CreateClient);
         if (args is [ManagedMaintenance.ControlCommand, _, var operation]) await ControlServiceAsync(managed, operation);
         else await RunMaintenanceAsync(new ManagedMaintenance(managed, http, ServiceLifetime.ApplicationExecutable()), args);
         return 0;

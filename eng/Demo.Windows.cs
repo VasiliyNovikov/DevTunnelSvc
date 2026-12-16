@@ -20,8 +20,8 @@ return await new DemoState(args is ["--scenario", var scenario] ? scenario : "no
 
 internal sealed class DemoState(string scenario)
 {
-    internal const string Web = "atlas-web.use2";
-    private const string Api = "demo-api.euw", Tools = "lab-tools.use2";
+    internal const string Web = "relay/demo/atlas-web";
+    private const string Api = "relay/demo/demo-api", Tools = "relay/demo/lab-tools";
     private readonly string pipe = $"DevTunnelSvc-demo-{Guid.NewGuid():N}";
     private readonly List<LocalMappingStatus> mappings = [new(true, Web, 8080, 3000, "Connected"), new(false, Api, 443, 5443, "Connected"),
         new(false, Tools, 22, 8422, "Restoring")];

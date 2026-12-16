@@ -29,7 +29,7 @@ internal sealed class AppTunnel : ILiveTunnel
     public Task ConnectionLost => route.ConnectionLost;
     public Task ReconnectAsync(CancellationToken ct) => route.ReconnectAsync(ct);
 
-    internal static async Task<ILiveTunnel> OpenAsync(Mapping map, ITunnelProvider provider,
+    internal static async Task<ILiveTunnel> OpenAsync(Mapping map, Func<Mapping, CancellationToken, Task<ILiveTunnel>> publish,
         IAppEndpoint endpoint, Action<string> writeEvent, CancellationToken ct)
     {
         var listener = new TcpListener(IPAddress.Loopback, map.LocalPort);
@@ -38,7 +38,7 @@ internal sealed class AppTunnel : ILiveTunnel
             // Reserve the exact target before publishing, and keep it reserved through relay reconnects.
             listener.ExclusiveAddressUse = true;
             listener.Start();
-            var route = await provider.OpenAsync(map, ct);
+            var route = await publish(map, ct);
             return new AppTunnel(route, listener, endpoint, writeEvent);
         }
         catch

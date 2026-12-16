@@ -6,7 +6,7 @@ using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.RelayClient;
 
-internal sealed class RelayListener : IForward
+internal sealed class RelayListener : IAsyncDisposable
 {
     private readonly CancellationTokenSource closing = new();
     public Task Lost { get; }
@@ -14,7 +14,7 @@ internal sealed class RelayListener : IForward
     private RelayListener(RelayTransport relay, TcpListener listener, WebSocket subscription, string path) =>
         Lost = RunAsync(relay, listener, subscription, path);
 
-    internal static async Task<IForward> StartAsync(RelayTransport relay, Mapping map, CancellationToken ct)
+    internal static async Task<RelayListener> StartAsync(RelayTransport relay, Mapping map, CancellationToken ct)
     {
         var path = FormattableString.Invariant($"{RelayApi.Tunnels}/{map.Tunnel.Id}/ports/{map.TunnelPort}");
         var subscription = await relay.OpenAsync($"{path}/listen", ct);

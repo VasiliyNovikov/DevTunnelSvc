@@ -5,10 +5,10 @@ using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
 
-internal sealed record LocalStatus(bool SignedIn, LocalMappingStatus[] Mappings, bool HasSshServers = false, bool HasRelays = false)
+internal sealed record LocalStatus(bool SignedIn, LocalMappingStatus[] Mappings, bool HasRelays = false)
 {
     internal const string Command = "status-details";
-    [JsonIgnore] internal bool CanList => SignedIn || HasSshServers || HasRelays;
+    [JsonIgnore] internal bool CanList => SignedIn || HasRelays;
 
     internal static LocalStatus Parse(string message)
     {

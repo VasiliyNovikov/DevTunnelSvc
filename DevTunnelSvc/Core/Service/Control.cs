@@ -19,23 +19,21 @@ internal abstract record AppSelection
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? ApprovalId { get; init; }
 
-    protected Mapping CreateMapping(string kind, string? tunnel, int tunnelPort, int localPort, string? protocol)
+    protected Mapping CreateMapping(string kind, string? tunnel, int tunnelPort, int localPort)
     {
-        var map = Mapping.Create(kind != "connect", tunnel, tunnelPort, localPort, protocol);
+        var map = Mapping.Create(kind != "connect", tunnel, tunnelPort, localPort);
         return kind switch
         {
             "host-elevated-app" when App is null => map.WithApproval(ApprovalId),
             "host-app" when ApprovalId is null => map.WithApp(App),
-            _ when App is null && ApprovalId is null && kind is "host" or "host-with-protocol" or "connect" => map,
+            _ when App is null && ApprovalId is null && kind is "host" or "connect" => map,
             _ => throw new ArgumentException("Invalid app hosting request.")
         };
     }
 }
 
 internal sealed record Request(string Command, string? Tunnel = null, int TunnelPort = 0, int LocalPort = 0,
-    GitHubCredential? SignIn = null, int Version = Control.ProtocolVersion, int? ServicePid = null, string? Region = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SavedMapping[]? Import = null,
+    GitHubCredential? SignIn = null, int Version = Control.ProtocolVersion, int? ServicePid = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Server = null) : AppSelection
 {
     internal void RequireCompatible()
@@ -44,22 +42,14 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
     }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public SshRegistration? Registration { get; init; }
-
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RelayOrigin { get; init; }
 
-    internal Mapping OpenMapping()
-    {
-        if (Command == "host-with-protocol" && PortProtocol is null) throw new ArgumentException("Missing port protocol.");
-        return CreateMapping(Command, Tunnel, TunnelPort, LocalPort, PortProtocol);
-    }
+    internal Mapping OpenMapping() => CreateMapping(Command, Tunnel, TunnelPort, LocalPort);
 
     // Older services identified clients by listen port. Never let one disconnect the wrong mapping.
-    internal static Request RemoveMapping(bool host, string reference) =>
-        new(host ? "unhost" : "disconnect-tunnel-port", Mapping.NameOf(host, reference));
+    internal static Request RemoveMapping(bool host, string mappingName) =>
+        new(host ? "unhost" : "disconnect-tunnel-port", mappingName);
 }
-internal sealed record SshRegistration(string Name, string Destination, int Port, string? Key);
 internal sealed record Reply(bool Success, string Message, int Version = Control.ProtocolVersion);
 
 [JsonSerializable(typeof(Request))]

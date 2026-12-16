@@ -40,8 +40,36 @@ public sealed partial class RelayTests
         return caller;
     }
 
-    private static Task VerifyAsync(TcpListener app, Mapping listener, CancellationToken ct) =>
-        ForwardingTests.ReachAppAsync(app, listener.LocalPort, ct);
+    private static async Task VerifyAsync(TcpListener app, Mapping listener, CancellationToken ct)
+    {
+        using var caller = await CallAsync(listener, ct);
+        using var target = await app.AcceptTcpClientAsync(ct);
+        await RoundTripAsync(caller.GetStream(), target.GetStream(), ct);
+    }
+
+    internal static async Task RoundTripAsync(Stream caller, Stream app, CancellationToken ct)
+    {
+        byte[] buffer = new byte[3];
+        await caller.WriteAsync("tcp"u8.ToArray(), ct);
+        await app.ReadExactlyAsync(buffer, ct);
+        CollectionAssert.AreEqual("tcp"u8.ToArray(), buffer);
+        await app.WriteAsync("ack"u8.ToArray(), ct);
+        await caller.ReadExactlyAsync(buffer, ct);
+        CollectionAssert.AreEqual("ack"u8.ToArray(), buffer);
+    }
+
+    [TestMethod]
+    public void ParallelFixturesCannotClaimAPortBetweenListenerRestarts()
+    {
+        using var ports = new TestPorts();
+        using var other = new TestPorts();
+        var port = ports.Reserve();
+        using var listener = new TcpListener(IPAddress.Loopback, port);
+        listener.Start();
+        listener.Stop();
+        Assert.ThrowsExactly<SocketException>(() => other.Reserve(port));
+        listener.Start();
+    }
 
     [TestMethod]
     public async Task FailedTargetClosesOnlyThatTcpConnectionAndReportsNoPrivateData()
@@ -173,7 +201,7 @@ public sealed partial class RelayTests
         await using var listener = await (await relay.MachineAsync()).OpenAsync(local, ct);
         using var caller = await CallAsync(local, ct);
         using var peer = await target.AcceptTcpClientAsync(ct);
-        await ForwardingTests.RoundTripAsync(caller.GetStream(), peer.GetStream(), ct);
+        await RoundTripAsync(caller.GetStream(), peer.GetStream(), ct);
         Assert.IsTrue(provider.ForceFlush());
         Assert.AreEqual(1L, snapshot.Values["relay.tunnels.hosted"]);
         Assert.AreEqual(1L, snapshot.Values["relay.ports.published"]);
@@ -274,7 +302,7 @@ public sealed partial class RelayTests
         relay.Clock.Advance(TimeSpan.FromMinutes(13));
         await relay.UntilAsync(() => relay.Sessions.Find(initial) is null);
         relay.Clock.Advance(TimeSpan.FromMinutes(3));
-        await ForwardingTests.RoundTripAsync(caller.GetStream(), peer.GetStream(), ct);
+        await RoundTripAsync(caller.GetStream(), peer.GetStream(), ct);
         await VerifyAsync(app, map, ct);
         relay.RejectGitHub = true;
         relay.Clock.Advance(TimeSpan.FromMinutes(16));
@@ -291,23 +319,23 @@ public sealed partial class RelayTests
         var first = await relay.MachineAsync();
         var second = await relay.MachineAsync("other");
         var sameUser = await relay.MachineAsync();
-        Assert.AreEqual(Tunnel, await first.CreateAsync("web", null, ct));
+        Assert.AreEqual(Tunnel, await first.CreateAsync("web", ct));
         var pending = (await sameUser.ListAsync(ct)).Single();
         Assert.AreEqual(0UL, pending.HostConnections);
         Assert.IsNotNull(pending.Expiration);
         Assert.IsEmpty(await second.ListAsync(ct));
         Assert.IsFalse(await second.DeleteAsync(TunnelKey.Parse(Tunnel), ct));
-        Assert.AreEqual(Tunnel, await second.CreateAsync("web", null, ct));
+        Assert.AreEqual(Tunnel, await second.CreateAsync("web", ct));
         var mapping = Mapping.Create(true, Tunnel, 8080, 3000);
         await using var live = await first.OpenAsync(mapping, ct);
-        Assert.Contains("already exists", (await Assert.ThrowsAsync<RelayRequestException>(() => first.CreateAsync("web", null, ct))).Message);
+        Assert.Contains("already exists", (await Assert.ThrowsAsync<RelayRequestException>(() => first.CreateAsync("web", ct))).Message);
         Assert.Contains("active host", (await Assert.ThrowsAsync<HttpRequestException>(() => sameUser.OpenAsync(mapping, ct))).Message);
         Assert.Contains("not found", (await Assert.ThrowsAsync<HttpRequestException>(() => second.OpenAsync(Client(relay), ct))).Message);
         await Assert.ThrowsAsync<HttpRequestException>(() => first.DeleteAsync(mapping.Tunnel, ct));
         Assert.IsTrue(await second.DeleteAsync(mapping.Tunnel, ct));
         await live.DisposeAsync();
         Assert.IsTrue(await first.DeleteAsync(mapping.Tunnel, ct));
-        await second.CreateAsync(null, null, ct);
+        await second.CreateAsync(null, ct);
         relay.Clock.Advance(TimeSpan.FromMinutes(16));
         await relay.UntilAsync(() => relay.Registry.List(73).Length == 0);
     }
@@ -337,7 +365,7 @@ public sealed partial class RelayTests
         var ct = relay.Token;
         // Both synthetic accounts have the same login. Only the numeric ID is authoritative.
         var allowed = await relay.MachineAsync("other");
-        Assert.AreEqual(Tunnel, await allowed.CreateAsync("web", null, ct));
+        Assert.AreEqual(Tunnel, await allowed.CreateAsync("web", ct));
         var denied = await Assert.ThrowsExactlyAsync<RelayRequestException>(() => relay.MachineAsync());
         Assert.AreEqual(HttpStatusCode.Forbidden, denied.StatusCode);
 
@@ -523,7 +551,7 @@ public sealed partial class RelayTests
         var registry = relay.Registry;
         Assert.Contains("lowercase", Assert.ThrowsExactly<RelayError>(() => registry.Allocate(42, "../invalid", false)).Message);
         for (var n = 0; n < 64; n++) registry.Allocate(42, $"job-{n}", false);
-        var full = await Assert.ThrowsExactlyAsync<RelayRequestException>(() => first.CreateAsync("extra", null, relay.Token));
+        var full = await Assert.ThrowsExactlyAsync<RelayRequestException>(() => first.CreateAsync("extra", relay.Token));
         Assert.AreEqual(HttpStatusCode.TooManyRequests, full.StatusCode);
         var current = await first.Login.TokenAsync(relay.Token);
         for (var n = 1; n < 32; n++) Assert.IsNotNull(relay.Sessions.Issue(42, null));
@@ -780,15 +808,13 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
-    public async Task RelayGrantsStayBoundToTheSelectedOriginAndNeverReplaceTheMicrosoftLogin()
+    public Task RelayGrantsStayBoundToTheSelectedOriginAndRegistration() => WithRelayServiceAsync(async (relay, registered, service) =>
     {
-        await using var relay = await LoopbackRelay.StartAsync();
         var directory = stateDirectory.FullName;
-        await using var registered = OpenRelays(relay);
-        var providers = new TunnelProviders(backend, () => credential.IsSignedIn, new(directory), _ => backend, registered);
-        await using var service = new TunnelService(providers, credential, mappings, events.Enqueue);
         var ct = relay.Token;
-        await SignInAsync(service, "cloud-only", ct);
+        var legacy = new CredentialFile(directory, Cli.Credentials);
+        legacy.Write(new("old-unscoped-grant"));
+        Assert.Contains("signed out", await service.ExecuteAsync(new("status"), ct));
         await RegisterAsync(service, relay);
         var provider = registered.Get("lab");
         var server = provider.Server;
@@ -796,21 +822,21 @@ public sealed partial class ServiceTests
         Assert.IsNull(changed.Credentials(directory, Cli.Credentials).Read());
         var signIn = new Request("relay-login", SignIn: new("other"), Server: "lab") { RelayOrigin = changed.Origin.AbsoluteUri };
         Assert.Contains("changed", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(signIn, ct))).Message);
-        Assert.AreEqual("cloud-only", await credential.RequireTokenAsync(ct));
+        Assert.AreEqual("old-unscoped-grant", legacy.Read()!.AccessToken);
         Assert.AreEqual("fixture", server.Credentials(directory, Cli.Credentials).Read()!.AccessToken);
         await provider.Login.ReplaceAsync(new("fixture", relay.Clock.GetUtcNow().AddMinutes(1), "renew-me"), ct);
         relay.Clock.Advance(TimeSpan.FromMinutes(16));
         await provider.ListAsync(ct);
         Assert.AreEqual("rotated", server.Credentials(directory, Cli.Credentials).Read()!.RefreshToken);
-        Assert.AreEqual(0, (await AddServerAsync(service, "linux", "relay@example.test")).Code);
-        Assert.Contains("relay@example.test", providers.Registered());
-        Assert.Contains("already exists", Assert.ThrowsExactly<ArgumentException>(() => providers.RegisterRelay("linux", relay.Origin.AbsoluteUri)).Message);
-        Assert.Contains("already exists", Assert.ThrowsExactly<ArgumentException>(() => providers.RegisterRelay("lab", relay.Origin.AbsoluteUri)).Message);
+        Assert.Contains("already exists", Assert.ThrowsExactly<ArgumentException>(() => registered.Add("lab", relay.Origin.AbsoluteUri)).Message);
         Assert.Contains("server list", Assert.ThrowsExactly<ArgumentException>(() => registered.Get("absent")).Message);
-        await providers.RemoveAsync("lab", ct);
+        await service.ExecuteAsync(new("server-remove", Server: "lab"), ct);
         Assert.IsNull(server.Credentials(directory, Cli.Credentials).Read());
-        Assert.IsTrue(credential.IsSignedIn);
-    }
+        registered.Add("lab", relay.Origin.AbsoluteUri);
+        Assert.IsFalse(registered.Get("lab").Login.SignedIn);
+        await service.ExecuteAsync(new("logout"), ct);
+        Assert.IsNull(legacy.Read());
+    });
 
     [TestMethod]
     public async Task OnlyValidRelayLeasesCanReplaceSavedSignInAndOutagesDoNotExtendTheirLifetime()
@@ -859,20 +885,82 @@ public sealed partial class ServiceTests
     private RelayServers OpenRelays(LoopbackRelay relay) =>
         new(stateDirectory.FullName, Cli.Credentials, relay.GitHub, relay.Transport, relay.Clock, events.Enqueue);
 
-    private TunnelService StartRelayService(RelayServers registry) =>
-        new(new(backend, () => credential.IsSignedIn, new(stateDirectory.FullName), _ => backend, registry), credential, mappings, events.Enqueue);
-
-    [TestMethod]
-    public async Task CancelledRelaySignInLeavesRegistrationReadyForManualLogin()
+    private async Task WithRelayServiceAsync(Func<LoopbackRelay, RelayServers, TunnelService, Task> exercise)
     {
         await using var relay = await LoopbackRelay.StartAsync();
         await using var registry = OpenRelays(relay);
-        await using var service = StartRelayService(registry);
+        await using var service = CreateService(registry);
+        await exercise(relay, registry, service);
+    }
+
+    private static async Task<string> RunRelayCommandAsync(TunnelService service, LoopbackRelay relay, params string[] args)
+    {
+        var result = await Cli.CaptureAsync(args, service.ExecuteAsync, RelayActions(relay));
+        Assert.AreEqual(0, result.Code, result.Error);
+        return result.Output;
+    }
+
+    [TestMethod]
+    public Task FirstRelaySupportsTheShortCliFromRegistrationThroughRemoval() => WithRelayServiceAsync(async (relay, registry, service) =>
+    {
+        Task<string> Run(params string[] args) => RunRelayCommandAsync(service, relay, args);
+        Assert.Contains("server add", (await Cli.CaptureAsync(["login"], service.ExecuteAsync)).Error);
+        Assert.Contains("Signed in to default", await Run("server", "add", relay.Origin.AbsoluteUri));
+        Assert.Contains("(default)", await Run("server", "list"));
+        var duplicate = await Cli.CaptureAsync(["server", "add", "https://different.invalid"], service.ExecuteAsync);
+        Assert.Contains("server add NAME", duplicate.Error);
+        Assert.AreEqual(relay.Origin, registry.All.Single().Server.Origin);
+        Assert.Contains("relay/default/web", await Run("create", "web"));
+        using var app = new TcpListener(IPAddress.Loopback, 0);
+        app.Start();
+        var port = relay.Ports.Reserve();
+        await Run("host", $"web:8080:{((IPEndPoint)app.LocalEndpoint).Port}");
+        await Run("connect", $"web:8080:{port}");
+        Assert.Contains("8080", await Run("list"));
+        using var caller = new TcpClient();
+        await caller.ConnectAsync(IPAddress.Loopback, port, relay.Token);
+        using var accepted = await app.AcceptTcpClientAsync(relay.Token);
+        await RelayTests.RoundTripAsync(caller.GetStream(), accepted.GetStream(), relay.Token);
+        await Run("disconnect", "web:8080");
+        await Run("unhost", "web:8080");
+        Assert.Contains("Deleted relay/default/web", await Run("delete", "web"));
+        await Run("logout");
+        Assert.Contains("Signed in", await Run("login"));
+        await Run("server", "remove");
+        Assert.IsEmpty(registry.All);
+    });
+
+    [TestMethod]
+    public Task DefaultLoginStaysWithTheSelectedAliasWhenTheDefaultChangesDuringAuthorization() =>
+        WithRelayServiceAsync(async (relay, registry, service) =>
+        {
+            registry.Add("one", relay.Origin.AbsoluteUri);
+            registry.Add("two", relay.Origin.AbsoluteUri);
+            var actions = Cli.NoLocalActions with
+            {
+                Login = async (_, _, ct) =>
+                {
+                    await service.ExecuteAsync(new("server-default", Server: "two"), ct);
+                    return new("fixture");
+                }
+            };
+            var result = await Cli.CaptureAsync(["login"], service.ExecuteAsync, actions);
+            Assert.AreEqual(0, result.Code, result.Error);
+            Assert.IsTrue(registry.Get("one").Login.SignedIn);
+            Assert.IsFalse(registry.Get("two").Login.SignedIn);
+            await registry.Get("two").Login.ReplaceAsync(new("other"), relay.Token);
+            await service.ExecuteAsync(new("logout"), relay.Token);
+            Assert.IsTrue(registry.All.All(r => !r.Login.SignedIn));
+        });
+
+    [TestMethod]
+    public Task CancelledRelaySignInLeavesRegistrationReadyForManualLogin() => WithRelayServiceAsync(async (relay, registry, service) =>
+    {
         var actions = Cli.NoLocalActions with
         {
             Login = (_, options, _) =>
             {
-                Assert.AreEqual(new LoginOptions(false, false, Relay: true), options);
+                Assert.AreEqual(new LoginOptions(false, false), options);
                 throw new OperationCanceledException();
             }
         };
@@ -888,7 +976,7 @@ public sealed partial class ServiceTests
         Assert.AreEqual(0, retry.Code, retry.Error);
         Assert.Contains(relay.Origin.AbsoluteUri, retry.Output);
         Assert.IsTrue(registry.Get("lab").Login.SignedIn);
-    }
+    });
 
     [TestMethod]
     public async Task RelayRegistrationUsesIsolatedCredentialsAndSurvivesServiceRestart()
@@ -896,15 +984,13 @@ public sealed partial class ServiceTests
         await using var relay = await LoopbackRelay.StartAsync();
         var ct = relay.Token;
         await using (var registered = OpenRelays(relay))
-        await using (var service = StartRelayService(registered))
+        await using (var service = CreateService(registered))
         {
             await RegisterAsync(service, relay);
-            Assert.IsFalse(credential.IsSignedIn);
-            Assert.Contains("relay/lab/web", await service.ExecuteAsync(new("create-ssh", "web", Server: "lab"), ct));
+            Assert.IsTrue(LocalStatus.Parse(await service.ExecuteAsync(new(LocalStatus.Command), ct)).SignedIn);
+            Assert.Contains("relay/lab/web", await service.ExecuteAsync(new("relay-create", "web", Server: "lab"), ct));
             Assert.Contains("relay/lab/web", await service.ExecuteAsync(new("list"), ct));
             var route = new Request("host", "relay/lab/web", 8080, 3000);
-            var protocol = route with { Command = "host-with-protocol", PortProtocol = "https" };
-            Assert.Contains("raw TCP", (await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(protocol, ct))).Message);
             await service.ExecuteAsync(route, ct);
             var switchUser = new Request("relay-login", Server: "lab", SignIn: new("other")) { RelayOrigin = relay.Origin.AbsoluteUri };
             Assert.Contains("mappings", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(switchUser, ct))).Message);
@@ -914,7 +1000,7 @@ public sealed partial class ServiceTests
             await service.ExecuteAsync(new("shutdown"), ct);
         }
         await using var reloaded = OpenRelays(relay);
-        await using var restored = StartRelayService(reloaded);
+        await using var restored = CreateService(reloaded);
         await relay.UntilAsync(() => relay.Registry.List(42).Single().Ports.Length == 1);
         Assert.Contains("signed in", await restored.ExecuteAsync(new("server-list"), ct));
         await restored.ExecuteAsync(new("logout"), ct);
@@ -929,26 +1015,23 @@ public sealed partial class ServiceTests
     private static async Task RegisterAsync(TunnelService service, LoopbackRelay relay)
     {
         Task<(int Code, string Output, string Error)> Command(params string[] args) => Cli.CaptureAsync(args, service.ExecuteAsync);
-        foreach (var bad in new[] { "http://not-tls", "https://example.test/path", "https://user@host", "https://example.test/?secret",
+        foreach (var bad in new[] { "user@example.test", "http://not-tls", "https://example.test/path", "https://user@host", "https://example.test/?secret",
             "https://relay.test#fragment", "https://", "https://test.invalid\\path" })
             Assert.Contains("HTTPS", (await Command("server", "add", "lab", bad)).Error);
-        foreach (var flag in new[] { "--key", "--port" })
-            Assert.Contains("SSH", (await Command("server", "add", "lab", relay.Origin.AbsoluteUri, flag, "22")).Error);
-        var result = await Cli.CaptureAsync(["server", "add", "lab", relay.Origin.AbsoluteUri], service.ExecuteAsync, RelayActions(relay));
-        Assert.AreEqual(0, result.Code, result.Error);
-        Assert.Contains($"Authorize only if you trust {relay.Origin.AbsoluteUri}", result.Output);
-        Assert.Contains("Signed in to lab", result.Output);
-        Assert.DoesNotContain("login --server lab", result.Output);
-        Assert.DoesNotContain("fixture", result.Output);
-        Assert.Contains("already exists", (await Command("server", "add", "lab", "ssh@other.example")).Error);
+        var output = await RunRelayCommandAsync(service, relay, "server", "add", "lab", relay.Origin.AbsoluteUri);
+        Assert.Contains($"Authorize only if you trust {relay.Origin.AbsoluteUri}", output);
+        Assert.Contains("Signed in to lab", output);
+        Assert.DoesNotContain("login --server lab", output);
+        Assert.DoesNotContain("fixture", output);
+        Assert.Contains("already exists", (await Command("server", "add", "lab", "https://other.example")).Error);
     }
 
     private static LocalActions RelayActions(LoopbackRelay relay) => Cli.NoLocalActions with
     {
         Login = (output, options, ct) =>
         {
-            Assert.AreEqual(new LoginOptions(true, true, Relay: true), options);
-            return new DeviceLogin(relay.GitHub, (_, _) => Task.CompletedTask).SignInAsync(output, ct, options.Relay);
+            Assert.AreEqual(new LoginOptions(true, true), options);
+            return new DeviceLogin(relay.GitHub, (_, _) => Task.CompletedTask).SignInAsync(output, ct);
         }
     };
 }

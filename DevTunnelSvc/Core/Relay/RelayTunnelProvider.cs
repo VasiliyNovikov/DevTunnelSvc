@@ -6,15 +6,15 @@ using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.RelayClient;
 
-internal sealed class RelayTunnelProvider(RelayTransport relay) : ITunnelProvider, IAsyncDisposable
+internal sealed class RelayTunnelProvider(RelayTransport relay) : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<TunnelKey, HostedTunnel> hosts = new();
     internal RelayServer Server => relay.Server;
     internal RelayLogin Login => relay.Login;
 
-    public async Task<string> CreateAsync(string? tunnelId, string? region, CancellationToken cancellation)
+    public async Task<string> CreateAsync(string? name, CancellationToken cancellation)
     {
-        var allocation = new TunnelAllocation(TunnelKey.RequestedName(tunnelId, region));
+        var allocation = new TunnelAllocation(name is null ? null : TunnelKey.RequireName(name));
         using var response = await relay.SendAsync(HttpMethod.Post, RelayApi.Tunnels, cancellation, allocation);
         var result = await response.Content.ReadFromJsonAsync(RelayJson.Default.RelayTunnel, cancellation);
         return TunnelKey.Relay(Server.Name, result?.Name ?? throw new InvalidDataException("Missing relay tunnel name.")).ToString();
@@ -38,9 +38,8 @@ internal sealed class RelayTunnelProvider(RelayTransport relay) : ITunnelProvide
 
     public Task<ILiveTunnel> OpenAsync(Mapping map, CancellationToken cancellation)
     {
-        map.RequireRawTcp();
-        if (!map.Host) return SingleMapping.OpenAsync(ct => RelayListener.StartAsync(relay, map, ct), cancellation);
-        var host = hosts.GetOrAdd(map.Tunnel, _ => new(null, (maps, _, ct) => RelayHost.ConnectAsync(relay, maps, ct)));
+        if (!map.Host) return SingleMapping.OpenAsync(relay, map, cancellation);
+        var host = hosts.GetOrAdd(map.Tunnel, _ => new(relay));
         return host.AddRouteAsync(map, cancellation);
     }
 

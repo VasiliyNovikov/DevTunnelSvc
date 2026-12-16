@@ -8,7 +8,7 @@ CI stamps the version without `v`. Only a tag push can create a GitHub Release, 
 
 ## Packages
 
-Build on the target architecture. V1 publishes one untrimmed, self-contained **ReadyToRun single-file** executable per OS and architecture, including native runtime libraries. No separate runtime is required. JIT is intentional: the official SDK uses reflection for JSON and SSH activation. Do not fork the SDK, suppress dependency warnings or re-enable Native AOT without validating the complete data path.
+Build on the target architecture. V1 publishes one untrimmed, self-contained **ReadyToRun single-file** executable per OS and architecture, including native runtime libraries. No separate runtime is required. JIT is intentional: hosted terminals still use reflection for SSH activation. Do not suppress dependency warnings or re-enable Native AOT without validating the complete data path.
 
 On Windows with the .NET 11 SDK:
 

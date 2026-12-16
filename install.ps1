@@ -107,8 +107,7 @@
     switch -CaseSensitive ($status[0]) {
         'Service running; signed in.'  { }
         'Service running; signed out.' {
-            & $target login
-            if ($LASTEXITCODE -ne 0) { throw "Sign-in did not finish. Retry with: devtunnelsvc login" }
+            Write-Output "Register a trusted relay with 'devtunnelsvc server add https://HOST' or sign in to the default with 'devtunnelsvc login'."
         }
         default { throw 'Unexpected service status. Run devtunnelsvc status to inspect it.' }
     }

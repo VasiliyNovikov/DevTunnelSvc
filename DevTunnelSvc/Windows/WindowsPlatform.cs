@@ -3,14 +3,12 @@ using System.Security.Cryptography;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
-using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
 using Microsoft.Win32;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registration, Func<CancellationToken, Task> launchInteractive,
-    Func<Mapping[]> readUserMappings) : IHostPlatform
+internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registration, Func<CancellationToken, Task> launchInteractive) : IHostPlatform
 {
     internal Func<UpdateOptions, CancellationToken, Task<string>>? ManagedUpdate { get; init; }
     public AppElevation? AppElevation { get; init; }
@@ -21,19 +19,10 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
 
     internal async Task<string> SendManagedAsync(Request request, ControlPipe pipe, CancellationToken ct)
     {
-        if (request.Command == "login") request = await PrepareLoginAsync(request, pipe, ct);
         // The service account cannot revoke approvals held in the caller's Windows sign-in.
         if (request.Command == "logout" && AppElevation is not null) await AppElevation.LogoutAsync();
         return await Control.SendAsync(request, pipe, ct);
     }
-
-    private async Task<Request> PrepareLoginAsync(Request login, ControlPipe pipe, CancellationToken ct) =>
-        (await Control.SendAsync(new("mapping-import-status"), pipe, ct)) switch
-        {
-            "pending" => login with { Command = "login-with-mappings", Import = [.. readUserMappings().Where(m => !m.HostsApp).Select(SavedMapping.From)] },
-            "complete" => login,
-            _ => throw new InvalidDataException("Invalid mapping enrollment status.")
-        };
 
     public Func<UpdateOptions, CancellationToken, Task<string>>? NativeUpdate => registration()?.Instance is null ? null :
         ManagedUpdate ?? throw new InvalidOperationException("The managed updater is not configured.");

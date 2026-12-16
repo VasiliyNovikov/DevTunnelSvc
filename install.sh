@@ -91,7 +91,7 @@ EOF
 $status
 EOF
     case "$first_line" in
-        'Service running; signed out.') "$target" login ;;
+        'Service running; signed out.') printf '%s\n' "Register a trusted relay with 'devtunnelsvc server add https://HOST' or sign in to the default with 'devtunnelsvc login'." ;;
         'Service running; signed in.') ;; # Preserve existing credentials and active mappings.
         *) fail "Unexpected service status. Run '$target status' to inspect it." ;;
     esac

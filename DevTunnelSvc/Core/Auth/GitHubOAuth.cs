@@ -1,7 +1,6 @@
 using System.Net.Http.Json;
 using System.Net;
 using DevTunnelSvc.Protocol;
-using Microsoft.DevTunnels.Contracts;
 
 namespace DevTunnelSvc.Auth;
 
@@ -24,27 +23,25 @@ internal sealed record TokenResult(string? AccessToken, string? Error, int? Expi
     };
 }
 
-internal sealed class SignInExpiredException() : InvalidOperationException("Saved GitHub sign-in has expired or was revoked. Run 'login' again.");
+internal sealed class SignInExpiredException() : InvalidOperationException("Saved GitHub sign-in has expired or was revoked. Run 'login --server NAME' again.");
 
 internal static class GitHubOAuth
 {
     private static readonly Uri TokenEndpoint = new("https://github.com/login/oauth/access_token");
     internal static HttpClient CreateClient() => new() { DefaultRequestHeaders = { UserAgent = { new("DevTunnelSvc", CliApplication.Version) } } };
 
-    internal static string ClientId(bool relay) => relay ? RelayApi.ClientId : TunnelServiceProperties.Production.GitHubAppClientId;
-
-    internal static async Task<GitHubCredential> RefreshAsync(HttpClient http, string refreshToken, CancellationToken ct, bool relay = false)
+    internal static async Task<GitHubCredential> RefreshAsync(HttpClient http, string refreshToken, CancellationToken ct)
     {
         var result = await ExchangeAsync(http, new()
         {
-            ["client_id"] = ClientId(relay),
+            ["client_id"] = RelayApi.ClientId,
             ["grant_type"] = "refresh_token",
             ["refresh_token"] = refreshToken,
         }, ct);
         if (result?.Error is "bad_refresh_token" or "invalid_grant" or "expired_token")
             throw new SignInExpiredException();
         if (result is not { Error: null, RefreshToken: not null })
-            throw new InvalidDataException("GitHub did not renew the saved credential. Retry or run 'login' again.");
+            throw new InvalidDataException("GitHub did not renew the saved credential. Retry or run 'login --server NAME' again.");
         return result.ToCredential(DateTimeOffset.UtcNow);
     }
 

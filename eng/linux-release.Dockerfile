@@ -24,8 +24,8 @@ RUN --network=none set -eu; \
     test "$("$1" --version)" = "$VERSION"; "$1" --help; \
     "$1" run & pid=$!; trap 'kill "$pid" 2>/dev/null || true' EXIT; \
     "$1" status | grep -F 'Service running; signed out.'; \
-    if "$1" create >/tmp/create.out 2>/tmp/create.err; then exit 1; fi; \
-    grep -F 'Not signed in' /tmp/create.err; \
+    if "$1" create --server missing >/tmp/create.out 2>/tmp/create.err; then exit 1; fi; \
+    grep -F 'Unknown HTTPS relay' /tmp/create.err; \
     "$1" stop; wait "$pid"; trap - EXIT
 
 FROM scratch

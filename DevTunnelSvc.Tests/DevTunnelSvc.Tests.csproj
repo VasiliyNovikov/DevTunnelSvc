@@ -32,6 +32,7 @@
     <PackageReference Include="coverlet.msbuild" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="MSTest" />
+    <PackageReference Include="Tmds.Ssh" />
     <PackageReference Include="Microsoft.Playwright" Condition="'$(RelayBrowserTests)' == 'true'" />
     <Compile Remove="RelayBrowserTests.cs" Condition="'$(RelayBrowserTests)' != 'true'" />
   </ItemGroup>

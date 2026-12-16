@@ -2,6 +2,7 @@ using System.CommandLine;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.Protocol;
 using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
@@ -9,7 +10,7 @@ using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc;
 
-internal readonly record struct LoginOptions(bool OpenBrowser, bool CopyToClipboard, bool Relay = false);
+internal readonly record struct LoginOptions(bool OpenBrowser, bool CopyToClipboard);
 internal readonly record struct UpdateOptions(bool CheckOnly, bool Force, string? WorkerTag = null, int? AutoServicePid = null);
 
 internal sealed record LocalActions(
@@ -31,8 +32,8 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
 
     private RootCommand CreateRoot(string[] program)
     {
-        var root = new RootCommand("Control the per-user Dev Tunnels service.");
-        foreach (var name in new[] { "regions", "status", "logout" })
+        var root = new RootCommand("Control the DevTunnelSvc WebSocket relay client.");
+        foreach (var name in new[] { "status", "logout" })
             root.Subcommands.Add(Action(name, (_, ct) => send(new(name), ct)));
         root.Subcommands.Add(List());
         root.Subcommands.Add(Create());
@@ -40,7 +41,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         root.Subcommands.Add(Login());
         root.Subcommands.Add(RemoveMapping(host: true));
         root.Subcommands.Add(RemoveMapping(host: false));
-        root.Subcommands.Add(WithName("delete", "tunnel"));
+        root.Subcommands.Add(Delete());
         root.Subcommands.Add(Forward(host: true));
         root.Subcommands.Add(Forward(host: false));
         root.Subcommands.Add(HostApp(program));
@@ -111,56 +112,56 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command List()
     {
         var server = ServerOption();
-        var list = Action("list", (r, ct) => send(r.GetValue(server) is { } name ? new("list-ssh", Server: TunnelKey.RequireName(name)) : new("list"), ct));
+        var list = Action("list", (r, ct) => send(new("relay-list", Server: OptionalName(r.GetValue(server))), ct));
         list.Options.Add(server);
         return list;
     }
 
-    private static Option<string> ServerOption() => new("--server") { Description = "Use this registered server." };
+    private static Option<string> ServerOption() => new("--server") { Description = "Use this registered HTTPS relay instead of the default." };
+    private static string? OptionalName(string? value) => value is null ? null : TunnelKey.RequireName(value);
+    private Task<string> DefaultServerAsync(CancellationToken ct) => send(new("server-default"), ct);
 
     private Command Server()
     {
-        var servers = new Command("server", "Manage local SSH and HTTPS relay registrations.");
+        var servers = new Command("server", "Manage local HTTPS relay registrations.");
         servers.Subcommands.Add(AddServer());
         servers.Subcommands.Add(Action("list", (_, ct) => send(new("server-list"), ct)));
-        var alias = new Argument<string>("name");
-        var remove = Action("remove", (r, ct) => send(new("server-remove", Server: r.GetRequiredValue(alias)), ct));
-        remove.Arguments.Add(alias);
-        servers.Subcommands.Add(remove);
+        servers.Subcommands.Add(ServerCommand("default", "Show the default relay or select a registered relay by name."));
+        servers.Subcommands.Add(ServerCommand("remove", "Remove a registration. Omit the name to remove the default relay."));
         return servers;
+    }
+
+    private Command ServerCommand(string verb, string description)
+    {
+        var alias = new Argument<string?>("name") { Arity = ArgumentArity.ZeroOrOne };
+        var command = Action(verb, (r, ct) => send(new("server-" + verb, Server: OptionalName(r.GetValue(alias))), ct), description);
+        command.Arguments.Add(alias);
+        return command;
     }
 
     private Command AddServer()
     {
-        var name = new Argument<string>("name");
-        var destination = new Argument<string>("destination") { Description = "An SSH user@host or trusted relay https://host." };
-        var key = new Option<string>("--key") { Description = "OpenSSH private key path. Defaults to ~/.ssh/id_rsa." };
-        var port = new Option<int?>("--port") { Description = "SSH server port (default: 22)." };
+        var first = new Argument<string>("name-or-origin") { Description = "A trusted relay https://host, or a local name followed by the origin." };
+        var destination = new Argument<string?>("origin") { Arity = ArgumentArity.ZeroOrOne };
         var add = Action("add", (r, ct) =>
         {
-            var alias = TunnelKey.RequireName(r.GetRequiredValue(name));
-            var address = r.GetRequiredValue(destination);
-            if (address.Contains("://", StringComparison.Ordinal))
-            {
-                if (r.GetValue(port).HasValue || r.GetValue(key) is not null) throw new ArgumentException("--port and --key apply only to SSH servers.");
-                return AddRelayAsync(alias, RelayServer.RequireOrigin(address).AbsoluteUri, r, ct);
-            }
-            if (r.GetValue(noBrowser) || r.GetValue(noClipboard)) throw new ArgumentException("--no-browser and --no-clipboard apply only to HTTPS relays.");
-            var registration = new SshRegistration(alias, address, r.GetValue(port) ?? 22, SshServer.FromCli(r.GetValue(key)));
-            return send(new("server-add") { Registration = registration }, ct);
-        }, "Register an SSH server or register and sign in to a trusted HTTPS relay.");
-        add.Arguments.Add(name);
+            var value = r.GetRequiredValue(first);
+            var address = r.GetValue(destination);
+            var alias = address is null ? null : TunnelKey.RequireName(value);
+            var origin = RelayServer.RequireOrigin(address ?? value);
+            return AddRelayAsync(alias, origin.AbsoluteUri, r, ct);
+        }, "Register and sign in to a trusted HTTPS relay. The first registration becomes the default.");
+        add.Arguments.Add(first);
         add.Arguments.Add(destination);
-        add.Options.Add(key);
-        add.Options.Add(port);
         add.Options.Add(noBrowser);
         add.Options.Add(noClipboard);
         return add;
     }
 
-    private async Task<string> AddRelayAsync(string alias, string origin, ParseResult result, CancellationToken ct)
+    private async Task<string> AddRelayAsync(string? alias, string origin, ParseResult result, CancellationToken ct)
     {
         output.WriteLine(await send(new("relay-add", Server: alias) { RelayOrigin = origin }, ct));
+        alias ??= RelayServers.InitialAlias;
         try { return await LoginRelayAsync(alias, origin, result, ct); }
         catch (Exception ex) when (ex is OperationCanceledException or HttpRequestException or InvalidOperationException or IOException or InvalidDataException)
         {
@@ -171,41 +172,23 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
 
     private Command Create()
     {
-        var id = new Argument<string?>("tunnel-id") { Arity = ArgumentArity.ZeroOrOne, Description = "Choose the tunnel ID without its cluster suffix. Omit it to generate an ID." };
-        var region = new Option<string>("--region") { Description = "Create the tunnel in this region instead of the recommended one. Run 'regions' to compare them." };
+        var id = new Argument<string?>("name") { Arity = ArgumentArity.ZeroOrOne, Description = "Tunnel name on the relay. Omit it to generate a name." };
         var server = ServerOption();
-        var command = Action("create", (r, ct) =>
-        {
-            var selectedRegion = r.GetValue(region);
-            if (r.GetValue(server) is { } alias)
-            {
-                if (selectedRegion is not null) throw new ArgumentException("Choose either --server or --region, not both.");
-                return send(new("create-ssh", r.GetValue(id), Server: TunnelKey.RequireName(alias)), ct);
-            }
-            if (r.GetValue(id) is { } tunnelId)
-                return send(new("create-with-id", TunnelKey.RequireId(tunnelId), Region: selectedRegion), ct);
-            return send(selectedRegion is null ? new("create") : new("create-in-region", Region: selectedRegion), ct);
-        });
+        var command = Action("create", (r, ct) => send(new("relay-create", OptionalName(r.GetValue(id)), Server: OptionalName(r.GetValue(server))), ct));
         command.Arguments.Add(id);
-        command.Options.Add(region);
         command.Options.Add(server);
         return command;
     }
 
     private Command Login()
     {
-        var server = new Option<string>("--server") { Description = "Sign in to this registered HTTPS relay instead of Microsoft Dev Tunnels." };
+        var server = ServerOption();
         var command = Action("login", async (r, ct) =>
         {
-            if (r.GetValue(server) is { } name)
-            {
-                var alias = TunnelKey.RequireName(name);
-                var origin = await send(new("relay-origin", Server: alias), ct);
-                return await LoginRelayAsync(alias, origin, r, ct);
-            }
-            await send(new("status"), ct);
-            var signIn = await SignInAsync(r, relay: false, ct);
-            return await send(new("login", SignIn: signIn), ct);
+            // Pin both the alias and origin before opening the browser, even if the default changes during sign-in.
+            var alias = OptionalName(r.GetValue(server)) ?? await DefaultServerAsync(ct);
+            var origin = await send(new("relay-origin", Server: alias), ct);
+            return await LoginRelayAsync(alias, origin, r, ct);
         });
         command.Options.Add(server);
         command.Options.Add(noBrowser);
@@ -216,17 +199,18 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private async Task<string> LoginRelayAsync(string alias, string origin, ParseResult result, CancellationToken ct)
     {
         output.WriteLine($"Authorize only if you trust {origin} to receive this app's GitHub access token.");
-        var signIn = await SignInAsync(result, relay: true, ct);
+        var signIn = await localActions.Login(output, new(!result.GetValue(noBrowser), !result.GetValue(noClipboard)), ct);
         return await send(new("relay-login", SignIn: signIn, Server: alias) { RelayOrigin = origin }, ct);
     }
 
-    private Task<GitHubCredential> SignInAsync(ParseResult result, bool relay, CancellationToken ct) =>
-        localActions.Login(output, new(!result.GetValue(noBrowser), !result.GetValue(noClipboard), relay), ct);
-
-    private Command WithName(string command, string argument)
+    private Command Delete()
     {
-        var name = new Argument<string>(argument);
-        var result = Action(command, (r, ct) => send(new(command, r.GetRequiredValue(name)), ct));
+        var name = new Argument<string>("tunnel") { Description = "NAME on the default server or relay/SERVER/NAME." };
+        var result = Action("delete", async (r, ct) =>
+        {
+            var tunnel = await ResolveTunnelAsync(r.GetRequiredValue(name), ct);
+            return await send(new("delete", tunnel.ToString()), ct);
+        });
         result.Arguments.Add(name);
         return result;
     }
@@ -234,8 +218,13 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command RemoveMapping(bool host)
     {
         var command = host ? "unhost" : "disconnect";
-        var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT, the tunnel and the mapping's tunnel port, for example blue-tunnel.use2:8080." };
-        var result = Action(command, (r, ct) => send(Request.RemoveMapping(host, r.GetRequiredValue(mapping)), ct));
+        var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT, for example web:8080 or relay/azure/web:8080." };
+        var result = Action(command, async (r, ct) =>
+        {
+            var (role, spec) = Mapping.Removal(host, r.GetRequiredValue(mapping));
+            var map = await ResolveMappingAsync(role, spec, ct);
+            return await send(Request.RemoveMapping(host, map.Name), ct);
+        });
         result.Arguments.Add(mapping);
         return result;
     }
@@ -249,16 +238,12 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
                 ? "TUNNEL:PORT[:TARGET_PORT], the tunnel port to host and the local port it reaches, which defaults to PORT."
                 : "TUNNEL:PORT[:LISTEN_PORT], the tunnel port to connect and the local port to listen on, which defaults to PORT."
         };
-        var protocol = new Option<string>("--protocol") { Description = "Tunnel port protocol: auto, http, or https. Defaults to auto for new ports; omit to keep an existing port's protocol." };
-        protocol.CompletionSources.Add(Mapping.SupportedProtocols);
-        var command = Action(name, (r, ct) =>
+        var command = Action(name, async (r, ct) =>
         {
-            var map = Mapping.Parse(host, r.GetRequiredValue(mapping), host ? r.GetValue(protocol) : null);
-            // An older service must not silently ignore an explicitly requested protocol.
-            return send(new(map.PortProtocol is null ? name : "host-with-protocol", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort, PortProtocol: map.PortProtocol), ct);
+            var map = await ResolveMappingAsync(host, r.GetRequiredValue(mapping), ct);
+            return await send(new(name, map.Tunnel.ToString(), map.TunnelPort, map.LocalPort), ct);
         });
         command.Arguments.Add(mapping);
-        if (host) command.Options.Add(protocol);
         return command;
     }
 
@@ -268,18 +253,28 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         var mode = new Option<string>("--mode") { Description = "Independent terminal per SSH client (default)." };
         var elevated = new Option<bool>("--elevated") { Description = "Request UAC and review this app and its SSH keys for this Windows sign-in." };
         mode.AcceptOnlyFromAmong("independent");
-        var command = Action("host-app", (r, ct) =>
+        var command = Action("host-app", async (r, ct) =>
         {
-            var map = Mapping.Parse(host: true, r.GetRequiredValue(mapping));
+            var map = await ResolveMappingAsync(host: true, r.GetRequiredValue(mapping), ct);
             var app = HostedApp.FromCli(program);
-            if (localActions.Elevation is { } elevation && r.GetValue(elevated)) return elevation.PublishAsync(map, app, send, ct);
-            return send(new("host-app", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { App = app }, ct);
+            if (localActions.Elevation is { } elevation && r.GetValue(elevated)) return await elevation.PublishAsync(map, app, send, ct);
+            return await send(new("host-app", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { App = app }, ct);
         }, "Publish an interactive SSH app. Append -- PROGRAM [ARGS...]. Uses the host user's ~/.ssh/authorized_keys.");
         command.Arguments.Add(mapping);
         command.Options.Add(mode);
         if (localActions.Elevation is not null) command.Options.Add(elevated);
         return command;
     }
+
+    private async Task<Mapping> ResolveMappingAsync(bool host, string spec, CancellationToken ct)
+    {
+        var (name, tunnelPort, localPort) = Mapping.ParsePorts(host, spec);
+        return new(host, await ResolveTunnelAsync(name, ct), tunnelPort, localPort);
+    }
+
+    // A shorthand is only a CLI convenience. Approval, persistence and recovery always use the full ID.
+    private async Task<TunnelKey> ResolveTunnelAsync(string name, CancellationToken ct) =>
+        RelayApi.IsName(name) ? TunnelKey.Relay(await DefaultServerAsync(ct), name) : TunnelKey.Parse(name);
 
     // The ports moved into the mapping argument, which now matches the TUNNEL:PORT that unhost and disconnect take.
     private static string RemovedPortOptionsHint(string[] args) =>

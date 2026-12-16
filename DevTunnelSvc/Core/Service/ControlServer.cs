@@ -64,5 +64,5 @@ internal static class ControlServer
     }
 
     internal static string ErrorMessage(Exception error) => error is HttpRequestException http and not RelayRequestException
-        ? $"Dev Tunnels HTTP request failed ({http.StatusCode})." : error.Message;
+        ? $"HTTP request failed ({http.StatusCode})." : error.Message;
 }

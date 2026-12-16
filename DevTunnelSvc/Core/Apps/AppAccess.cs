@@ -3,7 +3,6 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
-using DevTunnelSvc.Tunnels;
 using Microsoft.DevTunnels.Ssh;
 using Microsoft.DevTunnels.Ssh.Algorithms;
 using Microsoft.DevTunnels.Ssh.Events;
@@ -12,6 +11,8 @@ using ECDsa = System.Security.Cryptography.ECDsa;
 using HostKey = Microsoft.DevTunnels.Ssh.Algorithms.ECDsa.KeyPair;
 
 namespace DevTunnelSvc.Apps;
+
+internal sealed record SshKeyHome(string Root, bool ServiceOwned = false);
 
 internal sealed record AppPublicKey(string Algorithm, string Blob)
 {

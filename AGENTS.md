@@ -1,6 +1,6 @@
 # DevTunnelSvc
 
-Build DevTunnelSvc on the Microsoft Dev Tunnels C# SDK. The service owns tunnel connections and forwards. The CLI controls it; exiting a command must never tear down a tunnel.
+Use the DevTunnelSvc WebSocket relay and shared relay protocol. The service owns tunnel connections and forwards. The CLI controls it; exiting a command must never tear down a tunnel.
 
 ## Find the right guide
 
@@ -47,11 +47,11 @@ Keep tests isolated and safe to run concurrently. Use temporary state, unique pi
 - **Give each decision one owner.** The CLI translates arguments, the service owns connections and Windows/Linux adapters own process lifetime. Pass dependencies at these boundaries. Reuse existing policy instead of reconstructing it in callers. Introduce an interface for a real second implementation or test seam, not for a hypothetical extension.
 - **Make calls readable without the declaration.** Name boolean literals and arguments whose order could silently change behavior. Distinguish `clientListenPort`, `tunnelPort` and `hostTargetPort`. When combinations are invalid, validate at the boundary and prefer a constrained type, enum or factory over additional flags. Keep wire and persistence contracts stable.
 - **Extract decisions, not fragments.** Keep the main path and its failure and cancellation behavior easy to follow. Name helpers for the operation or question they own. Do not add forwarding layers, compress statements, move complexity around or weaken assertions to pass a gate.
-- **Make lifetime explicit.** Identify who owns each resource, observes faults and releases subscriptions. The service cancels and awaits forwarding tasks on shutdown or reconnect. Transfer ownership deliberately; undo partial acquisition on failure. Report readiness only after SDK confirmation and failures through the CLI exit code and stderr.
+- **Make lifetime explicit.** Identify who owns each resource, observes faults and releases subscriptions. The service cancels and awaits forwarding tasks on shutdown or reconnect. Transfer ownership deliberately; undo partial acquisition on failure. Report readiness only after relay confirmation and failures through the CLI exit code and stderr.
 - **Test behavior, not implementation.** For a bug fix, first reproduce the failure with a focused test and confirm it passes with the fix. If reproduction is unsafe or impractical, explain why and give the closest safe evidence. Assert observable effects and what must not change, not the sequence of private calls. A pure refactoring should normally leave these tests untouched.
 - **Control time and ordering.** Use [fake clocks and explicit signals](docs/testing.md#time-and-concurrency) for retries and races. Timeouts bound hangs; elapsed wall time does not prove success.
 - **Write for someone without the chat.** Put non-obvious constraints next to the decision they explain and preserve them in a test when possible. Record durable cross-component decisions in the repository. A fresh reader should be able to find where the next change belongs and what would catch a mistake.
-- Prefer the BCL and the official Dev Tunnels SDK over new runtime dependencies. Use `System.CommandLine` for subcommands; keep forwarding and service logic out of command handlers.
+- Prefer the BCL over new runtime dependencies. Use `System.CommandLine` for subcommands; keep forwarding and service logic out of command handlers.
 - Keep protocol and settings types compatible with Native AOT. Use a source-generated `System.Text.Json` context for wire types and version incompatible changes so that an older CLI cannot misinterpret a service response.
 - Prefer a few focused MSTest cases at the behavior boundary: CLI output and exit status, port mappings, and connection lifetime. Extend existing test classes when the behavior belongs there. Keep the default suite independent of live tunnels, GitHub credentials, and fixed local ports.
 - Use LF for text files. Split methods by responsibility rather than removing whitespace or comments to pass a gate.

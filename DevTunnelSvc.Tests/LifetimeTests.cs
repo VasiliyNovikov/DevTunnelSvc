@@ -71,7 +71,8 @@ public sealed class LifetimeTests : IDisposable
     }
 
     private Task RunService(TestPipe pipe, TrayLifetime.Factory? tray = null, TextWriter? log = null, CancellationToken? cancellation = null) =>
-        ServiceLifetime.RunAsync(log ?? TextWriter.Null, pipe.Name, directory.FullName, new(directory.FullName), Cli.NoBackgroundUpdates, Cli.Credentials, cancellation ?? pipe.Token, tray);
+        ServiceLifetime.RunAsync(log ?? TextWriter.Null, pipe.Name, directory.FullName, new(directory.FullName), Cli.NoBackgroundUpdates,
+            Cli.Credentials, HttpStub.OfflineRelay, cancellation ?? pipe.Token, tray);
 
     [TestMethod]
     [DataRow(false)]
@@ -95,7 +96,9 @@ public sealed class LifetimeTests : IDisposable
         await RunOnce(async () =>
         {
             Assert.Contains("signed out", await pipe.SendAsync(new("status")));
-            Assert.Contains("saved", await pipe.SendAsync(new("login", SignIn: new("test-only-account"))));
+            const string origin = "https://relay.invalid/";
+            await pipe.SendAsync(new("relay-add", Server: "test") { RelayOrigin = origin });
+            Assert.Contains("Signed in to test", await pipe.SendAsync(new("relay-login", SignIn: new("test-only-account"), Server: "test") { RelayOrigin = origin }));
         }, cancelFirstService);
         await RunOnce(async () =>
         {
@@ -144,7 +147,7 @@ public sealed class LifetimeTests : IDisposable
         var failure = await Assert.ThrowsExactlyAsync<IOException>(() => Control.SendAsync(new("status"), name, ct.Token));
         Assert.Contains("devtunnelsvc start", failure.Message);
         await Assert.ThrowsExactlyAsync<InvalidDataException>(() => Control.WriteAsync(Stream.Null,
-            new Request("login", SignIn: new(new string('x', 40000))), ControlJson.Default.Request, ct.Token));
+            new Request("relay-login", SignIn: new(new string('x', 40000))), ControlJson.Default.Request, ct.Token));
     }
 
 }

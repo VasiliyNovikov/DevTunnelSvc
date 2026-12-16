@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
-using DevTunnelSvc.Tunnels;
+using DevTunnelSvc.RelayClient;
 
 namespace DevTunnelSvc.Tests;
 
@@ -195,18 +195,17 @@ public sealed class CredentialTests
             return HttpStub.Json("""{"access_token":"new-access","expires_in":120,"refresh_token":"new-refresh","refresh_token_expires_in":600}""");
         }));
         file.Write(Initial);
-        using var session = RefreshingWith(http);
         var before = DateTimeOffset.UtcNow;
-        using var api = new HttpStub((request, _) =>
+        using var relay = HttpStub.Respond(request =>
         {
-            Assert.AreEqual("github", request.Headers.Authorization?.Scheme);
+            Assert.AreEqual("Bearer", request.Headers.Authorization?.Scheme);
             Assert.AreEqual("new-access", request.Headers.Authorization?.Parameter);
-            Assert.AreEqual("new-refresh", file.Read()?.RefreshToken, "Persist rotation before sending the new access token to the SDK.");
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
-        })
-        { AllowAutoRedirect = false };
-        await using var sdk = new TunnelBackend(() => session.RequireTokenAsync(CancellationToken.None), api);
-        Assert.IsTrue(await sdk.DeleteAsync(TunnelKey.Parse("blue-tunnel.use2"), CancellationToken.None));
+            Assert.AreEqual("new-refresh", file.Read()?.RefreshToken, "Persist rotation before exchanging the new access token.");
+            return HttpStub.RelayAccess();
+        });
+        var server = new RelayServer("test", new Uri("https://relay.invalid"), Guid.NewGuid());
+        using var login = new RelayLogin(server, RefreshingWith(http), relay, new Clock(now), Assert.Fail);
+        Assert.AreEqual(HttpStub.RelayToken, await login.TokenAsync(CancellationToken.None));
         var saved = file.Read()!;
         Assert.AreEqual("new-refresh", saved.RefreshToken);
         Assert.IsTrue(saved.ExpiresAt >= before.AddSeconds(120) && saved.ExpiresAt <= DateTimeOffset.UtcNow.AddSeconds(120));
@@ -240,7 +239,7 @@ public sealed class CredentialTests
             Initial with { RefreshToken = "x\nsensitive" }, Initial with { RefreshToken = null } })
             Assert.ThrowsExactly<ArgumentException>(() => file.Write(invalid));
         Assert.AreEqual(Initial, file.Read());
-        Assert.DoesNotContain("synthetic", new Request("login", SignIn: Initial).ToString());
+        Assert.DoesNotContain("synthetic", new Request("relay-login", SignIn: Initial).ToString());
     }
 
     [TestMethod]

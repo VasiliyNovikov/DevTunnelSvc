@@ -87,7 +87,7 @@ internal sealed class ManagedServiceSmoke
         Require(User(["start"]), "signed out");
         Require(User(["service", "status"]), "Windows Service: Running");
         Require(User(["smoke-login"]), "Signed in");
-        User(["smoke-isolation"]);
+        CheckIsolation();
         var before = User(["smoke-pid"]);
         Require(User(["update", "--check"]), "v2.0.0");
         if (User(["smoke-pid"]) != before) throw new InvalidDataException("A read-only check restarted SCM.");
@@ -111,11 +111,18 @@ internal sealed class ManagedServiceSmoke
         Require(User(["status"]), "signed in");
         if (FileVersionInfo.GetVersionInfo(client).ProductVersion != "2.0.0" || User(["smoke-pid"]) == before)
             throw new InvalidDataException("Wrong client version or service instance after update.");
-        User(["smoke-isolation"]);
+        CheckIsolation();
         Console.WriteLine($"Real Windows virtual service: {(automatic ? "unattended update and client catch-up" : "failed install, stopped-service update and restart")} passed.");
     }
 
     private bool Running() => Execute(Shell("(Get-Service -Name $env:DTS_SERVICE).Status.ToString()")) == "Running";
+
+    private void CheckIsolation()
+    {
+        var auth = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(ServiceImage))!, "data", "auth");
+        var grant = Directory.GetFiles(auth, "relay-*-github.dpapi").Single();
+        User(["smoke-isolation", Path.GetFileName(grant)]);
+    }
 
     private void ShowServiceDiagnostic()
     {

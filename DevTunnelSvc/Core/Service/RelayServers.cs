@@ -7,23 +7,28 @@ namespace DevTunnelSvc.Service;
 
 internal sealed record RelayRegistrations(int Version, RelayServer[] Servers);
 
-internal sealed class RelayServers : IAsyncDisposable
+internal class RelayServers : IAsyncDisposable
 {
+    internal const string InitialAlias = "default";
+    internal const string NoneRegistered = "No relays registered. Run 'server add https://HOST' first.";
     private const int MaxServers = 32, MaxSize = 64 * 1024;
     private readonly string path;
+    private readonly CredentialFile legacyGrant;
     private readonly Func<RelayServer, RelayTunnelProvider> create;
     private volatile RelayTunnelProvider[] entries;
     internal IReadOnlyList<RelayTunnelProvider> All => entries;
+    internal bool SignedIn => entries.Any(r => r.Login.SignedIn);
 
     internal RelayServers(string directory, CredentialProtection protection, HttpClient github, HttpClient http,
         TimeProvider clock, Action<string> writeEvent)
     {
         StateFile.EnsureDirectory(directory);
         path = Path.Combine(directory, "relays.json");
+        legacyGrant = new(directory, protection);
         create = server =>
         {
             var credential = new SessionCredential(server.Credentials(directory, protection),
-                (token, ct) => GitHubOAuth.RefreshAsync(github, token, ct, relay: true), clock);
+                (token, ct) => GitHubOAuth.RefreshAsync(github, token, ct), clock);
             return new(new(server, new(server, credential, http, clock, writeEvent), http, writeEvent));
         };
         entries = [.. Load().Select(create)];
@@ -31,17 +36,49 @@ internal sealed class RelayServers : IAsyncDisposable
 
     internal RelayTunnelProvider? Find(string name) => Array.Find(entries, r => r.Server.Name == name);
 
-    internal RelayTunnelProvider Get(string? alias) => Find(TunnelKey.RequireName(alias)) ??
-        throw new ArgumentException("Unknown HTTPS relay. Use 'server list'.");
+    internal RelayTunnelProvider Get(string? alias) => alias is null
+        ? entries.FirstOrDefault() ?? throw new InvalidOperationException(NoneRegistered)
+        : Find(TunnelKey.RequireName(alias)) ?? throw new ArgumentException("Unknown HTTPS relay. Use 'server list'.");
 
-    internal string Add(string name, string? address)
+    // The first registration is the default, including in existing v1 files. Never rename a
+    // registration: credentials, mappings and elevated approvals are bound to its original alias.
+    internal string SetDefault(string alias)
     {
-        var server = new RelayServer(TunnelKey.RequireName(name), RelayServer.RequireOrigin(address), Guid.NewGuid());
-        if (Find(name) is not null) throw new ArgumentException("This relay name already exists.");
+        var selected = Get(alias);
+        if (selected != entries[0])
+        {
+            RelayTunnelProvider[] ordered = [selected, .. entries.Where(r => r != selected)];
+            Save(ordered.Select(r => r.Server));
+            entries = ordered;
+        }
+        return $"Default relay: {selected.Server.Name}.";
+    }
+
+    internal virtual Task<ILiveTunnel> OpenAsync(Mapping map, CancellationToken ct) => Get(map.Tunnel.Server).OpenAsync(map, ct);
+
+    internal string Registered()
+    {
+        var registered = entries;
+        return registered.Length == 0 ? NoneRegistered : string.Join(Environment.NewLine,
+            registered.Select(r => $"{r.Server.Name}  {r.Server.Origin}  {(r.Login.SignedIn ? "signed in" : "signed out")}{(r == registered[0] ? " (default)" : "")}"));
+    }
+
+    internal async Task LogoutAsync()
+    {
+        try { await Task.WhenAll(entries.Select(r => r.Login.ReplaceAsync(null, CancellationToken.None))); }
+        finally { legacyGrant.Delete(); } // Forget an older installation's unscoped grant without ever loading it.
+    }
+
+    internal string Add(string? name, string? address)
+    {
+        if (name is null && entries.Length != 0)
+            throw new ArgumentException("A default relay already exists. Use 'server add NAME https://HOST' to add another.");
+        var server = new RelayServer(TunnelKey.RequireName(name ?? InitialAlias), RelayServer.RequireOrigin(address), Guid.NewGuid());
+        if (Find(server.Name) is not null) throw new ArgumentException("This relay name already exists.");
         if (entries.Length >= MaxServers) throw new InvalidOperationException("Relay registration limit reached.");
         Save(entries.Select(e => e.Server).Append(server));
         entries = [.. entries, create(server)];
-        return $"Registered {server.Origin} as {name}.";
+        return $"Registered {server.Origin} as {server.Name}.";
     }
 
     internal async Task<string> RemoveAsync(RelayTunnelProvider provider, CancellationToken ct)

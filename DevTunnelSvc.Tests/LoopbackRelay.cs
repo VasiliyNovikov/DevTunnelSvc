@@ -83,7 +83,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
         Assert.AreEqual(HttpMethod.Post, request.Method);
         if (request.RequestUri!.Host == "github.com")
         {
-            var form = await HttpStub.GitHubFormAsync(request, ct, RelayApi.ClientId);
+            var form = await HttpStub.GitHubFormAsync(request, ct);
             if (request.RequestUri.AbsolutePath.EndsWith("/code", StringComparison.Ordinal))
                 return HttpStub.Json("""{"device_code":"opaque","user_code":"ABC-123","expires_in":300,"interval":1}""");
             if (form["code"] is not null) Assert.IsFalse(string.IsNullOrWhiteSpace(form["code_verifier"]));

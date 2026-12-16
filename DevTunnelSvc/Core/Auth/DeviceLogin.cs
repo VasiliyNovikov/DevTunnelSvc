@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
+using DevTunnelSvc.Protocol;
 
 namespace DevTunnelSvc.Auth;
 
@@ -18,10 +19,9 @@ internal sealed class DeviceLogin(HttpClient http, Func<TimeSpan, CancellationTo
     private static readonly Uri DeviceEndpoint = new("https://github.com/login/device/code");
     private static readonly Uri VerificationPage = new("https://github.com/login/device");
 
-    public async Task<GitHubCredential> SignInAsync(TextWriter output, CancellationToken ct, bool relay = false)
+    public async Task<GitHubCredential> SignInAsync(TextWriter output, CancellationToken ct)
     {
-        var clientId = GitHubOAuth.ClientId(relay);
-        using var start = await GitHubOAuth.PostAsync(http, DeviceEndpoint, new() { ["client_id"] = clientId, ["scope"] = "offline_access" }, ct);
+        using var start = await GitHubOAuth.PostAsync(http, DeviceEndpoint, new() { ["client_id"] = RelayApi.ClientId, ["scope"] = "offline_access" }, ct);
         start.EnsureSuccessStatusCode();
         var code = await start.Content.ReadFromJsonAsync(LoginJson.Default.DeviceCode, ct);
         if (code is null || string.IsNullOrEmpty(code.Code) || string.IsNullOrEmpty(code.UserCode) || code.ExpiresIn <= 0)
@@ -31,7 +31,7 @@ internal sealed class DeviceLogin(HttpClient http, Func<TimeSpan, CancellationTo
         await ShowCodeAsync(code.UserCode, output, expires.Token);
         // A launcher may live as long as the browser. Stop waiting for it when authorization ends.
         var opening = OpenBrowserAsync(output, expires.Token);
-        try { return await PollAsync(code, clientId, expires.Token); }
+        try { return await PollAsync(code, expires.Token); }
         finally { await expires.CancelAsync(); await opening; }
     }
 
@@ -57,7 +57,7 @@ internal sealed class DeviceLogin(HttpClient http, Func<TimeSpan, CancellationTo
         }
     }
 
-    private async Task<GitHubCredential> PollAsync(DeviceCode code, string clientId, CancellationToken ct)
+    private async Task<GitHubCredential> PollAsync(DeviceCode code, CancellationToken ct)
     {
         var interval = code.Interval > 0 ? code.Interval : 5;
         while (true)
@@ -65,7 +65,7 @@ internal sealed class DeviceLogin(HttpClient http, Func<TimeSpan, CancellationTo
             await delay(TimeSpan.FromSeconds(interval), ct);
             var result = await GitHubOAuth.ExchangeAsync(http, new()
             {
-                ["client_id"] = clientId,
+                ["client_id"] = RelayApi.ClientId,
                 ["device_code"] = code.Code,
                 ["grant_type"] = "urn:ietf:params:oauth:grant-type:device_code"
             }, ct);
