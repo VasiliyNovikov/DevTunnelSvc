@@ -276,6 +276,39 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
+    public async Task ElevatedChannelOverflowLeavesTheExistingAttachmentServing()
+    {
+        using var deadline = AppDeadline(8);
+        var ct = deadline.Token;
+        var address = new ControlPipe($"limit-{Guid.NewGuid():N}");
+        var offer = new AppOffer("blue-tunnel.use2", 8022, 10022, HostedApp.FromCli(InteractiveProgram), [], AppOffer.CurrentVersion);
+        var rejected = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var app = new ApprovedApp(new(Guid.NewGuid(), offer, "fixture"), new EchoEndpoint(), new MemoryStream());
+        app.Attach(address, _ => { }, message => rejected.TrySetResult(message));
+        using var worker = await AppElevation.OpenAsync(address, ct);
+        _ = await Control.ReadReplyAsync(worker, ct);
+        var first = Guid.NewGuid();
+        await worker.WriteAsync(first.ToByteArray(), ct);
+        using var live = await AppElevation.OpenAsync(address.Child($"-{first:N}"), ct);
+        // Simulate the helper still owning the other slots when the worker sends a new ticket.
+        for (var i = 0; i < AppTunnel.SessionLimit; i++)
+            await worker.WriteAsync(Guid.NewGuid().ToByteArray(), ct);
+        Assert.Contains("session limit", await rejected.Task.WaitAsync(ct));
+        await live.WriteAsync("still here"u8.ToArray(), ct);
+        var reply = new byte[10];
+        await live.ReadExactlyAsync(reply, ct);
+        Assert.IsTrue(reply.AsSpan().SequenceEqual("still here"u8));
+    }
+
+    private sealed class EchoEndpoint : IAppEndpoint
+    {
+        public string Fingerprint => "fixture";
+        public Task? Ended => null;
+        public Task ServeAsync(Stream client, CancellationToken ct) => client.CopyToAsync(client, ct);
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [TestMethod]
     public async Task HelperHonorsRevocationWhileAReplacementIsDownloading()
     {
         await using var helper = new ApprovalFixture(this) { PauseUpdate = new(TaskCreationOptions.RunContinuationsAsynchronously) };

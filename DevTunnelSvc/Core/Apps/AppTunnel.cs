@@ -6,6 +6,7 @@ namespace DevTunnelSvc.Apps;
 
 internal sealed class AppTunnel : ILiveTunnel
 {
+    internal const int SessionLimit = 32;
     private readonly ILiveTunnel route;
     private readonly TcpListener listener;
     private readonly IAppEndpoint endpoint;
@@ -57,7 +58,7 @@ internal sealed class AppTunnel : ILiveTunnel
             {
                 var client = await AcceptAsync(ct);
                 clients.RemoveAll(task => task.IsCompleted);
-                if (clients.Count >= 32)
+                if (clients.Count >= SessionLimit)
                 {
                     client.Dispose();
                     writeEvent("SSH app session limit reached.");

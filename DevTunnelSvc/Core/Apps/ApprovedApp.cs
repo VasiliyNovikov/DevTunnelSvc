@@ -50,7 +50,13 @@ internal sealed class ApprovedApp(AppGrant grant, IAppEndpoint endpoint, IDispos
                 var ticket = new Guid(bytes);
                 if (ticket == Guid.Empty) return;
                 channels.RemoveAll(channel => channel.IsCompleted);
-                if (channels.Count >= 32) throw new InvalidDataException("Too many SSH app channels.");
+                // The worker may free its slot before the terminal has finished closing. Let only
+                // this ticket time out rather than ending the attachment and every other session.
+                if (channels.Count >= AppTunnel.SessionLimit)
+                {
+                    report("Elevated SSH app session limit reached.");
+                    continue;
+                }
                 var channel = address.Child("-" + ticket.ToString("N"));
                 channels.Add(ServeClientAsync(channel, verify, report, attached.Token));
             }
