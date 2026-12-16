@@ -32,7 +32,7 @@ foreach (var sha in GitChanges.Git("rev-list", "--first-parent", range).Split('\
     {
         var justified = HasReason(reasons, key) || HasReason(corrections, $"{sha}:{key}");
         Console.Error.WriteLine($"{sha}:{key}: {risk}. " + (justified ? "Review the Quality-Exception justification."
-            : $"Justify in a follow-up commit trailer: Quality-Exception: {sha}:{key} <reason>"));
+            : $"Use Quality-Exception: {key} <reason> in the introducing commit, or Quality-Exception: {sha}:{key} <reason> in a follow-up. Recheck SHA keys after rebase."));
         if (!justified) failures++;
     }
 }

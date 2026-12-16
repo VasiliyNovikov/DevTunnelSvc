@@ -12,7 +12,7 @@ internal static class QualityPolicy
         var line = text.TrimStart();
         if (path == ".github/workflows/ci.yml")
         {
-            if (removed && Matches(@"^(test|mutation|policy|needs|if):|^for test in\b|\bdotnet\s+(test\b|build\b|eng/[\w-]+\.cs\b|format\b.*--verify-no-changes)"))
+            if (removed && Matches(@"^(test|mutation|policy|needs|if|DEVTUNNELSVC_TEST_SSHD):|^-\s*\{\s*os:|^for test in\b|\bdotnet\s+(test\b|build\b|eng/[\w-]+\.cs\b|format\b.*--verify-no-changes)"))
                 return "changed CI gate";
             if (!removed && Matches(@"^continue-on-error:\s*(?!false\b)\S|\|\|\s*true\b|^if:\s*(\$\{\{\s*)?false\b"))
                 return "ignored CI failure";
@@ -29,10 +29,11 @@ internal static class QualityPolicy
             return null;
         }
         if (removed)
-            return Matches(@"^dotnet_.*\.severity\s*=\s*(error|warning)\b|<(Nullable|TreatWarningsAsErrors|EnableNETAnalyzers|AnalysisMode|Threshold\w*|RunAnalyzers\w*)\b|CA15(01|02|05|06)\(|<AdditionalFiles\b.*_MetricsConfig")
+            return Matches(@"^dotnet_.*\.severity\s*=\s*(error|warning)\b|<(Nullable|(?:CodeAnalysis)?TreatWarningsAsErrors|EnableNETAnalyzers|AnalysisMode|Threshold\w*|RunAnalyzers\w*)\b|CA15(01|02|05|06)\(|<AdditionalFiles\b.*_MetricsConfig")
                 ? "changed gate configuration" : null;
-        if (Matches(@"^dotnet_.*\.severity\s*=\s*(none|silent|suggestion|default)\b|<(NoWarn|WarningsNotAsErrors)\b|<(EnableNETAnalyzers|TreatWarningsAsErrors|RunAnalyzers\w*)>\s*false")
-            || Matches(@"<Nullable>\s*(disable|annotations)|<AnalysisMode>\s*(None|Minimum)"))
+        if (Matches(@"^dotnet_.*\.severity\s*=\s*(none|silent|suggestion|default)\b|<(NoWarn|WarningsNotAsErrors)\b")
+            || Matches(@"<(EnableNETAnalyzers|(?:CodeAnalysis)?TreatWarningsAsErrors|RunAnalyzers\w*)\b[^>]*>\s*false")
+            || Matches(@"<Nullable\b[^>]*>\s*(disable|annotations)|<AnalysisMode\w*\b[^>]*>(?!\s*(Recommended|All)\s*<)"))
             return "disabled diagnostic";
         else if (Matches("""<(Exclude|ExcludeByFile|ExcludeByAttribute|Compile\s+Remove)\b|"(mutate|ignore-methods|ignore-mutations|excluded-linq-expressions)"\s*:"""))
             return "test or measurement exclusion";
