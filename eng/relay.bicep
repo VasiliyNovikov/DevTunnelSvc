@@ -26,6 +26,16 @@ var importEntries = map(items(sshImports), (key, index) => {
 })
 var importSettings = reduce(importEntries, {}, (current, entry) => union(current, entry))
 
+// Application Insights manages its own workspace; the deployer needs no workspace management role.
+resource insights 'Microsoft.Insights/components@2020-02-02' = {
+  name: '${appName}-insights'
+  location: location
+  kind: 'web'
+  properties: {
+    Application_Type: 'web'
+  }
+}
+
 resource plan 'Microsoft.Web/serverfarms@2024-11-01' = {
   name: '${appName}-plan'
   location: location
@@ -43,6 +53,9 @@ resource relay 'Microsoft.Web/sites@2024-11-01' = {
   name: appName
   location: location
   kind: 'app,linux'
+  tags: {
+    'hidden-link: /app-insights-resource-id': insights.id
+  }
   identity: {
     type: 'SystemAssigned'
   }
@@ -83,6 +96,7 @@ resource settings 'Microsoft.Web/sites/config@2024-11-01' = {
     Browser__TerminalHost: terminalHost
     Browser__VaultUri: empty(provisionVaultName) ? vaultUri : sshVault!.outputs.vaultUri
     Browser__DataDirectory: '/home/data/devtunnelsvc-browser'
+    APPLICATIONINSIGHTS_CONNECTION_STRING: insights.properties.ConnectionString
     ASPNETCORE_FORWARDEDHEADERS_ENABLED: 'true'
     WEBSITE_RUN_FROM_PACKAGE: '1'
   })
@@ -90,4 +104,5 @@ resource settings 'Microsoft.Web/sites/config@2024-11-01' = {
 
 output origin string = 'https://${relay.properties.defaultHostName}'
 output redirectUri string = 'https://${relay.properties.defaultHostName}/auth/github/callback'
+output insightsAppId string = insights.properties.AppId
 output signingAssignment string = empty(provisionVaultName) ? '' : sshVault!.outputs.signingAssignment

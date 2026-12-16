@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
@@ -18,6 +19,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.Net.Http.Headers;
+using OpenTelemetry;
+using OpenTelemetry.Metrics;
 
 namespace DevTunnelSvc.Tests;
 
@@ -158,6 +161,75 @@ public sealed partial class RelayTests
         var reply = new byte[4];
         await stream.ReadExactlyAsync(reply, ct);
         Assert.IsTrue(reply.AsSpan().SequenceEqual("done"u8));
+    }
+
+    [TestMethod]
+    public Task RelayMetricsCountPayloadOnceInEachDirectionAndReleaseLiveGauges() => WithPreviewAsync(8080, async (relay, target, host) =>
+    {
+        var snapshot = new MetricSnapshot();
+        using var provider = snapshot.Listen();
+        var local = Client();
+        var ct = relay.Token;
+        await using var listener = await (await relay.MachineAsync()).OpenAsync(local, ct);
+        using var caller = await CallAsync(local, ct);
+        using var peer = await target.AcceptTcpClientAsync(ct);
+        await ForwardingTests.RoundTripAsync(caller.GetStream(), peer.GetStream(), ct);
+        Assert.IsTrue(provider.ForceFlush());
+        Assert.AreEqual(1L, snapshot.Values["relay.tunnels.hosted"]);
+        Assert.AreEqual(1L, snapshot.Values["relay.ports.published"]);
+        Assert.AreEqual(1L, snapshot.Values["relay.streams.active"]);
+        Assert.AreEqual(0L, snapshot.Values["relay.streams.pending"]);
+        Assert.Contains("dotnet.process.cpu.time", snapshot.Names);
+        Assert.Contains("dotnet.process.memory.working_set", snapshot.Names);
+        Assert.Contains("http.server.request.duration", snapshot.Names);
+        Assert.AreEqual("http.response.status_code", snapshot.HttpTags.Single());
+
+        await HalfCloseAsync(caller, peer, ct);
+        await WaitForConnectionsAsync(relay);
+        await host.DisposeAsync();
+        await relay.WaitForUnhostedAsync();
+        relay.Registry.Delete(42, "web");
+        snapshot.AssertTraffic(provider, 65537 + 3, 4 + 3);
+        Assert.AreEqual(0L, snapshot.Values["relay.tunnels.allocated"]);
+        Assert.AreEqual(0L, snapshot.Values["relay.tunnels.hosted"]);
+        Assert.AreEqual(0L, snapshot.Values["relay.ports.published"]);
+        Assert.AreEqual(0L, snapshot.Values["relay.streams.active"]);
+    });
+
+    private sealed class MetricSnapshot : BaseExporter<Metric>
+    {
+        internal HashSet<string> Names { get; } = [];
+        internal HashSet<string> HttpTags { get; } = [];
+        internal Dictionary<string, long> Values { get; } = [];
+
+        internal MeterProvider Listen() => RelayMetrics.Collect(Sdk.CreateMeterProviderBuilder())
+            .AddReader(new BaseExportingMetricReader(this)).Build();
+
+        internal void AssertTraffic(MeterProvider provider, long toHost, long toClient)
+        {
+            Assert.IsTrue(provider.ForceFlush());
+            Assert.AreEqual(toHost, Values["relay.traffic.bytes:direction=to_host"]);
+            Assert.AreEqual(toClient, Values["relay.traffic.bytes:direction=to_client"]);
+        }
+
+        public override ExportResult Export(in Batch<Metric> batch)
+        {
+            Values.Clear();
+            foreach (var metric in batch)
+            {
+                Names.Add(metric.Name);
+                foreach (ref readonly var point in metric.GetMetricPoints())
+                {
+                    if (metric.MeterName == "Microsoft.AspNetCore.Hosting")
+                        foreach (var tag in point.Tags) HttpTags.Add(tag.Key);
+                    if (metric.MeterName != "DevTunnelSvc.Relay") continue;
+                    var key = metric.Name;
+                    foreach (var tag in point.Tags) key += $":{tag.Key}={tag.Value}";
+                    Values.Add(key, metric.MetricType == MetricType.LongGauge ? point.GetGaugeLastValueLong() : point.GetSumLong());
+                }
+            }
+            return ExportResult.Success;
+        }
     }
 
     [TestMethod]
@@ -377,7 +449,8 @@ public sealed partial class RelayTests
     {
         var clock = new FakeTimeProvider();
         using var sessions = new RelaySessions(clock);
-        var registry = new TunnelRegistry(clock);
+        using var meter = new Meter(nameof(PortAndStreamLimitsArePerAccountAndReleasedOnDisconnect));
+        var registry = new TunnelRegistry(clock, meter);
         var grant = sessions.Issue(1, null)!;
         var account = sessions.Find(grant.Token)!;
         var other = sessions.Find(sessions.Issue(2, null)!.Token)!;
@@ -411,7 +484,8 @@ public sealed partial class RelayTests
     public void ReleasedHostInvalidatesSubscriptionsAndCannotUnpublishItsReplacement()
     {
         var clock = new FakeTimeProvider();
-        var registry = new TunnelRegistry(clock);
+        using var meter = new Meter(nameof(ReleasedHostInvalidatesSubscriptionsAndCannotUnpublishItsReplacement));
+        var registry = new TunnelRegistry(clock, meter);
         using var sessions = new RelaySessions(clock);
         var token = sessions.Issue(42, null)!;
         var owner = sessions.Find(token.Token)!;
@@ -577,7 +651,8 @@ public sealed partial class RelayTests
     [TestMethod]
     public void DashboardCannotDeleteAnotherAccountsTunnelOrAnActiveHost()
     {
-        var registry = new TunnelRegistry(TimeProvider.System);
+        using var meter = new Meter(nameof(DashboardCannotDeleteAnotherAccountsTunnelOrAnActiveHost));
+        var registry = new TunnelRegistry(TimeProvider.System, meter);
         IndexModel Dashboard(string id)
         {
             var principal = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.NameIdentifier, id), new(ClaimTypes.Name, "same-handle")], "test"));

@@ -32,8 +32,8 @@ internal static class RelayWire
             throw new InvalidDataException("Unexpected data on relay subscription.");
     }
 
-    internal static Task ForwardAsync(WebSocket client, WebSocket host, Action<int> count, CancellationToken ct) =>
-        DuplexAsync(token => RelayAsync(client, host, count, token), token => RelayAsync(host, client, count, token), ct);
+    internal static Task ForwardAsync(WebSocket client, WebSocket host, Action<int> toHost, Action<int> toClient, CancellationToken ct) =>
+        DuplexAsync(token => RelayAsync(client, host, toHost, token), token => RelayAsync(host, client, toClient, token), ct);
 
     internal static Task BridgeAsync(TcpClient tcp, WebSocket data, CancellationToken ct) =>
         DuplexAsync(token => UploadAsync(tcp.GetStream(), data, token), token => DownloadAsync(data, tcp, token), ct);

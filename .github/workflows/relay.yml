@@ -13,6 +13,10 @@ on:
         type: boolean
         required: false
         default: false
+      verify_metrics:
+        description: 'Wait up to five minutes for new CPU, memory and tunnel metrics in Application Insights'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -103,8 +107,9 @@ jobs:
             --resource-group "$AZURE_RESOURCE_GROUP" \
             --parameters eng/relay.bicepparam \
             --no-prompt true --only-show-errors \
-            --query 'properties.outputs.{origin:origin.value,redirectUri:redirectUri.value,assignment:signingAssignment.value}' --output json)
+            --query 'properties.outputs.{origin:origin.value,redirectUri:redirectUri.value,assignment:signingAssignment.value,insights:insightsAppId.value}' --output json)
           jq -er '"Relay URL: \(.origin)\n\nGitHub OAuth redirect URI: `\(.redirectUri)`"' <<< "$outputs" >> "$GITHUB_STEP_SUMMARY"
+          jq -er '"RELAY_INSIGHTS_APP_ID=\(.insights | select(length > 0))"' <<< "$outputs" >> "$GITHUB_ENV"
           if [[ -n "${RELAY_PROVISION_VAULT_NAME:-}" ]]; then
             assignment=$(jq -er '.assignment | select(length > 0)' <<< "$outputs")
             principal=$(az webapp identity show --resource-group "$AZURE_RESOURCE_GROUP" --name "$RELAY_APP_NAME" --query principalId -o tsv)
@@ -117,3 +122,23 @@ jobs:
           resource-group-name: ${{ vars.AZURE_RESOURCE_GROUP }}
           app-name: ${{ vars.RELAY_APP_NAME }}
           package: artifacts/relay
+      - name: Verify Application Insights ingestion
+        if: inputs.verify_metrics
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          query="customMetrics | where timestamp >= datetime($(date -u +%FT%TZ))
+                 | where name in ('dotnet.process.cpu.time', 'dotnet.process.memory.working_set', 'relay.tunnels.hosted')
+                 | distinct name | count"
+          body=$(jq -nc --arg query "$query" '{query: $query}')
+          for attempt in {1..15}; do
+            sleep 20
+            if count=$(az rest --method post --resource https://api.applicationinsights.io \
+              --url "https://api.applicationinsights.io/v1/apps/$RELAY_INSIGHTS_APP_ID/query" \
+              --body "$body" --query 'tables[0].rows[0][0]' -o tsv --only-show-errors) && [[ "$count" == 3 ]]; then
+              echo "Application Insights received CPU, working set and hosted tunnel metrics after deployment." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
+          echo "::error::Application Insights did not receive all three metrics after deployment."
+          exit 1

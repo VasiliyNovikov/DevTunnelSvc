@@ -9,15 +9,15 @@ internal sealed class SshTerminal(BrowserSockets viewer, SshKeys keys, BrowserPr
     private readonly SshHandshake handshake = new();
     private readonly ViewerGrant grant = viewer.Grant;
 
-    internal async Task RunAsync(WebSocket host, Action<int> count, CancellationToken ct)
+    internal async Task RunAsync(WebSocket host, Allocation tunnel, CancellationToken ct)
     {
         var key = profiles.Read(grant.Route.User).Key(grant.Target.KeyId);
         var greeting = new SshGreeting(grant.Target.Username!, key.PublicKey, grant.HostFingerprint ?? "");
         await viewer.SendAsync(JsonSerializer.SerializeToUtf8Bytes(greeting, TerminalJson.Default.SshGreeting), WebSocketMessageType.Text, ct);
         using var connected = CancellationTokenSource.CreateLinkedTokenSource(ct);
         connected.CancelAfter(TimeSpan.FromMinutes(2));
-        var read = FromHostAsync(host, count, connected.Token);
-        var write = ToHostAsync(host, key, count, connected);
+        var read = FromHostAsync(host, tunnel.CountToClient, connected.Token);
+        var write = ToHostAsync(host, key, tunnel.CountToHost, connected);
         await Task.WhenAny(read, write);
         await connected.CancelAsync();
         await Task.WhenAll(read, write);

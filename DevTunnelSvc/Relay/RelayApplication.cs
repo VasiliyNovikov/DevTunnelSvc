@@ -29,6 +29,7 @@ internal static class RelayApplication
         builder.Services.AddSingleton(identity);
         builder.Services.AddSingleton(clock);
         BrowserSites.Configure(builder);
+        RelayMetrics.Configure(builder);
         builder.Services.AddSingleton<RelaySessions>();
         builder.Services.AddSingleton<TunnelRegistry>();
         builder.Services.AddSingleton<RelaySockets>();

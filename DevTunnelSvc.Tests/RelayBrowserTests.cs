@@ -60,7 +60,7 @@ public sealed partial class RelayTests
             var name = $"web-{i}";
             relay.Registry.Allocate(session.User, name, ensure: false);
             var host = relay.Registry.Claim(session, name);
-            host.Tunnel.Count(totals[i]);
+            host.Tunnel.CountToHost(totals[i]);
             relay.Registry.Release(host);
         }
         await WithPageAsync(relay, page => Assertions.Expect(page.Locator(".traffic"))

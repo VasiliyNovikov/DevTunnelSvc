@@ -418,6 +418,8 @@ public sealed partial class RelayTests
     [TestMethod]
     public Task WispOnlyOpensTheGrantedAuthorityAndLogoutTerminatesTheStream() => WithPreviewAsync(80, async (relay, target, _) =>
     {
+        var snapshot = new MetricSnapshot();
+        using var provider = snapshot.Listen();
         var ct = relay.Token;
         var grant = await GrantAsync(relay, "http", 80);
         using var viewer = grant.Socket();
@@ -458,6 +460,7 @@ public sealed partial class RelayTests
         using var second = await target.AcceptTcpClientAsync(ct);
         await SubmitAsync(relay, "/?handler=Logout", []);
         await WaitForConnectionsAsync(relay);
+        snapshot.AssertTraffic(provider, bytes.Length + 7, 2);
         await AssertDashboardSignedOutAsync(relay);
     });
 
@@ -515,6 +518,8 @@ public sealed partial class RelayTests
     [TestMethod]
     public Task BrowserSshSignsOnlyTheObservedExchangeAndRemembersTheVerifiedHost() => WithBrowserAsync(async (relay, vault) =>
     {
+        var snapshot = new MetricSnapshot();
+        using var provider = snapshot.Listen();
         await SignInBrowserAsync(relay);
         await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "terminal" });
         var key = relay.Profiles.Read(42).Keys.Single();
@@ -559,6 +564,7 @@ public sealed partial class RelayTests
         Assert.Contains("Trusted SSH hosts", await relay.Http.GetStringAsync("/keys", ct));
         Assert.IsNull((await Sign()).Signature);
         await WaitForConnectionsAsync(relay);
+        snapshot.AssertTraffic(provider, greeting.Length, exchange.Length);
         Assert.AreEqual(1, vault.Signatures);
         await RejectChangedHostAsync(relay, key, app, request.Host);
         var stillOpen = await GrantAsync(relay, "ssh", 22, key.Id);

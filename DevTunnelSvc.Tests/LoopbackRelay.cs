@@ -138,6 +138,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
         });
         builder.Logging.ClearProviders();
         builder.Services.AddDataProtection().PersistKeysToFileSystem(root.CreateSubdirectory("keys"));
+        builder.Configuration["APPLICATIONINSIGHTS_CONNECTION_STRING"] = null;
         builder.Configuration["GitHub:ClientSecret"] = "test-only";
         builder.Configuration["RELAY_ALLOWED_GITHUB_USER_IDS"] = AllowedUsers;
         builder.Configuration["Browser:PreviewHost"] = builder.Configuration["Browser:TerminalHost"] = null;

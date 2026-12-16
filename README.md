@@ -124,7 +124,7 @@ One host can publish multiple ports. `unhost`, `disconnect`, `delete`, `status` 
 
 Both sides open outbound secure WebSockets. The relay forwards private TCP, not public web URLs. TLS protects each hop, **not the payload from the relay operator**. The selected origin also receives the relay app's GitHub access token during exchange, never your Microsoft grant or a GitHub refresh token. Use only deployments you trust. Use application-layer encryption if the traffic must stay confidential from the relay.
 
-The relay keeps names, ports, API sessions and counters in memory only. Inactive names expire after 15 minutes. After a restart the service automatically reclaims hosted names and restores listeners from local mappings; applications must reopen interrupted TCP connections.
+The relay keeps names, ports, API sessions and per-tunnel counters in memory only. Operators can collect [aggregate metrics](#relay-metrics) across all tunnels. Inactive names expire after 15 minutes. After a restart the service automatically reclaims hosted names and restores listeners from local mappings; applications must reopen interrupted TCP connections.
 
 The dashboard stays signed in for seven days from sign-in, including across browser and relay restarts. Sign out on shared devices. The relay checks the current GitHub allowlist on each authenticated dashboard request. ASP.NET Core stores the cookie protection keys automatically on Azure App Service. If you host elsewhere, keep the [Data Protection key ring](https://learn.microsoft.com/aspnet/core/security/data-protection/configuration/default-settings) private and persistent across restarts.
 
@@ -163,12 +163,12 @@ Set `RELAY_ALLOWED_GITHUB_USER_IDS` to one positive numeric GitHub account ID or
 
 #### Deploy to Azure with GitHub Actions
 
-The manual [Deploy relay](.github/workflows/relay.yml) workflow tests and publishes the relay, applies [eng/relay.bicep](eng/relay.bicep) in an **existing resource group**, then deploys the code. It stops if the group is missing or inaccessible. It provisions a **billable** single-instance B2 Linux App Service with HTTPS, Always On and `/healthz`. Use a dedicated app: each run reapplies its settings and interrupts active streams.
+The manual [Deploy relay](.github/workflows/relay.yml) workflow tests and publishes the relay, applies [eng/relay.bicep](eng/relay.bicep) in an **existing resource group**, then deploys the code. It stops if the group is missing or inaccessible. It provisions a **billable** single-instance B2 Linux App Service with HTTPS, Always On and `/healthz`, plus Application Insights. Azure creates a dedicated [managed Log Analytics workspace](https://learn.microsoft.com/azure/azure-monitor/app/managed-workspaces) in its own managed resource group. Telemetry ingestion and retention can incur charges. Use a dedicated app: each run reapplies its settings and interrupts active streams.
 
 1. In GitHub **Settings > Environments > relay**, limit deployments to the trusted `main` branch. Add `RELAY_GITHUB_CLIENT_SECRET` as an **environment secret**. The workflow passes it to Bicep's secure parameter, which sets `GitHub__ClientSecret` on the app. Rotate it by updating the environment secret and rerunning the workflow.
 2. In Azure **Microsoft Entra ID > App registrations > New registration**, create a single-tenant deployment identity, e.g. `DevTunnelSvc-deploy`. Leave the redirect URI blank. This is separate from the GitHub OAuth App. You do not need an Azure client secret.
 3. Under **Certificates & secrets > Federated credentials > Add credential**, choose **Other issuer**, name it `github-relay`, and use issuer `https://token.actions.githubusercontent.com` and audience `api://AzureADTokenExchange`. For this repository the exact subject is `repo:VasiliyNovikov@4021496/DevTunnelSvc@1470263760:environment:relay`. For a fork, use [its own GitHub OIDC subject](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
-4. Choose an existing resource group or create a dedicated one yourself in the desired region. Have a subscription administrator ensure `Microsoft.Web` is registered. Open **Resource groups > your group > Access control (IAM)** and assign the deployment identity **Website Contributor** and **Web Plan Contributor**. No subscription-wide role is needed.
+4. Choose an existing resource group or create a dedicated one yourself in the desired region. Have a subscription administrator ensure `Microsoft.Web`, `Microsoft.Insights` and `Microsoft.OperationalInsights` are registered. Open **Resource groups > your group > Access control (IAM)** and assign the deployment identity **Website Contributor** and **Web Plan Contributor**. No subscription-wide role is needed.
 5. In the GitHub `relay` environment add these **variables**:
 
 | Variable | Value |
@@ -184,6 +184,23 @@ The manual [Deploy relay](.github/workflows/relay.yml) workflow tests and publis
 Once the workflow is on the default branch, choose **Actions > Deploy relay > Run workflow** on `main`. Copy the exact **GitHub OAuth redirect URI** from the run summary into your GitHub OAuth App's **Redirect URIs**. Open the **Relay URL** to sign in, and use that URL with `devtunnelsvc server add`. Pushes alone do not deploy.
 
 For a manual deployment into an existing group, run `az deployment group create --resource-group GROUP --template-file eng/relay.bicep --parameters appName=APP allowedGitHubUserIds='123456,789012'` with your own IDs and enter the secure parameter at the prompt. Publish with `dotnet publish DevTunnelSvc/Relay -c Release -o artifacts/relay` and deploy a ZIP of the **contents** of that directory.
+
+#### Relay metrics
+
+Bicep connects the relay to `<appName>-insights` through `APPLICATIONINSIGHTS_CONNECTION_STRING`. Leave this unset to run without Azure telemetry. The relay exports metrics only, not logs, request traces, URLs, credentials, tunnel names, ports, account IDs or payloads. Select **Wait up to five minutes** in **Deploy relay** to check for fresh process and tunnel metrics without opening a tunnel.
+
+In Application Insights **Metrics**, select the **azure.applicationinsights** namespace. Use **Sum** for `dotnet.process.cpu.time` (CPU seconds) and `relay.traffic.bytes` (payload bytes forwarded in both directions, excluding framing and control messages). Use **Average** for `dotnet.process.memory.working_set` (bytes), `relay.tunnels.allocated`, `relay.tunnels.hosted`, `relay.ports.published`, `relay.streams.pending` and `relay.streams.active`. The relay also reports GC, thread pool and HTTP request metrics.
+
+To split CLI, web preview and SSH traffic by direction across all tunnels, run this in Application Insights **Logs**:
+
+```kusto
+customMetrics
+| where name == "relay.traffic.bytes"
+| summarize bytes = sum(valueSum) by bin(timestamp, 5m), direction = tostring(customDimensions.direction)
+| render timechart
+```
+
+`to_host` flows toward the published application; `to_client` flows back to the caller.
 
 #### Enable browser access
 

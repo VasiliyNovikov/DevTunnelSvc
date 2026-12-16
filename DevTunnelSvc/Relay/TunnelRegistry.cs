@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using DevTunnelSvc.Protocol;
 
 namespace DevTunnelSvc.Relay;
@@ -9,7 +10,7 @@ internal sealed class RelayError(int status, string message) : Exception(message
     internal static RelayError Full() => new(StatusCodes.Status429TooManyRequests, "Relay capacity reached. Try again later.");
 }
 
-internal sealed class Allocation(long user, string name)
+internal sealed class Allocation(long user, string name, Counter<long> traffic)
 {
     private long bytes;
     internal long User { get; } = user;
@@ -17,18 +18,40 @@ internal sealed class Allocation(long user, string name)
     internal DateTimeOffset? Expires { get; set; }
     internal HostLease? Host { get; set; }
     internal int Connections { get; set; }
-    internal void Count(int size) => Interlocked.Add(ref bytes, size);
+    internal void CountToHost(int size) => Count(size, "to_host");
+    internal void CountToClient(int size) => Count(size, "to_client");
+
+    private void Count(int size, string direction)
+    {
+        Interlocked.Add(ref bytes, size);
+        traffic.Add(size, new KeyValuePair<string, object?>("direction", direction));
+    }
 
     internal RelayTunnel Snapshot() => new(Name, Host is not null, Host is null ? [] : [.. Host.Ports.Keys.Order()],
         Connections, Interlocked.Read(ref bytes), Expires);
 }
 
-public sealed partial class TunnelRegistry(TimeProvider clock)
+public sealed partial class TunnelRegistry
 {
+    private readonly TimeProvider clock;
+    private readonly Counter<long> traffic;
     private readonly Lock gate = new();
     private readonly Dictionary<(long User, string Name), Allocation> tunnels = [];
     private readonly Dictionary<Guid, HostLease> hosts = [];
     private DateTimeOffset IdleDeadline => clock.GetUtcNow().AddMinutes(15);
+
+    public TunnelRegistry(TimeProvider clock, IMeterFactory meters) : this(clock, meters.Create(RelayMetrics.MeterName)) { }
+
+    internal TunnelRegistry(TimeProvider clock, Meter meter)
+    {
+        this.clock = clock;
+        traffic = meter.CreateCounter<long>("relay.traffic.bytes", "By");
+        meter.CreateObservableGauge("relay.tunnels.allocated", () => { lock (gate) return tunnels.Count; });
+        meter.CreateObservableGauge("relay.tunnels.hosted", () => { lock (gate) return hosts.Count; });
+        meter.CreateObservableGauge("relay.ports.published", () => { lock (gate) return hosts.Values.Sum(h => h.Ports.Count); });
+        meter.CreateObservableGauge("relay.streams.pending", () => { lock (gate) return pending.Count; });
+        meter.CreateObservableGauge("relay.streams.active", () => { lock (gate) return streams.Values.Sum() - pending.Count; });
+    }
 
     internal RelayTunnel[] List(long user)
     {
@@ -48,7 +71,7 @@ public sealed partial class TunnelRegistry(TimeProvider clock)
                 return existing.Snapshot();
             }
             if (tunnels.Count >= 2048 || tunnels.Keys.Count(k => k.User == user) >= 64) throw RelayError.Full();
-            var tunnel = new Allocation(user, name) { Expires = IdleDeadline };
+            var tunnel = new Allocation(user, name, traffic) { Expires = IdleDeadline };
             tunnels.Add((user, name), tunnel);
             return tunnel.Snapshot();
         }
