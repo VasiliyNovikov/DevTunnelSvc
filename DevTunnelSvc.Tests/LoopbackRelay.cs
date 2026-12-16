@@ -40,7 +40,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     internal CancellationToken Token => limit.Token;
     internal RelaySessions Sessions => app.Services.GetRequiredService<RelaySessions>();
     internal TunnelRegistry Registry => app.Services.GetRequiredService<TunnelRegistry>();
-    internal string TunnelDirectory => Path.Combine(root.FullName, "tunnels");
+    internal string TunnelDirectory { get; }
     internal string? AllowedUsers { get; set; }
     internal bool RejectGitHub { get; set; }
     internal bool SharedHost { get; private init; }
@@ -61,9 +61,10 @@ internal sealed class LoopbackRelay : IAsyncDisposable
         return X509CertificateLoader.LoadPkcs12(temporary.Export(X509ContentType.Pkcs12), null);
     }
 
-    private LoopbackRelay(string? allowedUsers, ISshVault? vault, string? webRoot)
+    private LoopbackRelay(string? allowedUsers, ISshVault? vault, string? webRoot, string? tunnelDirectory)
     {
         AllowedUsers = allowedUsers;
+        TunnelDirectory = tunnelDirectory ?? Path.Combine(root.FullName, "tunnels");
         testVault = vault;
         this.webRoot = webRoot;
         limit = new(TimeSpan.FromSeconds(webRoot is not null ? 120 : 30));
@@ -103,9 +104,10 @@ internal sealed class LoopbackRelay : IAsyncDisposable
         return HttpStub.Json(result, access == "unavailable" ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
     }
 
-    internal static async Task<LoopbackRelay> StartAsync(string? allowedUsers = "*", ISshVault? vault = null, string? webRoot = null, bool sharedHost = false)
+    internal static async Task<LoopbackRelay> StartAsync(string? allowedUsers = "*", ISshVault? vault = null, string? webRoot = null,
+        bool sharedHost = false, string? tunnelDirectory = null)
     {
-        var relay = new LoopbackRelay(allowedUsers, vault, webRoot) { SharedHost = sharedHost };
+        var relay = new LoopbackRelay(allowedUsers, vault, webRoot, tunnelDirectory) { SharedHost = sharedHost };
         try { await relay.ListenAsync(relay.Ports.Reserve()); return relay; }
         catch { await relay.DisposeAsync(); throw; }
     }
@@ -185,10 +187,11 @@ internal sealed class LoopbackRelay : IAsyncDisposable
         await ListenAsync(Origin.Port);
     }
 
-    private async Task StopAsync()
+    internal async Task StopAsync()
     {
         await app.StopAsync(Token);
         await app.DisposeAsync();
+        app = null!;
     }
 
     internal async Task<RelayTunnelProvider> MachineAsync(string access = "fixture", Action<string>? log = null)

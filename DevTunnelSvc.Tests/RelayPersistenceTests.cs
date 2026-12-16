@@ -38,6 +38,32 @@ public sealed partial class RelayTests
     }
 
     [TestMethod]
+    public async Task OverlappingRelayWarmsUpButWaitsForFinalCountsAndDeletesBeforeServing()
+    {
+        await using var running = await LoopbackRelay.StartAsync();
+        var host = PublishPort(running, "live", 80);
+        running.Registry.Allocate(42, "old", ensure: false);
+        await using var replacement = await LoopbackRelay.StartAsync(tunnelDirectory: running.TunnelDirectory);
+        using var health = await replacement.Http.GetAsync("/healthz", replacement.Token);
+        Assert.AreEqual(HttpStatusCode.OK, health.StatusCode);
+        using var waiting = await replacement.Http.GetAsync("/", replacement.Token);
+        Assert.AreEqual(HttpStatusCode.ServiceUnavailable, waiting.StatusCode);
+
+        var stream = running.Registry.Begin(42, "live", 80);
+        stream.CountToHost(123);
+        running.Registry.End(stream);
+        running.Registry.Release(host);
+        running.Registry.Delete(42, "old");
+        await running.StopAsync();
+        replacement.Clock.Advance(TimeSpan.FromSeconds(1));
+        await replacement.UntilAsync(() => replacement.Registry.Ready);
+        Assert.IsTrue(replacement.Registry.List(42) is [{ Name: "live", Bytes: 123 }]);
+        var restored = (await (await replacement.MachineAsync()).ListAsync(replacement.Token)).Single();
+        Assert.AreEqual(0UL, restored.HostConnections);
+        Assert.IsEmpty(restored.TunnelPorts);
+    }
+
+    [TestMethod]
     public async Task HostReturningAtIdleDeadlineCannotRenewExpiredTrafficBeforeTheNextSweep()
     {
         await using var relay = await LoopbackRelay.StartAsync();
@@ -115,6 +141,7 @@ public sealed partial class RelayTests
     {
         internal TaskCompletionSource Writing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool TryAcquire() => true;
         public IEnumerable<SavedTunnel> Read() => [];
         public bool TryDelete(long user, string name) => false;
 
@@ -166,9 +193,11 @@ public sealed partial class RelayTests
         await using var original = await machine.OpenAsync(Host(site), ct);
         var local = Client(relay);
         await using var client = await peer.OpenAsync(local, ct);
-        var directory = relay.TunnelDirectory;
-        var held = directory + ".held";
-        Directory.Move(directory, held);
+        var path = Directory.GetFiles(relay.TunnelDirectory, "*.tunnel.json").Single();
+        var other = Path.Combine(relay.TunnelDirectory, "42.other.tunnel.json");
+        File.Move(path, path + ".held");
+        Directory.CreateDirectory(path);
+        Directory.CreateDirectory(other);
         try
         {
             var rejected = await Assert.ThrowsExactlyAsync<RelayRequestException>(() => machine.CreateAsync("other", ct));
@@ -187,7 +216,12 @@ public sealed partial class RelayTests
             await relay.WaitForUnhostedAsync();
             relay.Registry.Checkpoint(includeTraffic: false);
         }
-        finally { Directory.Move(held, directory); }
+        finally
+        {
+            Directory.Delete(other);
+            Directory.Delete(path);
+            File.Move(path + ".held", path);
+        }
         var expiry = relay.Clock.GetUtcNow().AddDays(14);
         await relay.RestartAsync();
         var restored = relay.Registry.List(42).Single();
@@ -200,7 +234,7 @@ public sealed partial class RelayTests
     public async Task InvalidCatalogCannotReassignAnAccountOrInjectInvalidPorts()
     {
         await using var relay = await LoopbackRelay.StartAsync();
-        var store = new TunnelStore(relay.TunnelDirectory, NullLogger.Instance);
+        using var store = new TunnelStore(relay.TunnelDirectory, NullLogger.Instance);
         var path = Path.Combine(relay.TunnelDirectory, "42.web.tunnel.json");
         const string valid = """
             {"version":1,"user":42,"name":"web","expiresAt":"2035-01-01T00:00:00Z","lastPorts":[80],"portBytes":{"80":3200}}

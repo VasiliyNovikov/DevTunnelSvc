@@ -21,22 +21,38 @@ internal sealed partial class TunnelJson : JsonSerializerContext;
 
 internal interface ITunnelStore
 {
+    bool TryAcquire();
     IEnumerable<SavedTunnel> Read();
     bool TrySave(SavedTunnel saved);
     bool TryDelete(long user, string name);
 }
 
-internal sealed partial class TunnelStore(string root, ILogger logger) : ITunnelStore
+internal sealed partial class TunnelStore(string root, ILogger logger) : ITunnelStore, IDisposable
 {
+    private const int WouldBlock = 11, SharingViolation = unchecked((int)0x80070020);
+    private FileStream? lease;
+
+    public bool TryAcquire()
+    {
+        try
+        {
+            lease ??= File.Open(Path.Combine(root, "catalog.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            return true;
+        }
+        catch (IOException ex) when (ex.HResult is WouldBlock or SharingViolation) { return false; }
+    }
+
+    public void Dispose() => lease?.Dispose();
+
     private static string FileName(long user, string name) => FormattableString.Invariant($"{user}.{name}.tunnel.json");
 
     public IEnumerable<SavedTunnel> Read()
     {
         foreach (var path in Directory.EnumerateFiles(root, "*.tunnel.json"))
-            yield return ReadFile(path);
+            if (ReadFile(path) is { } saved) yield return saved;
     }
 
-    private static SavedTunnel ReadFile(string path)
+    private static SavedTunnel? ReadFile(string path)
     {
         try
         {
@@ -49,6 +65,7 @@ internal sealed partial class TunnelStore(string root, ILogger logger) : ITunnel
                     return saved;
             }
         }
+        catch (FileNotFoundException) { return null; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             throw new InvalidDataException($"Cannot read relay tunnel data ({ex.GetType().Name}).");

@@ -21,19 +21,16 @@ public sealed partial class TunnelRegistry
     private readonly Lock gate = new();
     private readonly Dictionary<(long User, string Name), Allocation> tunnels = [];
     private readonly Dictionary<Guid, HostLease> hosts = [];
+    private volatile bool ready;
+    internal bool Ready => ready;
     private DateTimeOffset IdleDeadline => clock.GetUtcNow().AddDays(14);
-
-    public TunnelRegistry(TimeProvider clock, IMeterFactory meters, IConfiguration configuration, IWebHostEnvironment environment,
-        ILogger<TunnelRegistry> logger) : this(clock, meters.Create(RelayMetrics.MeterName),
-        configuration["Tunnels:DataDirectory"] is { } path ? new TunnelStore(RelayFiles.PrivateDirectory(path, environment), logger) : null)
-    { }
 
     internal TunnelRegistry(TimeProvider clock, Meter meter, ITunnelStore? store = null)
     {
         this.clock = clock;
         this.store = store;
         traffic = meter.CreateCounter<long>("relay.traffic.bytes", "By");
-        if (store is not null) Restore(store);
+        TryRestore();
         meter.CreateObservableGauge("relay.tunnels.allocated", () => { lock (gate) return tunnels.Count; });
         meter.CreateObservableGauge("relay.tunnels.hosted", () => { lock (gate) return hosts.Count; });
         meter.CreateObservableGauge("relay.ports.published", () => { lock (gate) return hosts.Values.Sum(h => h.Ports.Count); });
@@ -42,6 +39,18 @@ public sealed partial class TunnelRegistry
     }
 
     private bool Full(long user) => tunnels.Count >= 2048 || tunnels.Keys.Count(k => k.User == user) >= 64;
+
+    internal bool TryRestore()
+    {
+        if (ready) return true;
+        if (store is not null)
+        {
+            if (!store.TryAcquire()) return false;
+            Restore(store);
+        }
+        ready = true;
+        return true;
+    }
 
     private void Restore(ITunnelStore files)
     {
@@ -54,7 +63,7 @@ public sealed partial class TunnelRegistry
                 continue;
             }
             if (Full(saved.User)) throw new InvalidDataException("Saved tunnels exceed relay capacity.");
-            tunnels.Add((saved.User, saved.Name), new(saved, traffic));
+            lock (gate) tunnels.Add((saved.User, saved.Name), new(saved, traffic));
         }
     }
 

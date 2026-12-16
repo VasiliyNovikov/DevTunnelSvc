@@ -162,6 +162,8 @@ The [ASP.NET Core 11 app](DevTunnelSvc/Relay) serves the dashboard, REST API and
 
 For persistence, set `Tunnels__DataDirectory` to a private, writable, persistent absolute directory outside the web root. The Azure template sets `/home/data/devtunnelsvc-tunnels`. Without this setting the catalog is memory-only. Each JSON file contains the numeric GitHub account ID, tunnel name, expiry, last known tunnel ports and cumulative byte counts by port. It contains no credentials, local target addresses or traffic contents.
 
+Use storage that honors exclusive file opens. During an overlapping restart the incoming process answers `/healthz` for warmup but returns HTTP 503 for other requests until the outgoing process finishes its checkpoint and releases `catalog.lock`. If the directory is still busy after two minutes, check for another running instance. Do not delete the lock file.
+
 If storage becomes unavailable, creating or deleting a tunnel fails. Existing tunnels can still change ports and reconnect. The relay logs failed writes and retries at the next checkpoint; unsaved changes can be lost if it restarts first. A malformed file prevents startup; restore it from backup or remove it to discard that tunnel's history.
 
 Set `RELAY_ALLOWED_GITHUB_USER_IDS` to one positive numeric GitHub account ID or a comma-separated list, such as `123456,789012`. Find your ID with `gh api user --jq .id` or another account's with `gh api users/USERNAME --jq .id`. A standalone `*` allows all authenticated accounts. **Missing, blank or malformed values deny everyone**, including lists with empty entries, usernames or a mix of `*` and IDs. The relay reads this setting at startup and checks dashboard login, token exchange and renewal, API calls and WebSocket handshakes.

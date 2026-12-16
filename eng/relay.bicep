@@ -97,6 +97,7 @@ resource settings 'Microsoft.Web/sites/config@2024-11-01' = {
     Browser__VaultUri: empty(provisionVaultName) ? vaultUri : sshVault!.outputs.vaultUri
     Browser__DataDirectory: '/home/data/devtunnelsvc-browser'
     Tunnels__DataDirectory: '/home/data/devtunnelsvc-tunnels'
+    WEBSITE_WARMUP_PATH: '/healthz'
     APPLICATIONINSIGHTS_CONNECTION_STRING: insights.properties.ConnectionString
     ASPNETCORE_FORWARDEDHEADERS_ENABLED: 'true'
     WEBSITE_RUN_FROM_PACKAGE: '1'

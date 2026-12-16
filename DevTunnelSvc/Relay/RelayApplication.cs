@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using DevTunnelSvc.Protocol;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -31,10 +32,9 @@ internal static class RelayApplication
         BrowserSites.Configure(builder);
         RelayMetrics.Configure(builder);
         builder.Services.AddSingleton<RelaySessions>();
-        builder.Services.AddSingleton<TunnelRegistry>();
+        ConfigureCatalog(builder, clock);
         builder.Services.AddSingleton<RelaySockets>();
         builder.Services.AddHostedService<ExpiryWorker>();
-        builder.Services.AddHostedService<TunnelCheckpoints>();
         builder.Services.AddRazorPages();
         builder.Services.AddOpenApi(RelayApi.Version, RelayDocument.Configure);
         RelayPolicy.ConfigureLimits(builder);
@@ -43,11 +43,24 @@ internal static class RelayApplication
         RelayRoutes.Configure(app);
         return app;
     }
+
+    private static void ConfigureCatalog(WebApplicationBuilder builder, TimeProvider clock)
+    {
+        if (builder.Configuration["Tunnels:DataDirectory"] is { } path)
+        {
+            var root = RelayFiles.PrivateDirectory(path, builder.Environment);
+            builder.Services.AddSingleton<ITunnelStore>(services => new TunnelStore(root, services.GetRequiredService<ILogger<TunnelStore>>()));
+        }
+        builder.Services.AddSingleton(services => new TunnelRegistry(clock,
+            services.GetRequiredService<IMeterFactory>().Create(RelayMetrics.MeterName), services.GetService<ITunnelStore>()));
+        builder.Services.AddHostedService<TunnelCheckpoints>();
+    }
 }
 
 internal sealed class TunnelCheckpoints(TunnelRegistry tunnels, TimeProvider clock) : BackgroundService
 {
     private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(1), clock);
+    private readonly DateTimeOffset handoffDeadline = clock.GetUtcNow().AddMinutes(2);
     private DateTimeOffset nextTraffic = clock.GetUtcNow().AddMinutes(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -57,12 +70,20 @@ internal sealed class TunnelCheckpoints(TunnelRegistry tunnels, TimeProvider clo
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
                 var now = clock.GetUtcNow();
+                if (!tunnels.TryRestore())
+                {
+                    if (now >= handoffDeadline) throw new InvalidOperationException("Another relay still owns the tunnel directory.");
+                    continue;
+                }
                 var due = now >= nextTraffic;
                 if (due) nextTraffic = now.AddMinutes(1);
                 tunnels.Checkpoint(includeTraffic: due);
             }
         }
-        finally { tunnels.Checkpoint(includeTraffic: true); }
+        finally
+        {
+            if (tunnels.Ready) tunnels.Checkpoint(includeTraffic: true);
+        }
     }
 
     public override void Dispose()
@@ -78,6 +99,7 @@ internal static class RelayRoutes
     {
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = RelayApi.Heartbeat, KeepAliveTimeout = RelayApi.Heartbeat });
         app.Use(RelayPolicy.HandleAsync);
+        RequireCatalog(app);
         app.Use(app.Services.GetRequiredService<BrowserSites>().PolicyAsync);
         app.UseRateLimiter();
         app.UseAuthentication();
@@ -90,6 +112,16 @@ internal static class RelayRoutes
         app.MapRelay();
         // Browsers can negotiate an HTTP/2 extended CONNECT instead of an HTTP/1.1 upgrade.
         app.MapMethods("/view-socket/{id:guid}", [HttpMethods.Get, HttpMethods.Connect], BrowserSockets.OpenAsync).ExcludeFromDescription();
+    }
+
+    private static void RequireCatalog(WebApplication app)
+    {
+        var tunnels = app.Services.GetRequiredService<TunnelRegistry>();
+        if (tunnels.Ready) return;
+        // App Service waits for warmup before draining the previous process and its final checkpoint.
+        RelayPolicy.WaitingForHandoff(app.Logger);
+        app.Use((context, next) => tunnels.Ready || context.Request.Path == "/healthz"
+            ? next(context) : Results.StatusCode(StatusCodes.Status503ServiceUnavailable).ExecuteAsync(context));
     }
 }
 
@@ -140,6 +172,9 @@ internal static partial class RelayPolicy
 
     [LoggerMessage(LogLevel.Warning, "RELAY_ALLOWED_GITHUB_USER_IDS is missing or invalid. All GitHub accounts are denied.")]
     internal static partial void NoAllowedUsers(ILogger logger);
+
+    [LoggerMessage(LogLevel.Information, "Waiting for the previous relay to release the tunnel directory.")]
+    internal static partial void WaitingForHandoff(ILogger logger);
 }
 
 internal sealed class ExpiryWorker(RelaySessions sessions, TimeProvider clock, BrowserAccess access) : BackgroundService
