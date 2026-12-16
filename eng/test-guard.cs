@@ -26,18 +26,24 @@ foreach (var (file, line) in new[]
     ("x.cs", "[ExcludeFromCodeCoverage]"), ("code.cs", "// Stryker disable once all"),
     ("test.cs", "Assert.Inconclusive(\"flaky\");"), ("sample.cs", "/* Stryker disable all */"),
     (".globalconfig", "dotnet_diagnostic.CA1502.severity = suggestion"),
+    ("code.cs", "#nullable disable warnings"), ("core.csproj", "<AnalysisMode>None</AnalysisMode>"),
+    ("build.props", "<Nullable>annotations</Nullable>"),
     (".editorconfig", "dotnet_diagnostic.CA2016.severity = none"), ("x.props", "<NoWarn>CS1000</NoWarn>"),
     ("app.csproj", "<ExcludeByFile>foo</ExcludeByFile>"), ("stryker-config.json", "\"ignore-methods\": []")
 })
     if (!QualityPolicy.Inspect(file) || QualityPolicy.Risk(file, line) is null)
         throw new InvalidDataException($"Missed a quality exception in {file}: {line}");
-if (QualityPolicy.Risk("build.props", "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>", removed: true) is null ||
+if (QualityPolicy.Risk("build.props", "<Nullable>enable</Nullable>", removed: true) is null ||
+    QualityPolicy.Risk("build.props", "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>", removed: true) is null ||
     QualityPolicy.Risk("tests.csproj", "<ThresholdType>line,branch</ThresholdType>", removed: true) is null ||
     QualityPolicy.Risk(".globalconfig", "dotnet_diagnostic.CA1506.severity = warning", removed: true) is null)
     throw new InvalidDataException("Removing an enabled gate must be reported.");
 const string workflow = ".github/workflows/ci.yml";
 const string dependencies = "needs: [test, mutation]";
+foreach (var step in new[] { "run: dotnet test DevTunnelSvc.slnx", "for test in Dashboard GhosttyConnects; do", "if: matrix.rid != 'linux-x64'" })
+    if (QualityPolicy.Risk(workflow, step, removed: true) is null) throw new InvalidDataException($"Lost test selection: {step}");
 if (!QualityPolicy.Inspect(workflow) || QualityPolicy.Risk(workflow, "run: dotnet eng/metrics.cs", removed: true) is null ||
+    QualityPolicy.Risk(workflow, "if: false") is null || QualityPolicy.Risk(workflow, "dotnet test --filter SomeTest") is null ||
     QualityPolicy.Risk(workflow, "continue-on-error: true") is null || QualityPolicy.Risk(workflow, dependencies, removed: true) is null ||
     QualityPolicy.PreservesDependencies(dependencies, [new(1, "needs: [test, policy]")]) ||
     !QualityPolicy.PreservesDependencies(dependencies, [new(1, "needs: [test, policy, mutation]")]) ||

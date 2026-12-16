@@ -12,22 +12,27 @@ internal static class QualityPolicy
         var line = text.TrimStart();
         if (path == ".github/workflows/ci.yml")
         {
-            if (removed && Matches(@"^(mutation|policy|needs):|\bdotnet\s+(eng/(test-)?(quality|guard|architecture|metrics|duplication)\.cs\b|format\b.*--verify-no-changes)"))
+            if (removed && Matches(@"^(test|mutation|policy|needs|if):|^for test in\b|\bdotnet\s+(test\b|build\b|eng/[\w-]+\.cs\b|format\b.*--verify-no-changes)"))
                 return "changed CI gate";
-            if (!removed && Matches(@"^continue-on-error:\s*(?!false\b)\S|\|\|\s*true\b")) return "ignored CI failure";
+            if (!removed && Matches(@"^continue-on-error:\s*(?!false\b)\S|\|\|\s*true\b|^if:\s*(\$\{\{\s*)?false\b"))
+                return "ignored CI failure";
+            if (!removed && Matches(@"(?:^|\s)--filter\b")) return "test selection";
             return null;
         }
-        if (removed)
-            return Matches(@"^dotnet_.*\.severity\s*=\s*(error|warning)\b|<(TreatWarningsAsErrors|EnableNETAnalyzers|AnalysisMode|Threshold\w*|RunAnalyzers\w*)\b|CA15(01|02|05|06)\(|<AdditionalFiles\b.*_MetricsConfig")
-                ? "changed gate configuration" : null;
         if (path.EndsWith(".cs", StringComparison.Ordinal))
         {
-            if (Matches(@"^#\s*pragma\s+warning\s+disable\b|^\[.*\b(?:Unconditional)?SuppressMessage(?:Attribute)?\b"))
+            if (removed) return null;
+            if (Matches(@"^#\s*(pragma\s+warning\s+disable|nullable\s+disable)\b|^\[.*\b(?:Unconditional)?SuppressMessage(?:Attribute)?\b"))
                 return "analyzer suppression";
             if (Matches(@"^\[.*\bIgnore(?:Attribute)?\b|^(?!//).*(?:^|[\s;{])Assert\.Inconclusive\s*\(")) return "ignored test";
             if (Matches(@"^\[.*\bExcludeFromCodeCoverage(?:Attribute)?\b|(?:^|\s)(?://|/\*|\*)\s*Stryker\s+disable\b")) return "test exclusion";
+            return null;
         }
-        else if (Matches(@"^dotnet_.*\.severity\s*=\s*(none|silent|suggestion|default)\b|<(NoWarn|WarningsNotAsErrors)\b|<(EnableNETAnalyzers|TreatWarningsAsErrors|RunAnalyzers\w*)>\s*false"))
+        if (removed)
+            return Matches(@"^dotnet_.*\.severity\s*=\s*(error|warning)\b|<(Nullable|TreatWarningsAsErrors|EnableNETAnalyzers|AnalysisMode|Threshold\w*|RunAnalyzers\w*)\b|CA15(01|02|05|06)\(|<AdditionalFiles\b.*_MetricsConfig")
+                ? "changed gate configuration" : null;
+        if (Matches(@"^dotnet_.*\.severity\s*=\s*(none|silent|suggestion|default)\b|<(NoWarn|WarningsNotAsErrors)\b|<(EnableNETAnalyzers|TreatWarningsAsErrors|RunAnalyzers\w*)>\s*false")
+            || Matches(@"<Nullable>\s*(disable|annotations)|<AnalysisMode>\s*(None|Minimum)"))
             return "disabled diagnostic";
         else if (Matches("""<(Exclude|ExcludeByFile|ExcludeByAttribute|Compile\s+Remove)\b|"(mutate|ignore-methods|ignore-mutations|excluded-linq-expressions)"\s*:"""))
             return "test or measurement exclusion";
