@@ -563,6 +563,7 @@ public sealed partial class RelayTests
         Assert.AreEqual(request.Host, relay.Profiles.Read(42).Fingerprint("web", 22));
         Assert.Contains("Trusted SSH hosts", await relay.Http.GetStringAsync("/keys", ct));
         Assert.IsNull((await Sign()).Signature);
+        await ExpectSshRejectionCloseAsync(web, ct);
         await WaitForConnectionsAsync(relay);
         snapshot.AssertTraffic(provider, greeting.Length, exchange.Length);
         Assert.AreEqual(1, vault.Signatures);
@@ -598,7 +599,15 @@ public sealed partial class RelayTests
         Assert.IsNull(response.Signature);
         Assert.IsNotNull(response.Error);
         Assert.Contains("host key changed", response.Error);
+        await ExpectSshRejectionCloseAsync(client, relay.Token);
         Assert.AreEqual(trusted, relay.Profiles.Read(42).Fingerprint("web", 22));
+    }
+
+    private static async Task ExpectSshRejectionCloseAsync(WebSocket socket, CancellationToken ct)
+    {
+        var end = await socket.ReceiveAsync(new ArraySegment<byte>(new byte[1]), ct);
+        Assert.AreEqual(WebSocketMessageType.Close, end.MessageType);
+        Assert.AreEqual(WebSocketCloseStatus.PolicyViolation, end.CloseStatus);
     }
 
     [TestMethod]

@@ -18,9 +18,13 @@ internal sealed class SshTerminal(BrowserSockets viewer, SshKeys keys, BrowserPr
         connected.CancelAfter(TimeSpan.FromMinutes(2));
         var read = FromHostAsync(host, tunnel.CountToClient, connected.Token);
         var write = ToHostAsync(host, key, tunnel.CountToHost, connected);
-        await Task.WhenAny(read, write);
+        var first = await Task.WhenAny(read, write);
         await connected.CancelAsync();
-        await Task.WhenAll(read, write);
+        // Propagating our own host-read cancellation aborts the viewer request and can discard the signing reply.
+        try { await Task.WhenAll(read, write); }
+        catch (OperationCanceledException) when (first == write && write.IsCompletedSuccessfully && !ct.IsCancellationRequested) { }
+        var status = await write;
+        await viewer.Client.CloseOutputAsync(status, null, ct);
     }
 
     private async Task FromHostAsync(WebSocket host, Action<int> count, CancellationToken ct)
@@ -34,7 +38,7 @@ internal sealed class SshTerminal(BrowserSockets viewer, SshKeys keys, BrowserPr
         }
     }
 
-    private async Task ToHostAsync(WebSocket host, SshKey key, Action<int> count, CancellationTokenSource connected)
+    private async Task<WebSocketCloseStatus> ToHostAsync(WebSocket host, SshKey key, Action<int> count, CancellationTokenSource connected)
     {
         var block = new byte[RelayWire.BlockSize];
         var ct = connected.Token;
@@ -43,11 +47,11 @@ internal sealed class SshTerminal(BrowserSockets viewer, SshKeys keys, BrowserPr
             var (type, size) = await RelayWire.ReceiveAsync(viewer.Client, block, ct);
             if (type == WebSocketMessageType.Text)
             {
-                if (!await SignAsync(key, block.AsMemory(0, size), ct)) return;
+                if (!await SignAsync(key, block.AsMemory(0, size), ct)) return WebSocketCloseStatus.PolicyViolation;
                 connected.CancelAfter(Timeout.InfiniteTimeSpan);
                 continue;
             }
-            if (size == 0) return;
+            if (size == 0) return WebSocketCloseStatus.NormalClosure;
             await host.SendAsync(block.AsMemory(0, size), WebSocketMessageType.Binary, true, ct);
             count(size);
         }
