@@ -336,9 +336,8 @@ public sealed partial class RelayTests
         await live.DisposeAsync();
         Assert.IsTrue(await first.DeleteAsync(mapping.Tunnel, ct));
         await second.CreateAsync(null, ct);
-        relay.Clock.AdjustTime(relay.Clock.GetUtcNow().AddDays(14).AddSeconds(-1));
-        relay.Clock.Advance(TimeSpan.FromSeconds(1));
-        await relay.UntilAsync(() => relay.Registry.List(73).Length == 0);
+        relay.Clock.AdjustTime(relay.Clock.GetUtcNow().AddDays(14));
+        Assert.IsEmpty(relay.Registry.List(73));
     }
 
     [TestMethod]

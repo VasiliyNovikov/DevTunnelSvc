@@ -5,6 +5,7 @@ using System.Text.Json;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Relay;
 using DevTunnelSvc.RelayClient;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
@@ -32,6 +33,8 @@ public sealed partial class RelayTests
         Assert.AreEqual("web", relay.Registry.List(42).Single().Name);
         relay.Clock.AdjustTime(deadline);
         Assert.IsEmpty(relay.Registry.List(42));
+        relay.Clock.Advance(TimeSpan.FromSeconds(1));
+        await relay.UntilAsync(() => !Directory.EnumerateFiles(relay.TunnelDirectory, "*.json").Any());
         await relay.RestartAsync();
         Assert.IsEmpty(relay.Registry.List(42));
         Assert.IsEmpty(Directory.GetFiles(relay.TunnelDirectory, "*.json"));
@@ -64,6 +67,27 @@ public sealed partial class RelayTests
     }
 
     [TestMethod]
+    public async Task ASecondRelayCannotTakeOverOrServeAnEmptyCatalogIfTheOwnerNeverStops()
+    {
+        await using var owner = await LoopbackRelay.StartAsync();
+        owner.Registry.Allocate(42, "keep", ensure: false);
+        var clock = new FakeTimeProvider();
+        using var blocked = new TunnelStore(owner.TunnelDirectory, NullLogger.Instance);
+        using var meter = new Meter(nameof(ASecondRelayCannotTakeOverOrServeAnEmptyCatalogIfTheOwnerNeverStops));
+        var registry = new TunnelRegistry(clock, meter, blocked);
+        using var worker = new TunnelCheckpoints(registry, clock);
+        await worker.StartAsync(owner.Token);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => worker.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Contains("Another relay", error.Message);
+        Assert.IsFalse(registry.Ready);
+        var denied = Assert.ThrowsExactly<InvalidOperationException>(() => blocked.TryDelete(42, "keep"));
+        Assert.Contains("own", denied.Message);
+        await owner.RestartAsync();
+        Assert.AreEqual("keep", owner.Registry.List(42).Single().Name);
+    }
+
+    [TestMethod]
     public async Task HostReturningAtIdleDeadlineCannotRenewExpiredTrafficBeforeTheNextSweep()
     {
         await using var relay = await LoopbackRelay.StartAsync();
@@ -73,6 +97,8 @@ public sealed partial class RelayTests
         relay.Registry.End(pair);
         relay.Registry.Release(host);
         relay.Clock.AdjustTime(relay.Clock.GetUtcNow().AddDays(14));
+        using var returning = new RelaySession(42, relay.Clock.GetUtcNow().AddMinutes(15));
+        Assert.AreEqual(404, Assert.ThrowsExactly<RelayError>(() => relay.Registry.Claim(returning, "expired")).Status);
         var fresh = relay.Registry.Allocate(42, "expired", ensure: true);
         Assert.AreEqual(0L, fresh.Bytes);
         Assert.IsEmpty(fresh.PortTraffic!);
@@ -140,6 +166,9 @@ public sealed partial class RelayTests
         relay.Clock.Advance(TimeSpan.FromSeconds(58));
         Assert.IsFalse(ReadSnapshot().GetProperty("portBytes").TryGetProperty("443", out _));
         await ObserveNextBatchAsync(row => row.GetProperty("portBytes").TryGetProperty("443", out var bytes) && bytes.GetInt64() == 17);
+        relay.Clock.Advance(TimeSpan.FromMinutes(1));
+        var activeDeadline = relay.Clock.GetUtcNow().AddDays(14);
+        await relay.UntilAsync(() => ReadSnapshot().GetProperty("expiresAt").GetDateTimeOffset() == activeDeadline);
         pair.CountToClient(53);
         registry.End(pair);
         await relay.RestartAsync();
@@ -206,7 +235,9 @@ public sealed partial class RelayTests
             store.Resume.TrySetResult();
             await pending;
         }
-        Assert.ThrowsExactly<RelayError>(() => registry.Delete(73, "slow"));
+        var failure = Assert.ThrowsExactly<RelayError>(() => registry.Delete(73, "slow"));
+        Assert.AreEqual(503, failure.Status);
+        Assert.Contains("storage", failure.Message);
         Assert.AreEqual("slow", registry.List(73).Single().Name);
     }
 
@@ -241,6 +272,7 @@ public sealed partial class RelayTests
                 Assert.IsTrue(relay.Registry.List(42) is [{ Ports: [22] }]);
             await relay.WaitForUnhostedAsync();
             relay.Registry.Checkpoint(includeTraffic: false);
+            Assert.IsEmpty(Directory.GetFiles(relay.TunnelDirectory, "*.tmp"));
         }
         finally
         {
@@ -255,6 +287,69 @@ public sealed partial class RelayTests
         Assert.AreEqual(6L, restored.Bytes);
         Assert.IsTrue(restored.PortTraffic is [{ Port: 22 }]);
     });
+
+    [TestMethod]
+    public void TunnelHistoryMustBePrivateAndOutsideTheConfiguredWebRoot()
+    {
+        var root = Directory.CreateTempSubdirectory("dts-data-");
+        try
+        {
+            var web = root.CreateSubdirectory("public").FullName;
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                ContentRootPath = root.FullName,
+                WebRootPath = web,
+                EnvironmentName = "Testing"
+            });
+            string Open(string path) => RelayFiles.PrivateDirectory(path, builder.Environment);
+            Assert.Contains("absolute", Assert.ThrowsExactly<InvalidOperationException>(() => Open(".")).Message);
+            var exposed = Path.Combine(web, "catalog");
+            Assert.Contains("outside", Assert.ThrowsExactly<InvalidOperationException>(() => Open(exposed)).Message);
+            Assert.IsFalse(Directory.Exists(exposed));
+            var data = Open(Path.Combine(root.FullName, "public-private"));
+            using var store = new TunnelStore(data, NullLogger.Instance);
+            Assert.IsTrue(store.TryAcquire());
+            Assert.IsTrue(store.TrySave(new(1, 42, "web", DateTimeOffset.MaxValue, [], [])));
+            var file = Directory.GetFiles(data, "*.json").Single();
+            if (!OperatingSystem.IsWindows())
+            {
+                const UnixFileMode owner = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                Assert.AreEqual(owner | UnixFileMode.UserExecute, File.GetUnixFileMode(data));
+                Assert.AreEqual(owner, File.GetUnixFileMode(file));
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [TestMethod]
+    public void ColdRestoreReclaimsExpiredCapacityAndRejectsAnOverfullCatalog()
+    {
+        var directory = Directory.CreateTempSubdirectory("dts-capacity-");
+        try
+        {
+            var clock = new FakeTimeProvider();
+            using var meter = new Meter(nameof(ColdRestoreReclaimsExpiredCapacityAndRejectsAnOverfullCatalog));
+            var name = new SavedTunnel(1, 42, "expired", clock.GetUtcNow(), [], []);
+            var full = name with { ExpiresAt = name.ExpiresAt.AddDays(1), LastPorts = [.. Enumerable.Range(1, RelayApi.PortLimit)] };
+            using (var store = new TunnelStore(directory.FullName, NullLogger.Instance))
+            {
+                Assert.IsTrue(store.TryAcquire());
+                Assert.IsTrue(store.TrySave(name));
+                for (int i = 63; i >= 0; --i)
+                    Assert.IsTrue(store.TrySave(full with { Name = $"job-{i:D2}" }));
+                var restored = new TunnelRegistry(clock, meter, store).List(42);
+                Assert.HasCount(64, restored);
+                Assert.AreEqual("job-00", restored[0].Name);
+                Assert.HasCount(RelayApi.PortLimit, restored[0].PortTraffic!);
+                Assert.HasCount(64, Directory.GetFiles(directory.FullName, "*.json"));
+                Assert.IsTrue(store.TrySave(full with { Name = "overflow" }));
+            }
+            using var excessive = new TunnelStore(directory.FullName, NullLogger.Instance);
+            var error = Assert.ThrowsExactly<InvalidDataException>(() => new TunnelRegistry(clock, meter, excessive));
+            Assert.Contains("capacity", error.Message);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
 
     [TestMethod]
     public void InvalidCatalogCannotReassignAnAccountOrInjectInvalidPorts()
