@@ -6,16 +6,13 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Security.Cryptography;
 
-var goTerminal = args.Contains("--terminal");
-var dotnetTerminal = args.Contains("--terminal-dotnet");
-if (args.Length == 0 || (goTerminal && dotnetTerminal) || args.Any(arg => arg is not ("--terminal" or "--terminal-dotnet" or "--preview")))
+if (args.Length == 0 || args.Any(arg => arg is not ("--terminal" or "--preview")))
 {
-    Console.Error.WriteLine("Usage: dotnet eng/relay-assets.cs [--terminal | --terminal-dotnet] [--preview]");
+    Console.Error.WriteLine("Usage: dotnet eng/relay-assets.cs [--terminal] [--preview]");
     return 2;
 }
 
-var root = Path.Combine(Repository.Source, "Relay");
-var output = Path.Combine(root, "wwwroot", "vendor");
+var output = Path.Combine(Repository.Source, "Relay", "wwwroot", "vendor");
 var cache = Directory.CreateDirectory(Path.Combine(Repository.Root, "artifacts", "relay-assets")).FullName;
 using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5), MaxResponseContentBufferSize = 48 * 1024 * 1024 };
 http.DefaultRequestHeaders.UserAgent.ParseAdd("DevTunnelSvc-AssetBuild");
@@ -29,7 +26,7 @@ if (args.Contains("--preview"))
         "3F3D9E0024B1921B067D6F7F88DEB4A60CBE7A78E76C64E3F1D7FC3B779B9D04");
     File.Copy(license, Path.Combine(gecko, "LICENSE.txt"), true);
 }
-if (goTerminal || dotnetTerminal)
+if (args.Contains("--terminal"))
 {
     var ghostty = Directory.CreateDirectory(Path.Combine(output, "ghostty-0.4.0")).FullName;
     var npm = Environment.GetEnvironmentVariable("NPM_CONFIG_REGISTRY") ?? "https://registry.npmjs.org";
@@ -37,7 +34,7 @@ if (goTerminal || dotnetTerminal)
         "90BF473B6C7F43AB5E52EE98D8295E04FB1C6B07B928E9795489DF1E8CB8802E");
     Extract(archive, ghostty, "package/dist/ghostty-web.js", "package/dist/ghostty-vt.wasm",
         "package/dist/__vite-browser-external-2447137e.js", "package/LICENSE");
-    var exitCode = await BuildTerminalAsync();
+    var exitCode = BuildTerminal();
     if (exitCode != 0) return exitCode;
 }
 Console.WriteLine($"Prepared browser assets in {output}.");
@@ -68,27 +65,17 @@ static void Extract(string path, string directory, params string[] required)
     if (names.Count > 0) throw new InvalidDataException($"Missing browser assets: {string.Join(", ", names)}");
 }
 
-async Task<int> BuildTerminalAsync()
+int BuildTerminal()
 {
     var staging = Directory.CreateDirectory(Path.Combine(cache, $"terminal-{Guid.NewGuid():N}"));
     try
     {
-        var assets = staging.CreateSubdirectory("wwwroot").FullName;
-        if (dotnetTerminal)
-        {
-            var publish = Process.Run(new ProcessStartInfo("dotnet",
-                ["publish", Repository.Project("BrowserSsh"), "-c", "Release", "-o", staging.FullName]));
-            if (publish.ExitCode != 0) return publish.ExitCode;
-        }
-        else
-        {
-            var license = await VerifiedAsync("https://raw.githubusercontent.com/golang/go/go1.26.8/LICENSE",
-                "911F8F5782931320F5B8D1160A76365B83AEA6447EE6C04FA6D5591467DB9DAD");
-            File.Copy(license, Path.Combine(assets, "go.txt"));
-            BuildGoSsh(Path.Combine(root, "BrowserSsh"), assets);
-        }
+        var publish = Process.Run(new ProcessStartInfo("dotnet",
+            ["publish", Repository.Project("BrowserSsh"), "-c", "Release", "-o", staging.FullName]));
+        if (publish.ExitCode != 0) return publish.ExitCode;
 
-        // Switch bundles only after a successful build. Never mix clients or ship stale framework files.
+        // Replace the whole bundle after publishing so stale framework files cannot ship.
+        var assets = Path.Combine(staging.FullName, "wwwroot");
         var destination = Path.Combine(output, "ssh");
         var previous = Path.Combine(staging.FullName, "previous");
         if (Directory.Exists(destination)) Directory.Move(destination, previous);
@@ -100,32 +87,4 @@ async Task<int> BuildTerminalAsync()
         return 0;
     }
     finally { staging.Delete(recursive: true); }
-}
-
-static void BuildGoSsh(string source, string destination)
-{
-    string Go(params string[] arguments)
-    {
-        var info = new ProcessStartInfo("go", arguments) { WorkingDirectory = source, RedirectStandardOutput = true, RedirectStandardError = true };
-        info.Environment["GOOS"] = "js";
-        info.Environment["GOARCH"] = "wasm";
-        info.Environment["GOWORK"] = "off";
-        var result = Process.RunAndCaptureText(info);
-        if (result.ExitStatus.ExitCode != 0) throw new InvalidOperationException(result.StandardError);
-        return result.StandardOutput.Trim();
-    }
-
-    Go("mod", "download");
-    Go("mod", "verify");
-    Go("build", "-mod=readonly", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", Path.Combine(destination, "ssh.wasm"), ".");
-    var sdk = Go("env", "GOROOT");
-    File.Copy(Path.Combine(source, "client.js"), Path.Combine(destination, "client.js"));
-    File.Copy(Path.Combine(sdk, "lib", "wasm", "wasm_exec.js"), Path.Combine(destination, "wasm_exec.js"), true);
-    foreach (var module in new[] { "github.com/coder/websocket", "golang.org/x/crypto", "golang.org/x/sys" })
-    {
-        var dir = Go("list", "-m", "-f", "{{.Dir}}", module);
-        var name = Path.GetFileName(module);
-        var license = File.ReadAllBytes(Path.Combine(dir, name == "websocket" ? "LICENSE.txt" : "LICENSE"));
-        File.WriteAllBytes(Path.Combine(destination, name + ".txt"), license);
-    }
 }

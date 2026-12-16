@@ -38,7 +38,7 @@ In the disposable environment provide `openssh-server`, `ssh-keygen`, `/run/sshd
 
 ## Browser viewers
 
-Normal solution tests omit `RelayBrowserTests.cs`. Follow the [CI policy job](../.github/workflows/ci.yml) for the actual filters and [viewer prerequisites](../README.md#enable-browser-access). Use disposable Linux with the SSH fixture, Go and PowerShell. Build matching assets before the tests and set `-p:RelayBrowserTests=true` on both build and test:
+Normal solution tests omit `RelayBrowserTests.cs`. Follow the [CI policy job](../.github/workflows/ci.yml) for the actual filters and [viewer prerequisites](../README.md#enable-browser-access). Use disposable Linux with the SSH fixture and PowerShell. Build matching assets before the tests and set `-p:RelayBrowserTests=true` on both build and test:
 
 ```bash
 (
@@ -50,12 +50,10 @@ pwsh DevTunnelSvc.Tests/bin/Linux/Release/net11.0/playwright.ps1 install --with-
 for test in DashboardChoosesTrafficUnitsPerTunnel GeckoLoadsApplication GhosttyConnects; do
   dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter "FullyQualifiedName~$test" -- RunConfiguration.TreatNoTestsAsError=true
 done
-dotnet eng/relay-assets.cs --terminal-dotnet
-dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter 'FullyQualifiedName~GhosttyConnects' -- RunConfiguration.TreatNoTestsAsError=true
 )
 ```
 
-The second asset build replaces the terminal implementation. Do not run both asset builds concurrently in one checkout. The viewer job never deploys.
+The CI viewer job never deploys.
 
 ## Installers, UI and updates
 

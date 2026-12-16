@@ -23,7 +23,7 @@ The last column names files in `DevTunnelSvc.Tests` without the `.cs` suffix. So
 `DevTunnelSvc/Directory.Build.targets` checks direct project references before the SDK adds transitive ones. Native hosts may reference **Core**. Core, **Relay** and **BrowserSsh** may reference **RelayProtocol**, which has no project dependencies. A linked source file or image is not a project reference: BrowserSsh shares `Ed25519ClientKey.cs` and Relay uses a Windows icon asset.
 
 - **Core** is platform-neutral: CLI, service, SDK connections, update flow and UI-independent tray commands. Each native host passes `IHostPlatform` to `CliApplication`. Both publish as `devtunnelsvc`. Keep systemd in Linux and WinUI, DPAPI and SCM in Windows. Only Windows registers the tray and its private updater command.
-- **Relay** is the independently deployed ASP.NET Core server. `Core/Relay` is its client. Keep shared wire definitions in **RelayProtocol** rather than making the client depend on the server. **BrowserSsh** is the optional .NET WebAssembly terminal; the default Go implementation is under `Relay/BrowserSsh`. Both use the relay's browser UI.
+- **Relay** is the independently deployed ASP.NET Core server. `Core/Relay` is its client. Keep shared wire definitions in **RelayProtocol** rather than making the client depend on the server. **BrowserSsh** is the standalone .NET WebAssembly SSH client for the relay's optional Ghostty terminal.
 
 ## Identity and lifetime
 

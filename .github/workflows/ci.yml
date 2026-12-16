@@ -114,12 +114,7 @@ jobs:
       - run: dotnet eng/test-mutation-feedback.cs
       - id: guard
         run: dotnet eng/guard.cs
-      - uses: actions/setup-go@v6
-        if: ${{ !cancelled() && steps.guard.outputs.viewers == 'true' }}
-        with:
-          go-version: '1.26.8'
-          cache-dependency-path: DevTunnelSvc/Relay/BrowserSsh/go.sum
-      - name: Exercise both SSH clients and preview without deploying
+      - name: Exercise SSH and web preview without deploying
         if: ${{ !cancelled() && steps.guard.outputs.viewers == 'true' }}
         shell: bash
         run: |
@@ -131,8 +126,6 @@ jobs:
           for test in DashboardChoosesTrafficUnitsPerTunnel GeckoLoadsApplication GhosttyConnects; do
             dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter "FullyQualifiedName~$test" -- RunConfiguration.TreatNoTestsAsError=true
           done
-          dotnet eng/relay-assets.cs --terminal-dotnet
-          dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter 'FullyQualifiedName~GhosttyConnects' -- RunConfiguration.TreatNoTestsAsError=true
 
   mutation:
     runs-on: ubuntu-24.04

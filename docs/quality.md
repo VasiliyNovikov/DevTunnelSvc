@@ -27,7 +27,7 @@ Edit [code-metrics-baseline.props](../code-metrics-baseline.props) to change num
 
 ## Scope and diagnostics
 
-- **Architecture:** `DTS001` rejects unexpected direct project references; `DTS002` keeps Windows-specific packages in the Windows host. See the [dependency rules](../ARCHITECTURE.md#dependency-direction). Keep all production projects in the solution and `Repository.Components` except the standalone BrowserSsh. CI builds it separately and runs [both viewer implementations](testing.md#browser-viewers) on affected changes.
+- **Architecture:** `DTS001` rejects unexpected direct project references; `DTS002` keeps Windows-specific packages in the Windows host. See the [dependency rules](../ARCHITECTURE.md#dependency-direction). Keep all production projects in the solution and `Repository.Components` except the standalone BrowserSsh. CI builds it separately and runs [SSH and web preview tests](testing.md#browser-viewers) on affected changes.
 - **Coverage:** line and branch coverage must each meet their minimum across Core, RelayProtocol, Relay and the native host combined. All four must be measured. Exclude only the framework-generated JSON serializers and native interop stubs, not handwritten code.
 - **CRAP:** no method may exceed `crapMethodThreshold`. Coverage must match production methods; total CRAP load must be zero. The Linux analysis includes Windows source, even though the Windows host has no Linux coverage.
 - **Mutation:** the aggregate detected/valid ratio must meet `detectedMutants / validMutants` without rounding. Every file with valid mutants needs a kill and empty runs fail. `mutationReportHigh` only colors the report.
