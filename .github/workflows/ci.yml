@@ -136,7 +136,8 @@ jobs:
 
   mutation:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    # Hosted runs need about 50 minutes for Core and another 30+ for Relay before reporting.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
         with:
