@@ -58,12 +58,12 @@ internal sealed class TunnelService : IAsyncDisposable
             "logout" => () => EndSessionAsync(logout: true),
             "host" or "host-app" or "host-elevated-app" or "connect" => () => OpenAsync(request, ct),
             "prepare-app-elevation" => () => PrepareElevationAsync(request),
-            "unhost" => () => RemoveMappingAsync(request.Tunnel, host: true),
-            "disconnect-tunnel-port" => () => RemoveMappingAsync(request.Tunnel, host: false),
+            "unhost" => () => RemoveMappingAsync(request.RemovalName, host: true),
+            "disconnect-tunnel-port" => () => RemoveMappingAsync(request.RemovalName, host: false),
             // Older CLIs name a client mapping by its listen port. Never let that match another mapping's tunnel port.
-            "disconnect" => () => RemoveMappingAsync(RenamedClient(request.Tunnel), host: false),
+            "disconnect" => () => RemoveMappingAsync(RenamedClient(request.RemovalName), host: false),
             // A v3 CLI's "stop" wire request removes a named mapping; never reinterpret it as shutdown.
-            "stop" => () => RemoveMappingAsync(RenamedClient(request.Tunnel), host: null),
+            "stop" => () => RemoveMappingAsync(RenamedClient(request.RemovalName), host: null),
             "shutdown" => () => EndSessionAsync(logout: false),
             "shutdown-for-update" => () => request.ServicePid == Environment.ProcessId ? EndSessionAsync(logout: false)
                 : throw new InvalidOperationException("The selected service instance has changed. Check for updates again."),

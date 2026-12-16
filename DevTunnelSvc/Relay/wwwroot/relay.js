@@ -82,8 +82,8 @@ function render(tunnel) {
     card.querySelector('.traffic').textContent = formatTraffic(bytes);
     if (!showPorts(card.querySelector('.ports'), tunnel)) return;
     const commands = card.querySelector('.commands');
-    commands.replaceChildren(command(`devtunnelsvc host relay/azure/${name}:${ports[0] ?? 8080}`));
-    for (const port of ports) commands.append(command(`devtunnelsvc connect relay/azure/${name}:${port}`));
+    commands.replaceChildren(command(`devtunnelsvc host azure/${name}:${ports[0] ?? 8080}`));
+    for (const port of ports) commands.append(command(`devtunnelsvc connect azure/${name}:${port}`));
 }
 
 async function refresh() {

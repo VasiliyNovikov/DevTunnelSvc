@@ -46,6 +46,10 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
 
     internal Mapping OpenMapping() => CreateMapping(Command, Tunnel, TunnelPort, LocalPort);
 
+    // Normalize only the tunnel in ROLE:TUNNEL:PORT. The command determines which port it names.
+    internal string? RemovalName => Tunnel?.Split(':') is [var role, var tunnel, var port]
+        ? $"{role}:{TunnelKey.Parse(tunnel)}:{port}" : null;
+
     // Older services identified clients by listen port. Never let one disconnect the wrong mapping.
     internal static Request RemoveMapping(bool host, string mappingName) =>
         new(host ? "unhost" : "disconnect-tunnel-port", mappingName);

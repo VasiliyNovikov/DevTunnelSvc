@@ -11,7 +11,7 @@ internal sealed class AppElevation(ControlPipe broker, Func<bool> running, Func<
 {
     internal async Task<string> PublishAsync(Mapping map, HostedApp app, Func<Request, CancellationToken, Task<string>> send, CancellationToken ct)
     {
-        var tunnel = map.Tunnel.ToString();
+        var tunnel = map.Tunnel.WireId;
         var worker = await send(new("prepare-app-elevation", tunnel, map.TunnelPort, map.LocalPort), ct);
         if (!int.TryParse(worker, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0)
             throw new InvalidDataException("The service returned an invalid process ID. Elevation was not requested.");
@@ -58,7 +58,7 @@ internal sealed class AppElevation(ControlPipe broker, Func<bool> running, Func<
     private ControlPipe Channel(string ticket) => broker.Child("-" + Guid.ParseExact(ticket, "N").ToString("N"));
 
     private static Request ForMap(string operation, Mapping map) =>
-        new(operation, map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { ApprovalId = map.ApprovalId };
+        new(operation, map.Tunnel.WireId, map.TunnelPort, map.LocalPort) { ApprovalId = map.ApprovalId };
 
     internal Task RevokeAsync(Mapping map, CancellationToken ct) =>
         running() ? CommandAsync(ForMap("revoke", map), ct) : Task.CompletedTask;

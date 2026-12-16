@@ -26,7 +26,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
     private readonly TestPorts appPorts = new();
     private static readonly Request Host = new("host", "relay/lab/blue-tunnel", 8080, 3000);
     private static readonly Request Connect = new("connect", "relay/lab/blue-tunnel", 8080, 5000);
-    private static readonly string[] ConnectCommand = ["connect", "relay/lab/blue-tunnel:8080:5000"];
+    private static readonly string[] ConnectCommand = ["connect", "lab/blue-tunnel:8080:5000"];
 
     [TestInitialize]
     public void SetUp()
@@ -111,28 +111,29 @@ public sealed partial class ServiceTests : IAsyncDisposable
             var create = new Request("relay-create", Server: "lab");
             Assert.Contains("login --server lab", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => pipe.SendAsync(create))).Message);
             Assert.Contains("Signed in", await pipe.SendAsync(Login("test-credential")));
-            Assert.AreEqual("relay/lab/blue-tunnel", await pipe.SendAsync(create));
+            Assert.AreEqual("lab/blue-tunnel", await pipe.SendAsync(create));
             using var output = new StringWriter();
             using var error = new StringWriter();
             Task<int> Run(params string[] args) => Cli.RunAsync(args, output, error, pipe.SendAsync);
-            Assert.AreEqual(0, await Run("host", "relay/lab/blue-tunnel:8080:3000"));
+            Assert.AreEqual(0, await Run("host", "lab/blue-tunnel:8080:3000"));
             Assert.AreEqual(0, await Run(ConnectCommand));
-            Assert.Contains("connect:relay/lab/blue-tunnel:8080", output.ToString());
-            Assert.Contains("host:relay/lab/blue-tunnel:8080", output.ToString());
+            Assert.Contains("connect:lab/blue-tunnel:8080", output.ToString());
+            Assert.Contains("host:lab/blue-tunnel:8080", output.ToString());
             Assert.IsEmpty(error.ToString());
             Assert.AreEqual((8080, 3000), (backend.Sessions[0].Map.TunnelPort, backend.Sessions[0].Map.LocalPort));
             Assert.AreEqual((8080, 5000), (backend.Sessions[1].Map.TunnelPort, backend.Sessions[1].Map.LocalPort));
             var status = await pipe.SendAsync(new("status"));
             Assert.StartsWith("Service running; signed in.", status);
-            Assert.Contains("localhost:5000 -> relay/lab/blue-tunnel:8080", status);
-            Assert.Contains("relay/lab/blue-tunnel:8080 -> localhost:3000", status);
+            Assert.Contains("localhost:5000 -> lab/blue-tunnel:8080", status);
+            Assert.Contains("lab/blue-tunnel:8080 -> localhost:3000", status);
+            Assert.DoesNotContain("relay/", status);
             Assert.DoesNotContain("test-credential", status);
             var details = JsonSerializer.Deserialize(await pipe.SendAsync(new(LocalStatus.Command)), StatusJson.Default.LocalStatus)!;
             Assert.IsTrue(details.SignedIn);
-            CollectionAssert.AreEquivalent(new LocalMappingStatus[] { new(true, "relay/lab/blue-tunnel", 8080, 3000, "Connected"),
-                new(false, "relay/lab/blue-tunnel", 8080, 5000, "Connected") }, details.Mappings);
+            CollectionAssert.AreEquivalent(new LocalMappingStatus[] { new(true, "lab/blue-tunnel", 8080, 3000, "Connected"),
+                new(false, "lab/blue-tunnel", 8080, 5000, "Connected") }, details.Mappings);
             Assert.Contains("unhost", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => pipe.SendAsync(new("delete", "relay/lab/blue-tunnel")))).Message);
-            Assert.AreEqual(0, await Run("unhost", "host:relay/lab/blue-tunnel:8080"));
+            Assert.AreEqual(0, await Run("unhost", "host:lab/blue-tunnel:8080"));
             Assert.IsTrue(backend.Sessions[0].Disposed);
             Assert.IsFalse(backend.Sessions[1].Disposed);
             Assert.AreEqual(0, await Run("logout"));
@@ -405,7 +406,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
         await using var service = await SignedInServiceAsync("test-token", Connect, new("connect", other.Tunnel.ToString(), other.TunnelPort, other.LocalPort));
         using var frame = ReleasedContract.ControlFrame(json);
         var legacy = await ControlServer.ReadRequestAsync(frame, CancellationToken.None);
-        Assert.AreEqual($"{action} connect:relay/lab/blue-tunnel:8080.", await service.ExecuteAsync(legacy, CancellationToken.None));
+        Assert.AreEqual($"{action} connect:lab/blue-tunnel:8080.", await service.ExecuteAsync(legacy, CancellationToken.None));
         CollectionAssert.AreEqual(new[] { other }, mappings.Read());
         Assert.IsTrue(backend.Sessions.Single(s => s.Map != other).Disposed);
         Assert.IsFalse(backend.Sessions.Single(s => s.Map == other).Disposed);
@@ -447,15 +448,37 @@ public sealed partial class ServiceTests : IAsyncDisposable
             """u8.ToArray());
         var routes = mappings.Read();
         Assert.HasCount(2, routes);
-        Assert.AreEqual("relay/lab/web:8080 -> localhost:3100", routes.Single(m => m.Host).Route);
-        Assert.AreEqual("localhost:5100 -> relay/lab/web:8080", routes.Single(m => !m.Host).Route);
+        Assert.AreEqual("lab/web:8080 -> localhost:3100", routes.Single(m => m.Host).Route);
+        Assert.AreEqual("localhost:5100 -> lab/web:8080", routes.Single(m => !m.Host).Route);
         var kept = ReleasedContract.ReadStateV1(path).GetProperty("mappings").EnumerateArray().ToArray();
         Assert.HasCount(2, kept);
-        Assert.IsTrue(kept.All(m => m.GetProperty("tunnel").GetString() == "relay/lab/web"));
+        Assert.IsTrue(kept.All(m => m.GetProperty("tunnel").GetString() == "lab/web"));
         var host = kept.Single(m => m.GetProperty("kind").GetString() == "host");
         Assert.AreEqual(8080, host.GetProperty("tunnelPort").GetInt32());
         Assert.AreEqual(3100, host.GetProperty("localPort").GetInt32());
         CollectionAssert.AreEquivalent(routes, mappings.Read());
+    }
+
+    [TestMethod]
+    public void UpgradeRewritesRelayOnlyMappingsOnceWithoutChangingAliasesPortsOrApprovals()
+    {
+        var path = Path.Combine(stateDirectory.FullName, "mappings.json");
+        StateFile.WriteAtomically(path, """
+            {"version":1,"mappings":[
+                {"kind":"host-elevated-app","tunnel":"relay/lab/terminal","tunnelPort":8022,"localPort":10022,
+                 "approvalId":"b22e23ba-dba0-430f-ac1e-683b95301276"},
+                {"kind":"connect","tunnel":"relay/relay/web","tunnelPort":443,"localPort":5443}
+            ]}
+            """u8.ToArray());
+        var restored = mappings.Read();
+        var saved = ReleasedContract.ReadStateV1(path).GetProperty("mappings");
+        Assert.AreEqual("lab/terminal", saved[0].GetProperty("tunnel").GetString());
+        Assert.AreEqual("b22e23ba-dba0-430f-ac1e-683b95301276", saved[0].GetProperty("approvalId").GetString());
+        Assert.AreEqual("relay/web", saved[1].GetProperty("tunnel").GetString());
+        Assert.AreEqual("lab/terminal:8022 -> localhost:10022 (elevated SSH app)", restored.Single(m => m.Host).Route);
+        Assert.AreEqual("localhost:5443 -> relay/web:443", restored.Single(m => !m.Host).Route);
+        Directory.CreateDirectory(path + ".pending");
+        CollectionAssert.AreEqual(restored, mappings.Read());
     }
 
     [TestMethod]
@@ -488,7 +511,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
             """);
         await using var service = CreateService(backend);
         var status = await service.ExecuteAsync(new("status"), CancellationToken.None);
-        Assert.Contains("localhost:5000 -> relay/lab/blue-tunnel:8080", status);
+        Assert.Contains("localhost:5000 -> lab/blue-tunnel:8080", status);
         Assert.DoesNotContain("5001", status);
         Assert.Contains("Skipped a saved client mapping that repeats a tunnel port.", string.Join('\n', events));
     }
@@ -502,6 +525,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
     [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"relay/lab/blue-tunnel","tunnelPort":22,"localPort":9422,"portProtocol":"ssh"}]}""")]
     [DataRow("""{"version":1,"mappings":[{"kind":"connect","tunnel":"relay/lab/blue-tunnel","tunnelPort":443,"localPort":8443,"portProtocol":"https"}]}""")]
     [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"relay/lab/blue-tunnel","tunnelPort":8080,"localPort":3000},{"kind":"host","tunnel":"relay/lab/blue-tunnel","tunnelPort":8080,"localPort":3001}]}""")]
+    [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"relay/lab/web","tunnelPort":8080,"localPort":3000},{"kind":"host","tunnel":"lab/web","tunnelPort":8080,"localPort":3001}]}""")]
     public void InvalidSavedMappingsNeverStartAPartialService(string json)
     {
         mappings.Save([Mapping.Create(true, "relay/lab/blue-tunnel", 8080, 3000)]);
@@ -522,15 +546,15 @@ public sealed partial class ServiceTests : IAsyncDisposable
         await service.ExecuteAsync(Host, ct);
         Assert.Contains("already exists", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(Host, ct))).Message);
         // Different relay ports can share a local target.
-        Assert.StartsWith("host:relay/lab/blue-tunnel:8081 ", await service.ExecuteAsync(Host with { TunnelPort = 8081 }, ct));
-        Assert.StartsWith("host:relay/lab/red-tunnel:8080 ", await service.ExecuteAsync(Host with { Tunnel = "relay/lab/red-tunnel" }, ct));
+        Assert.StartsWith("host:lab/blue-tunnel:8081 ", await service.ExecuteAsync(Host with { TunnelPort = 8081 }, ct));
+        Assert.StartsWith("host:lab/red-tunnel:8080 ", await service.ExecuteAsync(Host with { Tunnel = "lab/red-tunnel" }, ct));
         Assert.Contains("mappings", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => SignInAsync(service, "other", ct))).Message);
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(new("unhost"), ct));
         await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(new("unhost", "missing"), ct));
         await service.ExecuteAsync(new("unhost", "host:relay/lab/blue-tunnel:8080"), ct);
         await service.ExecuteAsync(new("unhost", "host:relay/lab/blue-tunnel:8081"), ct);
         await service.ExecuteAsync(new("unhost", "host:relay/lab/red-tunnel:8080"), ct);
-        Assert.Contains("Deleted relay/lab/blue-tunnel", await service.ExecuteAsync(new("delete", "relay/lab/blue-tunnel"), ct));
+        Assert.Contains("Deleted lab/blue-tunnel", await service.ExecuteAsync(new("delete", "relay/lab/blue-tunnel"), ct));
         await AssertTunnelAbsentAsync(service, ct);
     }
 
@@ -541,9 +565,9 @@ public sealed partial class ServiceTests : IAsyncDisposable
         var result = await Cli.CaptureAsync(["list"], service.ExecuteAsync);
         Assert.AreEqual(0, result.Code, result.Error);
         Assert.AreEqual(string.Join(Environment.NewLine,
-            "TUNNEL           HOSTS  CLIENTS  EXPIRES            PORTS",
-            "relay/lab/build  0      0        2026-12-25T13:02Z  -",
-            "relay/lab/web    1      2        -                  443,8080", ""), result.Output);
+            "TUNNEL     HOSTS  CLIENTS  EXPIRES            PORTS",
+            "lab/build  0      0        2026-12-25T13:02Z  -",
+            "lab/web    1      2        -                  443,8080", ""), result.Output);
     }
 
     [TestMethod]
@@ -563,15 +587,15 @@ public sealed partial class ServiceTests : IAsyncDisposable
         var created = await Cli.CaptureAsync(["create", "web", "--server", "lab"], service.ExecuteAsync);
         Assert.AreEqual(0, created.Code, created.Error);
         registered.Add("other", relay.Origin.AbsoluteUri);
-        Assert.Contains("relay/lab/web", (await List()).Output);
+        Assert.Contains("lab/web", (await List()).Output);
         var partial = await TunnelListing.ReadAsync(registered.All, relay.Token);
         Assert.Contains("login --server other", partial.Error!);
-        Assert.AreEqual("relay/lab/web", partial.Tunnels.Single().Tunnel);
+        Assert.AreEqual("lab/web", partial.Tunnels.Single().Tunnel);
         await service.ExecuteAsync(new("server-default", Server: "other"), relay.Token);
         Assert.Contains("login --server other", (await List()).Error);
         var result = await Cli.CaptureAsync(["list", "--server", "lab"], service.ExecuteAsync);
         Assert.AreEqual(0, result.Code);
-        Assert.Contains("relay/lab/web", result.Output);
+        Assert.Contains("lab/web", result.Output);
         Assert.IsEmpty(result.Error);
         Assert.Contains("signed in", await service.ExecuteAsync(new("status"), relay.Token));
     });
@@ -585,13 +609,14 @@ public sealed partial class ServiceTests : IAsyncDisposable
         {
             Task<(int Code, string Output, string Error)> Run(params string[] args) => Cli.CaptureAsync(args, service.ExecuteAsync);
             Assert.AreEqual("lab", (await Run("server", "default")).Output.Trim());
-            Assert.Contains("host:relay/lab/web", (await Run("host", "web:8080:3000")).Output);
+            Assert.Contains("host:lab/web", (await Run("host", "web:8080:3000")).Output);
             Assert.Contains("unhost", (await Run("server", "remove")).Error);
             Assert.Contains("second", (await Run("server", "default", "second")).Output);
+            Assert.Contains("already exists", (await Run("host", "lab/web:8080")).Error);
             Assert.Contains("already exists", (await Run("host", "relay/lab/web:8080")).Error);
-            Assert.Contains("host:relay/second/web", (await Run("host", "web:8080:4000")).Output);
-            Assert.Contains("relay/second/web", (await Run("unhost", "host:web:8080")).Output);
-            Assert.AreEqual("relay/lab/web", mappings.Read().Single().Tunnel.ToString());
+            Assert.Contains("host:second/web", (await Run("host", "web:8080:4000")).Output);
+            Assert.Contains("host:second/web", (await Run("unhost", "host:web:8080")).Output);
+            Assert.AreEqual("lab/web", mappings.Read().Single().Tunnel.ToString());
             Assert.AreEqual(1, (await Run("server", "default", "unknown")).Code);
         }
         await using var reloaded = new TestBackend(Registry, http);
@@ -599,7 +624,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
         var current = await Cli.CaptureAsync(["server", "default"], restarted.ExecuteAsync);
         Assert.AreEqual("second", current.Output.Trim());
         var status = await restarted.ExecuteAsync(new("status"), CancellationToken.None);
-        Assert.Contains("host:relay/lab/web:8080", status);
+        Assert.Contains("host:lab/web:8080", status);
         Assert.AreEqual("first-grant", SavedAccount);
         Assert.AreEqual(0, (await Cli.CaptureAsync(["server", "remove"], restarted.ExecuteAsync)).Code);
         Assert.AreEqual("lab", reloaded.Get(null).Server.Name);
@@ -628,7 +653,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
     {
         await using var service = await SignedInServiceAsync("t");
         Assert.Contains(":1 -> localhost:65535", await service.ExecuteAsync(new("host", "relay/lab/blue-tunnel", 1, 65535), CancellationToken.None));
-        Assert.Contains("localhost:1 -> relay/lab/blue-tunnel:65535", await service.ExecuteAsync(new("connect", "relay/lab/blue-tunnel", 65535, 1), CancellationToken.None));
+        Assert.Contains("localhost:1 -> lab/blue-tunnel:65535", await service.ExecuteAsync(new("connect", "relay/lab/blue-tunnel", 65535, 1), CancellationToken.None));
     }
 
     [TestMethod]
@@ -713,7 +738,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
                 Assert.Contains("instance has changed", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(
                     () => pipe.SendAsync(new("shutdown-for-update", ServicePid: pid)))).Message);
             Assert.IsFalse(backend.Sessions.Single().Disposed);
-            Assert.Contains("host:relay/lab/blue-tunnel", await pipe.SendAsync(new("status")));
+            Assert.Contains("host:lab/blue-tunnel", await pipe.SendAsync(new("status")));
             var target = await pipe.SendAsync(new("service-pid"));
             Assert.AreEqual(Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture), target);
             await DevTunnelSvc.Updates.UpdateHandoff.StopAsync(Environment.ProcessId, pipe.SendAsync, pipe.Token);

@@ -92,7 +92,7 @@ public sealed partial class ServiceTests
         var identity = AuthorizeTestKey();
         await RegisterAsync(service, relay);
         var ct = relay.Token;
-        const string tunnel = "relay/lab/terminal:8022";
+        const string tunnel = "lab/terminal:8022";
         var port = appPorts.Reserve();
         using var pipe = new TestPipe(30);
         var server = pipe.ServeAsync(service, TextWriter.Null, events.Enqueue);

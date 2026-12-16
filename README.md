@@ -53,7 +53,7 @@ Open a new shell and try `devtunnelsvc auto-update en<Tab>`. Suggestions come fr
 
 **Both machines:** replace the example URL with the HTTPS origin of a relay you trust. `server add` starts GitHub sign-in. Approve the relay OAuth App with the same account on both machines.
 
-If you still have v0.1.45, use the [named syntax](#multiple-relays) printed by the installer (`server add azure https://relay.example.net`, `host relay/azure/web:8080:3000`, `connect relay/azure/web:8080:5000`). Short names require the relay-only release.
+On v0.1.45, register a named relay (`server add azure https://relay.example.net`) and use `relay/azure/web` instead of `web` below. Bare tunnel names work starting with v0.1.46.
 
 ```shell
 devtunnelsvc server add https://relay.example.net
@@ -84,12 +84,16 @@ The first registration is the default. If you omit its local name, it is called 
 devtunnelsvc server add azure https://another.example.net
 devtunnelsvc server list
 devtunnelsvc list --server azure
-devtunnelsvc host relay/azure/web:8080:3000
+devtunnelsvc host azure/web:8080:3000
 devtunnelsvc server default azure
 devtunnelsvc unhost web:8080
 ```
 
-Use `--server NAME` with `login`, `create` and `list`, or `relay/SERVER/NAME` instead of a bare tunnel name with `host`, `host-app`, `connect`, `unhost`, `disconnect` and `delete`. These names are local to each machine. Switching defaults never moves a saved mapping or sign-in. `server remove [NAME]` forgets the selected registration and credential after you remove its mappings. Removing the default promotes the next registration.
+Use `--server NAME` with `login`, `create` and `list`. With `host`, `host-app`, `connect`, `unhost`, `disconnect` and `delete`, use `SERVER/NAME` to select a relay explicitly, for example `devtunnelsvc connect azure/web:8080:5000`.
+
+The older `relay/SERVER/NAME` spelling still works and is required for explicit relay selection through v0.1.46. On first startup after an update, the service automatically shortens saved names without changing the relay or ports.
+
+Server names are local to each machine. Switching defaults never moves a saved mapping or sign-in. `server remove [NAME]` forgets the selected registration and credential after you remove its mappings. Removing the default promotes the next registration.
 
 ### Forward an interactive CLI app over SSH
 

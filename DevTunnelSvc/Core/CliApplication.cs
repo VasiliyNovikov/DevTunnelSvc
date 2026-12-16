@@ -47,7 +47,7 @@ internal sealed class CliApplication(IHostPlatform platform)
           list [--server <name>]          List tunnels on the default or named relay
           host <tunnel>:<port>[:<target-port>]
           connect <tunnel>:<port>[:<listen-port>]
-                                          Use NAME on the default relay or relay/SERVER/NAME; local port defaults to tunnel port
+                                          Use NAME on the default relay or SERVER/NAME; local port defaults to tunnel port
           host-app <tunnel>:<port>[:<ssh-port>] [--mode independent] -- <program> [args...]
                                           Run one interactive app per authorized SSH client
           status                          Show active and restoring mappings on all relays

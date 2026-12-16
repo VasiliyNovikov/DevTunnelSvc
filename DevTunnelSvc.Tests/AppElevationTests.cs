@@ -177,6 +177,7 @@ public sealed partial class ServiceTests
             var result = await helper.HostAsync(worker, port);
             Assert.AreEqual(0, result.Code, result.Error);
             Assert.Contains("elevated SSH app", result.Output);
+            Assert.Contains($"Mapping: lab/blue-tunnel:8080 -> localhost:{port}", helper.LastReview!);
             Assert.Contains("ssh-rsa SHA256:", helper.LastReview!);
             Assert.Contains(Path.GetFileName(InteractiveProgram[0]), helper.LastReview!);
             known = KnownHosts(port);
@@ -337,7 +338,7 @@ public sealed partial class ServiceTests
         var address = new ControlPipe($"swap-{Guid.NewGuid():N}");
         var client = new AppElevation(address, () => true, _ => throw new AssertFailedException("Unexpected UAC."),
             () => throw new AssertFailedException("Unexpected key lookup."));
-        var approved = Mapping.Create(true, "relay/lab/blue-tunnel", 8022, 10022).WithApproval(Guid.NewGuid());
+        var approved = Mapping.Create(true, "lab/blue-tunnel", 8022, 10022).WithApproval(Guid.NewGuid());
         Task command;
         using (var retiring = address.Listen())
         {
@@ -351,7 +352,11 @@ public sealed partial class ServiceTests
         await Control.WriteReplyAsync(successor, new(true, "ready"), token);
         var request = await ControlServer.ReadRequestAsync(successor, token);
         Assert.AreEqual(operation, request.Command);
-        if (operation == "revoke") Assert.AreEqual(approved.ApprovalId, request.ApprovalId);
+        if (operation == "revoke")
+        {
+            Assert.AreEqual(approved.ApprovalId, request.ApprovalId);
+            Assert.AreEqual("relay/lab/blue-tunnel", request.Tunnel);
+        }
         await Control.WriteReplyAsync(successor, new(true, "done"), token);
         await command.WaitAsync(token);
     }

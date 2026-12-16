@@ -80,6 +80,8 @@ public sealed partial class RelayTests
                 relay.Registry.Publish(session, host.Id, 8080);
                 var link = card.Locator(".ports a");
                 await Assertions.Expect(link).ToHaveTextAsync("8080", new() { Timeout = 15000 });
+                await Assertions.Expect(card.Locator(".commands code"))
+                    .ToHaveTextAsync(["devtunnelsvc host azure/web-0:8080", "devtunnelsvc connect azure/web-0:8080"]);
                 var pair = relay.Registry.Begin(42, "web-0", 8080);
                 pair.CountToClient(2000);
                 relay.Registry.End(pair);

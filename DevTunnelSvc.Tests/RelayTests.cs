@@ -27,7 +27,7 @@ namespace DevTunnelSvc.Tests;
 [TestClass]
 public sealed partial class RelayTests
 {
-    private const string Tunnel = "relay/lab/web";
+    private const string Tunnel = "lab/web";
     private static Mapping Host(TcpListener app, int port = 8080) =>
         Mapping.Create(true, Tunnel, port, ((IPEndPoint)app.LocalEndpoint).Port);
     private static Mapping Client(LoopbackRelay relay, int port = 8080) => Mapping.Create(false, Tunnel, port, relay.Ports.Reserve());
@@ -568,7 +568,7 @@ public sealed partial class RelayTests
         registry.Allocate(42, "job-0", true);
         relay.Clock.Advance(TimeSpan.FromMinutes(1));
         await relay.UntilAsync(() => registry.List(42).Length == 1);
-        Assert.AreEqual("relay/lab/job-0", (await first.ListAsync(relay.Token)).Single().Tunnel);
+        Assert.AreEqual("lab/job-0", (await first.ListAsync(relay.Token)).Single().Tunnel);
     }
 
     [TestMethod]
@@ -949,7 +949,7 @@ public sealed partial class ServiceTests
         var duplicate = await Cli.CaptureAsync(["server", "add", "https://different.invalid"], service.ExecuteAsync);
         Assert.Contains("server add NAME", duplicate.Error);
         Assert.AreEqual(relay.Origin, registry.All.Single().Server.Origin);
-        Assert.Contains("relay/default/web", await Run("create", "web"));
+        Assert.AreEqual("default/web", (await Run("create", "web")).Trim());
         using var app = new TcpListener(IPAddress.Loopback, 0);
         app.Start();
         var port = relay.Ports.Reserve();
@@ -962,7 +962,7 @@ public sealed partial class ServiceTests
         await RelayTests.RoundTripAsync(caller.GetStream(), accepted.GetStream(), relay.Token);
         await Run("disconnect", "web:8080");
         await Run("unhost", "web:8080");
-        Assert.Contains("Deleted relay/default/web", await Run("delete", "web"));
+        Assert.Contains("Deleted default/web", await Run("delete", "web"));
         await Run("logout");
         Assert.Contains("Signed in", await Run("login"));
         await Run("server", "remove");
@@ -1027,8 +1027,8 @@ public sealed partial class ServiceTests
         {
             await RegisterAsync(service, relay);
             Assert.IsTrue(LocalStatus.Parse(await service.ExecuteAsync(new(LocalStatus.Command), ct)).SignedIn);
-            Assert.Contains("relay/lab/web", await service.ExecuteAsync(new("relay-create", "web", Server: "lab"), ct));
-            Assert.Contains("relay/lab/web", await service.ExecuteAsync(new("list"), ct));
+            Assert.AreEqual("lab/web", await service.ExecuteAsync(new("relay-create", "web", Server: "lab"), ct));
+            Assert.Contains("lab/web", await service.ExecuteAsync(new("list"), ct));
             var route = new Request("host", "relay/lab/web", 8080, 3000);
             await service.ExecuteAsync(route, ct);
             await service.ExecuteAsync(route with { TunnelPort = 443, LocalPort = 3443 }, ct);

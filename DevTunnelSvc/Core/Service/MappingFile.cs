@@ -51,7 +51,9 @@ internal sealed class MappingFile(string stateDirectory)
         {
             throw new InvalidDataException($"Cannot restore mappings from {path}: {ex.Message}", ex);
         }
-        if (maps.Length != saved.Mappings.Length) Save(maps);
+        // Migrate both retired entries and renamed tunnels only after validating the entire file.
+        if (!saved.Mappings.Select(entry => entry.Tunnel).SequenceEqual(maps.Select(map => map.Tunnel.ToString())))
+            Save(maps);
         return maps;
     }
 

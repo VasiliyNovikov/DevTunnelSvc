@@ -205,11 +205,11 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
 
     private Command Delete()
     {
-        var name = new Argument<string>("tunnel") { Description = "NAME on the default server or relay/SERVER/NAME." };
+        var name = new Argument<string>("tunnel") { Description = "NAME on the default server or SERVER/NAME." };
         var result = Action("delete", async (r, ct) =>
         {
             var tunnel = await ResolveTunnelAsync(r.GetRequiredValue(name), ct);
-            return await send(new("delete", tunnel.ToString()), ct);
+            return await send(new("delete", tunnel.WireId), ct);
         });
         result.Arguments.Add(name);
         return result;
@@ -218,12 +218,12 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command RemoveMapping(bool host)
     {
         var command = host ? "unhost" : "disconnect";
-        var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT, for example web:8080 or relay/azure/web:8080." };
+        var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT, for example web:8080 or azure/web:8080." };
         var result = Action(command, async (r, ct) =>
         {
             var (role, spec) = Mapping.Removal(host, r.GetRequiredValue(mapping));
             var map = await ResolveMappingAsync(role, spec, ct);
-            return await send(Request.RemoveMapping(host, map.Name), ct);
+            return await send(Request.RemoveMapping(host, map.WireName), ct);
         });
         result.Arguments.Add(mapping);
         return result;
@@ -241,7 +241,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         var command = Action(name, async (r, ct) =>
         {
             var map = await ResolveMappingAsync(host, r.GetRequiredValue(mapping), ct);
-            return await send(new(name, map.Tunnel.ToString(), map.TunnelPort, map.LocalPort), ct);
+            return await send(new(name, map.Tunnel.WireId, map.TunnelPort, map.LocalPort), ct);
         });
         command.Arguments.Add(mapping);
         return command;
@@ -258,7 +258,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
             var map = await ResolveMappingAsync(host: true, r.GetRequiredValue(mapping), ct);
             var app = HostedApp.FromCli(program);
             if (localActions.Elevation is { } elevation && r.GetValue(elevated)) return await elevation.PublishAsync(map, app, send, ct);
-            return await send(new("host-app", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { App = app }, ct);
+            return await send(new("host-app", map.Tunnel.WireId, map.TunnelPort, map.LocalPort) { App = app }, ct);
         }, "Publish an interactive SSH app. Append -- PROGRAM [ARGS...]. Uses the host user's ~/.ssh/authorized_keys.");
         command.Arguments.Add(mapping);
         command.Options.Add(mode);
