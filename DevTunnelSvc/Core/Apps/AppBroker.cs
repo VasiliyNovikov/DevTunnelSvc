@@ -62,10 +62,10 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
     private async Task<bool> AcceptAsync(NamedPipeServerStream listener, CancellationToken ct)
     {
         // Continue to honor revocation and logout while the replacement is being downloaded.
-        if (preparing is null) { await listener.WaitForConnectionAsync(ct); return true; }
+        if (preparing is null) { await address.AcceptAsync(listener, ct); return true; }
         if (preparing.IsCompleted) return false;
         using var waiting = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var connected = listener.WaitForConnectionAsync(waiting.Token);
+        var connected = address.AcceptAsync(listener, waiting.Token);
         if (await Task.WhenAny(connected, preparing) == preparing) await waiting.CancelAsync();
         try { await connected; return true; }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }

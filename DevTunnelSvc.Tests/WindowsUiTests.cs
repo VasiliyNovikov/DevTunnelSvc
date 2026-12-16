@@ -220,6 +220,24 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    public async Task AbandonedConnectionBeforeHelperAcceptDoesNotLoseTheListener()
+    {
+        var owner = WindowsServiceRegistration.CurrentUser();
+        using var process = Process.GetCurrentProcess();
+        var address = new ManagedPipe($"standby-{Guid.NewGuid():N}", owner, owner, process.SessionId);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var server = address.Listen();
+        using (var abandoned = address.Open()) await abandoned.ConnectAsync(deadline.Token);
+
+        var accepting = address.AcceptAsync(server, deadline.Token);
+        using var next = await AppElevation.OpenAsync(address, deadline.Token);
+        await accepting;
+        var receive = next.ReadAsync(new byte[1], deadline.Token);
+        await server.WriteAsync(new byte[] { 1 }, deadline.Token);
+        Assert.AreEqual(1, await receive);
+    }
+
+    [TestMethod]
     public async Task ApprovalPipesCheckWindowsSessionAndPeerProcessOnEachConnection()
     {
         var me = WindowsServiceRegistration.CurrentUser();

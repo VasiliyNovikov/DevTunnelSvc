@@ -10,6 +10,7 @@ internal record ControlPipe(string Name)
 
     internal virtual NamedPipeServerStream Listen() => new(Name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
         Control.Options | PipeOptions.FirstPipeInstance);
+    internal virtual Task AcceptAsync(NamedPipeServerStream listener, CancellationToken ct) => listener.WaitForConnectionAsync(ct);
     internal virtual NamedPipeClientStream Open() => new(".", Name, PipeDirection.InOut, Control.Options, TokenImpersonationLevel.Identification);
     internal virtual void VerifyServer(NamedPipeClientStream pipe) { }
 }

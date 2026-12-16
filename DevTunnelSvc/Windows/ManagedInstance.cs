@@ -12,6 +12,9 @@ internal sealed record ManagedPipe(string PipeName, SecurityIdentifier ServerSid
 {
     internal override NamedPipeServerStream Listen() => Listen(successor: false);
 
+    internal override Task AcceptAsync(NamedPipeServerStream listener, CancellationToken ct) =>
+        ApprovalPipes.AcceptAsync(listener, ct);
+
     internal NamedPipeServerStream Listen(bool successor)
     {
         var acl = new PipeSecurity();

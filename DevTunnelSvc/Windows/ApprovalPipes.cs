@@ -20,6 +20,28 @@ internal static partial class ApprovalPipes
     internal static ManagedPipe ForTransfer(Guid ticket, int session) =>
         new($"DevTunnelSvc-handoff-{ticket:N}", Administrators, Administrators, session);
 
+    internal static async Task AcceptAsync(NamedPipeServerStream listener, CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { await listener.WaitForConnectionAsync(ct); return; }
+            catch (IOException ex) when (Abandoned(ex)) { ResetInstance(listener.SafePipeHandle); }
+        }
+    }
+
+    private const int BrokenPipe = 109, NoData = 232, NotConnected = 233;
+    private static bool Abandoned(IOException error) => (error.HResult & 0xffff) is BrokenPipe or NoData or NotConnected;
+
+    // A peer connected and left during handoff, before managed Accept completed. Stream.Disconnect
+    // refuses this state. Reset the native instance without losing the pipe name.
+    private static void ResetInstance(SafePipeHandle pipe)
+    {
+        if (DisconnectNamedPipe(pipe)) return;
+        var error = Marshal.GetLastPInvokeError();
+        if (error != NotConnected) throw new Win32Exception(error);
+    }
+
     internal static bool Exists(string name)
     {
         if (WaitNamedPipe(@"\\.\pipe\" + name, 1)) return true;
@@ -57,6 +79,10 @@ internal static partial class ApprovalPipes
     [LibraryImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool WaitNamedPipe(string name, uint milliseconds);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool DisconnectNamedPipe(SafePipeHandle pipe);
 
     [LibraryImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
