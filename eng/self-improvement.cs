@@ -1,0 +1,177 @@
+#!/usr/bin/env dotnet
+#:property PublishAot=false
+#:include Repository.cs
+#:include GitChanges.cs
+#:include ImprovementGit.cs
+#:include ImprovementAgent.cs
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+
+const string api = "repos/{owner}/{repo}";
+var main = new ImprovementGit(Repository.Root);
+var parent = Required("GITHUB_SHA");
+if (Required("GITHUB_REF") != "refs/heads/main" || main.Head != parent)
+    throw new InvalidOperationException("Self-improvement requires the triggering main revision.");
+var temp = Required("RUNNER_TEMP");
+var tree = Path.Combine(temp, "improvement");
+var summary = Required("GITHUB_STEP_SUMMARY");
+
+if (args is ["propose"])
+{
+    var proposal = Required("GITHUB_EVENT_NAME") == "repository_dispatch" ? Resume() : Audit();
+    if (proposal is not null && proposal.Head != parent)
+        Output("candidate", proposal.Save(parent, Path.Combine(temp, "candidate.bundle")));
+    else File.AppendAllText(summary, "No changes to publish.\n");
+    return;
+}
+
+var candidate = Required("CANDIDATE_SHA");
+main.Load(Path.Combine(temp, "proposal", "candidate.bundle"), parent, candidate);
+switch (args)
+{
+    case ["checkout"]:
+        main.Git("checkout", "--detach", candidate);
+        if (main.Head != candidate || main.Git("status", "--porcelain").Length != 0)
+            throw new InvalidDataException("Validation needs a clean checkout of the proposed commit.");
+        break;
+    case ["review"]:
+        var reviewer = new ImprovementAgent(main.Worktree(tree, candidate), summary);
+        var approved = reviewer.Review(Path.Combine(temp, "findings.txt"));
+        Output("decision", approved ? "approved" : "revise");
+        break;
+    case ["publish"]:
+        Publish();
+        break;
+    default:
+        throw new ArgumentException("Expected propose, review, checkout or publish.");
+}
+
+ImprovementGit? Audit()
+{
+    var draft = main.Worktree(tree, parent);
+    var agent = new ImprovementAgent(draft, summary);
+    File.WriteAllText(Path.Combine(agent.Evidence, "tracked.txt"), draft.Git("ls-files"));
+    CollectEvidence(agent.Evidence);
+    var reportOnly = bool.Parse(Required("REVIEW_ONLY"));
+    if (!agent.Audit(reportOnly, revision: false))
+    {
+        if (draft.Git("status", "--porcelain").Length != 0 || draft.Head != parent)
+            throw new InvalidDataException("Copilot reported no changes but modified the checkout.");
+        return null;
+    }
+    return Commit(draft, parent);
+}
+
+ImprovementGit Commit(ImprovementGit draft, string start)
+{
+    var message = $"Apply reviewed maintenance from run {Required("GITHUB_RUN_ID")}\n\n" +
+        "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>";
+    if (!draft.Commit(start, message)) throw new InvalidDataException("Copilot reported changes without producing a patch.");
+    return draft;
+}
+
+ImprovementGit? Resume()
+{
+    using var trigger = JsonDocument.Parse(File.ReadAllBytes(Required("GITHUB_EVENT_PATH")));
+    var payload = trigger.RootElement.GetProperty("client_payload");
+    var run = payload.GetProperty("run").GetInt64().ToString(CultureInfo.InvariantCulture);
+    var sha = payload.GetProperty("candidate").GetString()!;
+    var revise = payload.GetProperty("revise").GetBoolean();
+    using var response = JsonDocument.Parse(Gh("api", $"{api}/actions/runs/{run}"));
+    var source = response.RootElement;
+    if (source.GetProperty("path").GetString() != ".github/workflows/self-improvement.yml" ||
+        source.GetProperty("head_repository").GetProperty("full_name").GetString() != Required("GITHUB_REPOSITORY") ||
+        source.GetProperty("head_branch").GetString() != "main" || source.GetProperty("conclusion").GetString() != "success" ||
+        source.GetProperty("event").GetString() is not ("schedule" or "workflow_dispatch" or "repository_dispatch") ||
+        sha.Length != 40 || !sha.All(char.IsAsciiHexDigit))
+        throw new InvalidDataException("Expected a checkpoint from a successful main self-improvement run.");
+
+    var previous = source.GetProperty("head_sha").GetString()!;
+    var checkpoint = Path.Combine(temp, "checkpoint");
+    Gh("run", "download", run, "-n", "candidate-" + sha, "-D", checkpoint);
+    main.Load(Path.Combine(checkpoint, "candidate.bundle"), previous, sha);
+    if (main.Contains(parent, sha)) return null;
+    var draft = main.Worktree(tree, revise ? previous : sha);
+    var agent = new ImprovementAgent(draft, summary);
+    if (revise)
+    {
+        draft.Git("cherry-pick", "--no-commit", sha);
+        Gh("run", "download", run, "-n", "feedback-" + sha, "-D", agent.Evidence);
+        if (!agent.Audit(reportOnly: false, revision: true))
+            throw new InvalidDataException("Review findings were not addressed.");
+        Commit(draft, previous);
+        if (draft.Git("diff", "--name-only", sha, "HEAD").Length == 0)
+            throw new InvalidDataException("The revision is identical to the rejected proposal.");
+    }
+    File.AppendAllText(summary, $"Continuing run {run}, candidate `{sha}` on `{parent}`.\n");
+    draft.Rebase(parent, agent.Resolve);
+    return draft;
+}
+
+void Publish()
+{
+    var revise = Required("DECISION") switch
+    {
+        "approved" => false,
+        "revise" => true,
+        _ => throw new InvalidOperationException("Independent review is required.")
+    };
+    if (!revise && !main.MainAdvanced(parent) && main.Push(parent, candidate))
+    {
+        File.AppendAllText(summary, $"Published `{candidate}` to main without tags.\n");
+        // A GITHUB_TOKEN push does not fire push workflows. Explicitly start normal main CI.
+        Gh("api", "--method", "POST", $"{api}/dispatches", "-f", "event_type=self-improvement-published");
+        return;
+    }
+
+    // One attempt per run gives every new SHA its own full review and CI time budget.
+    Gh("api", "--method", "POST", $"{api}/dispatches", "-f", "event_type=self-improvement-retry",
+        "-F", $"client_payload[run]={Required("GITHUB_RUN_ID")}", "-f", $"client_payload[candidate]={candidate}",
+        "-F", $"client_payload[revise]={(revise ? "true" : "false")}");
+    File.AppendAllText(summary, $"Queued a {(revise ? "revision" : "rebase")} of `{candidate}`. Nothing was pushed.\n");
+}
+
+static void CollectEvidence(string directory)
+{
+    var runs = Gh("run", "list", "--workflow", "ci.yml", "--branch", "main", "--status", "completed", "--limit", "20",
+        "--json", "databaseId,headSha,conclusion,createdAt,event,url", "--jq", """map(select(.event == "push" or .event == "repository_dispatch"))""");
+    File.WriteAllText(Path.Combine(directory, "runs.json"), runs);
+    using var history = JsonDocument.Parse(runs);
+    var reports = new HashSet<string>(["code-quality", "mutation"], StringComparer.Ordinal);
+    foreach (var entry in history.RootElement.EnumerateArray())
+    {
+        var run = entry.GetProperty("databaseId").GetInt64().ToString(CultureInfo.InvariantCulture);
+        var folder = Directory.CreateDirectory(Path.Combine(directory, run)).FullName;
+        var jobs = Gh("api", $"{api}/actions/runs/{run}/jobs?per_page=100", "--jq",
+            "[.jobs[] | {name,conclusion,started_at,completed_at,steps,check_run_url}]");
+        File.WriteAllText(Path.Combine(folder, "jobs.json"), jobs);
+        using var results = JsonDocument.Parse(jobs);
+        foreach (var job in results.RootElement.EnumerateArray().Where(j => j.GetProperty("conclusion").GetString() == "failure"))
+        {
+            var check = long.Parse(job.GetProperty("check_run_url").GetString()!.Split('/')[^1], CultureInfo.InvariantCulture);
+            var annotations = Gh("api", $"{api}/check-runs/{check}/annotations?per_page=100", "--jq",
+                "[.[] | {path,start_line,title,message}]");
+            File.WriteAllText(Path.Combine(folder, $"{check}.json"), annotations);
+        }
+        if (reports.Count == 0) continue;
+        var available = Gh("api", $"{api}/actions/runs/{run}/artifacts", "--jq", ".artifacts[] | select(.expired == false) | .name");
+        foreach (var name in available.Split('\n', StringSplitOptions.TrimEntries).Where(reports.Remove))
+            Gh("run", "download", run, "-n", name, "-D", Path.Combine(folder, name));
+    }
+    if (reports.Count != 0)
+        File.WriteAllText(Path.Combine(directory, "unavailable.txt"), $"No recent unexpired reports for {string.Join(", ", reports)}.");
+}
+
+static string Gh(params string[] args)
+{
+    var result = Process.RunAndCaptureText(new ProcessStartInfo("gh", args) { RedirectStandardError = true, RedirectStandardOutput = true });
+    if (result.ExitStatus.ExitCode != 0)
+        throw new InvalidOperationException($"GitHub CLI {args[0]} failed ({result.ExitStatus.ExitCode}). Check Actions permissions and artifact availability.");
+    return result.StandardOutput;
+}
+
+static void Output(string name, string value) => File.AppendAllText(Required("GITHUB_OUTPUT"), $"{name}={value}\n");
+
+static string Required(string key) => Environment.GetEnvironmentVariable(key) is { Length: > 0 } value
+    ? value : throw new InvalidOperationException($"Missing {key}.");

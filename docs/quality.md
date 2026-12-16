@@ -11,12 +11,23 @@ dotnet eng/test-duplication.cs
 dotnet eng/test-architecture.cs
 dotnet eng/test-arguments.cs
 dotnet eng/test-guard.cs
+dotnet eng/test-self-improvement.cs
 dotnet eng/test-mutation.cs
 dotnet eng/test-mutation-feedback.cs
 dotnet eng/quality.cs mutation
 dotnet eng/mutation-feedback.cs origin/main
 dotnet format whitespace DevTunnelSvc.slnx --no-restore --verify-no-changes
 ```
+
+## Automated self-improvement
+
+[Self-improvement](../.github/workflows/self-improvement.yml) runs Sundays at 02:00 UTC or from **Actions > Self-improvement > Run workflow** on `main`. Select `review_only` to get a report without edits or publication. The default is to implement and publish. Runs queue rather than cancel one another. Copilot uses the runner's `copilot-requests: write` permission and consumes AI credits; the account needs access to both models in [ImprovementAgent.cs](../eng/ImprovementAgent.cs). Missing access stops the run.
+
+The three-hour proposal step gives Copilot the tracked file inventory, the last 20 completed main CI runs, failed check annotations and the newest available `code-quality` and `mutation` artifacts. It uses [AGENTS.md](../AGENTS.md#coding-conventions) to prioritize changes. Read the run summary for findings, deferred work and the outcome. No worthwhile changes means no commit. The controller accepts only ordinary product source files, C# tests, `README.md` and `ARCHITECTURE.md`, not changes to its own instructions, automation, build settings or gates.
+
+An unpublished commit travels between isolated jobs as a Git bundle. A fresh read-only reviewer from a different vendor checks the full diff. Findings go back to Copilot for revision. Approval starts the same CI jobs as a push, on clean checkouts of that exact commit. Only the publisher can update `main`; it checks the parent and SHA again, pushes without tags and explicitly starts main CI because pushes by `GITHUB_TOKEN` do not trigger workflows. This cannot publish a release.
+
+If `main` advances, including during the push, the publisher dispatches another run with the checkpoint, not a new audit. Git rebases the proposal; only actual conflicts go to Copilot to reconcile both sides. Every revision or rebase needs fresh review and CI. There is no retry count limit for a moving `main`. Ambiguous conflicts, rewritten history, missing evidence of approval, failed checks and unrelated push errors stop publication. Inspect the failed run and its candidate artifact before intervening. Never force-push.
 
 ## Change review
 
