@@ -92,13 +92,17 @@ For local Linux testing on Windows, use a disposable WSLC container (`wslc run -
 
 ## Coding conventions
 
-- Apply SOLID where the service has distinct reasons to change: the CLI translates arguments, the shared service owns SDK connections, and Windows/Linux adapters own process lifetime. Pass dependencies at those boundaries. Introduce a small, replaceable interface for an actual second implementation or test seam, not a layer for every class.
-- Write for the next reader. Use names that express role and ownership, such as `clientListenPort` and `hostTargetPort`; do not pass three interchangeable integers named `port1`, `port2`, and `port3`. Keep related behavior together and make success, failure, and cancellation paths easy to trace. Comment on a non-obvious constraint rather than restating the code.
+- **Define the change first.** Identify the observable behavior to change, what must stay true, the existing owner and how to demonstrate both outcomes. Keep the implementation, tests and necessary documentation together. Separate unrelated renaming, formatting and refactoring.
+- **Give each decision one owner.** The CLI translates arguments, the service owns connections and Windows/Linux adapters own process lifetime. Pass dependencies at these boundaries. Reuse existing policy instead of reconstructing it in callers. Introduce an interface for a real second implementation or test seam, not for a hypothetical extension.
+- **Make calls readable without the declaration.** Name boolean literals and arguments whose order could silently change behavior. Distinguish `clientListenPort`, `tunnelPort` and `hostTargetPort`. When combinations are invalid, validate at the boundary and prefer a constrained type, enum or factory over additional flags. Keep wire and persistence contracts stable.
+- **Extract decisions, not fragments.** Keep the main path and its failure and cancellation behavior easy to follow. Name helpers for the operation or question they own. Do not add forwarding layers, compress statements, move complexity around or weaken assertions to pass a gate.
+- **Make lifetime explicit.** Identify who owns each resource, observes faults and releases subscriptions. The service cancels and awaits forwarding tasks on shutdown or reconnect. Transfer ownership deliberately; undo partial acquisition on failure. Report readiness only after SDK confirmation and failures through the CLI exit code and stderr.
+- **Test behavior, not implementation.** For a bug fix, first reproduce the failure with a focused test and confirm it passes with the fix. If reproduction is unsafe or impractical, explain why and give the closest safe evidence. Assert observable effects and what must not change, not the sequence of private calls. A pure refactoring should normally leave these tests untouched.
+- **Write for someone without the chat.** Put non-obvious constraints next to the decision they explain and preserve them in a test when possible. Record durable cross-component decisions in the repository. A fresh reader should be able to find where the next change belongs and what would catch a mistake.
 - Prefer the BCL and the official Dev Tunnels SDK over new runtime dependencies. Use `System.CommandLine` for subcommands; keep forwarding and service logic out of command handlers.
-- Make the service responsible for cancelling and awaiting its forwarding tasks on shutdown or reconnect. Report a connection as ready only after the SDK confirms it; surface failures through the CLI exit code and stderr.
 - Keep protocol and settings types compatible with Native AOT. Use a source-generated `System.Text.Json` context for wire types and version incompatible changes so that an older CLI cannot misinterpret a service response.
 - Prefer a few focused MSTest cases at the behavior boundary: CLI output and exit status, port mappings, and connection lifetime. Extend existing test classes when the behavior belongs there. Keep the default suite independent of live tunnels, GitHub credentials, and fixed local ports.
-- Use LF for text files. Split methods by responsibility rather than removing whitespace or comments to pass a gate.
+- Use LF for text files. Keep useful whitespace and comments.
 
 ## Mandatory agent review
 
