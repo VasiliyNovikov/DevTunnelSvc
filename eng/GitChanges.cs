@@ -7,6 +7,9 @@ internal sealed class GitChanges
     internal string Head { get; }
     internal string[] Files { get; }
 
+    internal static GitChanges ForRun(string? revision) => new(revision ??
+        (Environment.GetEnvironmentVariable("GITHUB_REF_TYPE") == "tag" ? ReleaseBase() : Environment.GetEnvironmentVariable("QUALITY_BASE")));
+
     internal GitChanges(string? revision, string head = "HEAD")
     {
         Head = head;
@@ -17,7 +20,7 @@ internal sealed class GitChanges
         Files = Git("diff", "--no-renames", "--name-only", "-z", Base, Head).Split('\0', StringSplitOptions.RemoveEmptyEntries);
     }
 
-    internal static string ReleaseBase()
+    private static string ReleaseBase()
     {
         // A failed release leaves a tag. Only the introduction of this policy is a trustworthy lower bound.
         var first = Git("rev-list", "--first-parent", "--reverse", "HEAD", "--", "eng/guard.cs").Split('\n')[0].Trim();

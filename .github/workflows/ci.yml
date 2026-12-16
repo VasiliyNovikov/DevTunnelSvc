@@ -111,6 +111,7 @@ jobs:
         with:
           dotnet-version: '11.0.x'
       - run: dotnet eng/test-guard.cs
+      - run: dotnet eng/test-mutation-feedback.cs
       - id: guard
         run: dotnet eng/guard.cs
       - uses: actions/setup-go@v6
@@ -138,18 +139,25 @@ jobs:
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
       - *ssh-fixture
       - name: Run mutation tests
         run: dotnet eng/quality.cs mutation
+      - name: Annotate survivors and uncovered mutants on changed lines
+        if: ${{ !cancelled() }}
+        run: dotnet eng/mutation-feedback.cs
       - name: Upload mutation reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: mutation
-          path: artifacts/mutation/*/reports/
+          path: |
+            artifacts/mutation/*/reports/
+            artifacts/mutation/changed-lines.json
           if-no-files-found: error
 
   release:

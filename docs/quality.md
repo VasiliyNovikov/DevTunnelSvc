@@ -11,7 +11,9 @@ dotnet eng/test-duplication.cs
 dotnet eng/test-architecture.cs
 dotnet eng/test-arguments.cs
 dotnet eng/test-guard.cs
+dotnet eng/test-mutation-feedback.cs
 dotnet eng/quality.cs mutation
+dotnet eng/mutation-feedback.cs origin/main
 dotnet format whitespace DevTunnelSvc.slnx --no-restore --verify-no-changes
 ```
 
@@ -34,5 +36,11 @@ Edit [code-metrics-baseline.props](../code-metrics-baseline.props) to change num
 - **Argument names:** `DTS003` checks handwritten production calls to repository APIs. Name literal `bool` and `bool?` flags (`Forward(host: true)`). For multiple `int` port parameters name the argument unless its identifier or member already matches the parameter (`LocalPort: clientListenPort`).
 
 Inspect `artifacts/coverage/` for Cobertura XML and CRAP JSON, `artifacts/metrics/report.json` for symbol measurements, `artifacts/duplication/report.json` for copy locations and `artifacts/mutation/<component>/reports/` for Stryker HTML and JSON. GitHub Actions uploads Linux x64 reports as `code-quality` and `mutation`.
+
+## Changed-line mutation feedback
+
+After a full mutation run on the committed checkout, run `dotnet eng/mutation-feedback.cs <base-revision>` against the same unchanged sources. The default is the previous commit locally or the workflow comparison base in CI. The reporter checks the source snapshot before matching each surviving or uncovered mutant to the first added or modified line inside its span. Deletions have no destination line. The report covers the same components as Stryker, not Windows-only or WebAssembly-only code on Linux.
+
+Review the first ten grouped locations in the log or GitHub annotations. `artifacts/mutation/changed-lines.json` in the `mutation` artifact contains all findings with source path, line, operator and Stryker ID. Use those IDs in the corresponding component's report. Add a behavioral assertion if the mutation represents a real missed case. Findings are advisory; they neither fail the build nor replace the full mutation gate.
 
 The conventions and gates adapt [AuthBridge's contributor guidelines](https://github.com/VasiliyNovikov/AuthBridge/blob/f2b94d2a5aec4db6fd622a4b134941e40273b319/AGENTS.md).

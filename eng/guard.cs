@@ -11,9 +11,7 @@ if (args.Length > 1)
     return 2;
 }
 
-var revision = args.SingleOrDefault() ?? (Environment.GetEnvironmentVariable("GITHUB_REF_TYPE") == "tag"
-    ? GitChanges.ReleaseBase() : Environment.GetEnvironmentVariable("QUALITY_BASE"));
-var changes = new GitChanges(revision);
+var changes = GitChanges.ForRun(args.SingleOrDefault());
 var viewers = changes.Files.Any(QualityPolicy.AffectsViewers);
 Console.WriteLine($"Compared HEAD with {changes.Base}. Browser verification required: {viewers}.");
 if (viewers && Environment.GetEnvironmentVariable("GITHUB_OUTPUT") is { Length: > 0 } output)
