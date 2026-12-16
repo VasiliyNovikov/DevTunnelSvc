@@ -386,6 +386,8 @@ public sealed class HttpTests
             Assert.AreEqual(validDigest ? "verified image" : "original", File.ReadAllText(installed));
             if (validDigest) Assert.AreEqual("install --refresh", commands[0]);
             Assert.AreEqual(force ? "start,status" : "", string.Join(',', commands.Skip(validDigest ? 1 : 0)));
+            // The worker can release its lease before it finishes appending its shutdown event.
+            await server.WaitAsync(limit.Token);
             var log = File.ReadAllText(Path.Combine(state, "app.log"));
             Assert.IsFalse(File.Exists(Path.Combine(state, "update.log")));
             if (force)

@@ -19,6 +19,8 @@ internal sealed record LocalStatus(bool SignedIn, LocalMappingStatus[] Mappings,
 
 internal sealed record LocalMappingStatus(bool Host, string Tunnel, int TunnelPort, int LocalPort, string State)
 {
+    internal string Name => Mapping.NameOf(Host, Tunnel, TunnelPort);
+
     internal static LocalMappingStatus From(MappingSession session) =>
         new(session.Map.Host, session.Map.Tunnel.ToString(), session.Map.TunnelPort, session.Map.LocalPort, session.State);
 }

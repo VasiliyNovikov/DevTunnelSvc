@@ -96,7 +96,7 @@ internal sealed class DemoState(string scenario)
             mappings.Add(new(false, request.Tunnel!, request.TunnelPort, request.LocalPort, "Connected"));
             return "Demo connection added.";
         }
-        if (request.Command == "disconnect-tunnel-port" && mappings.RemoveAll(m => !m.Host && $"connect:{m.Tunnel}:{m.TunnelPort}" == request.Tunnel) == 1)
+        if (request.Command == "disconnect-tunnel-port" && mappings.RemoveAll(m => !m.Host && m.Name == request.Tunnel) == 1)
             return "Demo connection removed.";
         throw new InvalidOperationException("Not a demo mapping operation.");
     }
@@ -146,7 +146,7 @@ internal static class DemoUI
         else
         {
             await DemoTheme.CheckAsync(view, icon);
-            await CheckMappings(root);
+            await CheckMappings(root, menu);
             await CheckMenu(menu, icon, ct);
             Console.WriteLine("Isolated WinUI tray passed.");
         }
@@ -163,8 +163,7 @@ internal static class DemoUI
         var commands = popup.Items.OfType<MenuFlyoutItem>().ToArray();
         Require(commands.All(item => item.Icon is not null), "A tray command is missing its icon.");
         var manage = commands.Single(item => item.Text == "Manage");
-        var peer = new MenuFlyoutItemAutomationPeer(manage);
-        ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+        Invoke(new MenuFlyoutItemAutomationPeer(manage));
         await WaitFor(() => windows.Manage is not null && menu.PendingManage.IsCompleted && flyout.Current is null,
             "The tray menu did not open Manage and dismiss.");
     }
@@ -191,7 +190,7 @@ internal static class DemoUI
             "The open menu did not reflect the service reply.");
     }
 
-    private static async Task CheckMappings(FrameworkElement root)
+    private static async Task CheckMappings(FrameworkElement root, TrayMenu menu)
     {
         var mappingsList = (ListView)root.FindName("Mappings");
         var listener = (TextBox)root.FindName("Listener");
@@ -200,13 +199,13 @@ internal static class DemoUI
         listener.Text = "65536";
         await WaitFor(() => !connect.IsEnabled, "Invalid local listener accepted.");
         listener.Text = "5000";
-        await Click(connect, () => mappingsList.Items.Count == 4);
+        await ChangeMappingAsync(connect, menu);
         Require(mappingsList.Items.Count == 4 && ((ListViewItem)mappingsList.Items[3]).Tag is LocalMappingStatus
             { Host: false, Tunnel: DemoState.Web, TunnelPort: 8080, LocalPort: 5000 }, "Wrong client mapping.");
         mappingsList.SelectedIndex = 0;
         Require(!disconnect.IsEnabled, "Host can be disconnected as a client.");
         mappingsList.SelectedIndex = 3;
-        await Click(disconnect, () => mappingsList.Items.Count == 3);
+        await ChangeMappingAsync(disconnect, menu);
         Require(mappingsList.Items.Count == 3, "Disconnect did not refresh the table.");
     }
 
@@ -231,12 +230,17 @@ internal static class DemoUI
         Require(!await consent, "Closing a consent prompt must not opt in.");
     }
 
-    private static async Task Click(Button button, Func<bool> changed)
+    private static void Invoke(AutomationPeer peer) => ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+
+    private static async Task ChangeMappingAsync(Button button, TrayMenu menu)
     {
-        await WaitFor(() => button.IsEnabled, "Expected an enabled " + button.Content);
-        var peer = new ButtonAutomationPeer(button);
-        ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
-        await WaitFor(changed, "The mapping change did not refresh the window.");
+        // Refresh updates the list before the command finishes. Don't race the next click
+        // against the previous operation, which the tray deliberately coalesces.
+        await WaitFor(() => button.IsEnabled && menu.CanOpenManage, "Expected an enabled " + button.Content);
+        var previous = menu.PendingMappingChange;
+        Invoke(new ButtonAutomationPeer(button));
+        await WaitFor(() => menu.PendingMappingChange != previous, "The tray did not submit " + button.Name);
+        await menu.PendingMappingChange.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     private static async Task WaitFor(Func<bool> ready, string error)

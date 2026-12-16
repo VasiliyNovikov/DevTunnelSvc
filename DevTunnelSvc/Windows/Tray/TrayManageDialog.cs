@@ -103,7 +103,7 @@ public sealed partial class TrayManageDialog : Window
     }
 
     private Task DisconnectAsync() => Client is { } m
-        ? ApplyAsync(Request.RemoveMapping(host: false, Mapping.NameOf(m.Host, m.Tunnel, m.TunnelPort)), Disconnect, "Disconnecting...") : Task.CompletedTask;
+        ? ApplyAsync(Request.RemoveMapping(host: false, m.Name), Disconnect, "Disconnecting...") : Task.CompletedTask;
 
     private async Task ApplyAsync(Request request, Button button, string pending)
     {
