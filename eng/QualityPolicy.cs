@@ -58,14 +58,13 @@ internal static class QualityPolicy
         static long Value(XElement xml, string name) => (int)xml.Descendants(name).Single();
     }
 
+    // Browser fixtures use the real hosted-app server, core relay client and helpers across partial test classes.
     internal static bool AffectsViewers(string path) => path.StartsWith("DevTunnelSvc/Relay", StringComparison.Ordinal)
         || path.StartsWith("DevTunnelSvc/BrowserSsh/", StringComparison.Ordinal)
-        || path.StartsWith("DevTunnelSvc/Core/Relay/", StringComparison.Ordinal)
-        || path is "DevTunnelSvc/Core/Apps/Ed25519ClientKey.cs" or "DevTunnelSvc.Tests/RelayBrowserTests.cs"
-            or "DevTunnelSvc.Tests/LoopbackRelay.cs" or "DevTunnelSvc.Tests/BrowserAccessTests.cs" or "DevTunnelSvc.Tests/SshRelayTests.cs"
-            or "DevTunnelSvc.Tests/RelayVaultTests.cs" or "DevTunnelSvc.Tests/TestPorts.cs" or "DevTunnelSvc.slnx"
-            or "DevTunnelSvc.Tests/RelayTests.cs" or "DevTunnelSvc/.globalconfig" or ".editorconfig" or Repository.BaselineFile
-            or "DevTunnelSvc.Tests/DevTunnelSvc.Tests.csproj" or "Directory.Packages.props" or "Directory.Build.props"
-            or "DevTunnelSvc/Directory.Build.props" or "DevTunnelSvc/Directory.Build.targets" or "eng/relay-assets.cs"
+        || path.StartsWith("DevTunnelSvc/Core/", StringComparison.Ordinal)
+        || path.StartsWith("DevTunnelSvc.Tests/", StringComparison.Ordinal)
+        || path is "DevTunnelSvc.slnx" or "DevTunnelSvc/.globalconfig" or ".editorconfig" or Repository.BaselineFile
+            or "Directory.Packages.props" or "Directory.Build.props" or "Directory.Solution.props"
+            or "DevTunnelSvc/Directory.Build.props" or "DevTunnelSvc/Directory.Build.targets" or "eng/relay-assets.cs" or "eng/Repository.cs"
             or ".github/workflows/ci.yml" or ".github/workflows/relay.yml";
 }

@@ -45,5 +45,6 @@ if (!QualityPolicy.Inspect(workflow) || QualityPolicy.Risk(workflow, "run: dotne
     throw new InvalidDataException("Detect lost CI gates and analyzer wiring without blocking additional prerequisites.");
 if (QualityPolicy.Risk("test.cs", "// [Ignore] is not permitted") != null ||
     QualityPolicy.Risk("example.cs", "var example = \"// Stryker disable once all\";") != null ||
+    !QualityPolicy.AffectsViewers("DevTunnelSvc/Core/Apps/AppAccess.cs") ||
     !QualityPolicy.AffectsViewers("DevTunnelSvc/BrowserSsh/Terminal.cs") || QualityPolicy.AffectsViewers("README.md"))
     throw new InvalidDataException("Unexpected suppression or browser test scope.");
