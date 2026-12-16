@@ -45,7 +45,7 @@ public sealed partial class ServiceTests
 
         internal async Task<int> WithApprovedAppAsync(Func<TunnelService, Task> finish)
         {
-            var port = LoopbackSshd.FreePort();
+            var port = test.appPorts.Reserve();
             await using var service = Worker();
             await SignInAsync(service, "fixture");
             var result = await HostAsync(service, port);
@@ -167,7 +167,7 @@ public sealed partial class ServiceTests
     public async Task ElevatedAppsReviewEveryMappingAndRetainOnlyApprovedKeysAcrossStopAndStart()
     {
         await using var helper = new ApprovalFixture(this);
-        var port = LoopbackSshd.FreePort();
+        var port = appPorts.Reserve();
         var identity = Path.Combine(stateDirectory.FullName, "approved.pem");
         File.Copy(AuthorizeTestKey(), identity);
         string known;
@@ -180,7 +180,7 @@ public sealed partial class ServiceTests
             Assert.Contains("ssh-rsa SHA256:", helper.LastReview!);
             Assert.Contains(Path.GetFileName(InteractiveProgram[0]), helper.LastReview!);
             known = KnownHosts(port);
-            var second = await helper.HostAsync(worker, LoopbackSshd.FreePort(), 8081);
+            var second = await helper.HostAsync(worker, appPorts.Reserve(), 8081);
             Assert.AreEqual(0, second.Code, second.Error);
             Assert.AreEqual(2, helper.Reviews);
             Assert.AreEqual(1, helper.Launches);
@@ -431,7 +431,7 @@ public sealed partial class ServiceTests
     public async Task AppElevationFailsClosedBeforePublicationOrWhenTheWorkerChanges()
     {
         await using var fixture = new ApprovalFixture(this);
-        var port = LoopbackSshd.FreePort();
+        var port = appPorts.Reserve();
         await using var unavailable = CreateService(backend);
         Assert.Contains("per-user service", (await fixture.HostAsync(unavailable, port)).Error);
         await using var worker = fixture.Worker(fail: true);
