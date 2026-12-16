@@ -419,6 +419,33 @@ public sealed class WindowsUiTests
 public sealed partial class ServiceTests
 {
     [TestMethod]
+    public async Task ManagedLogoutPreventsAnElevatedAppReturningWithThePersonalWorker()
+    {
+        AuthorizeTestKey();
+        await using var helper = new ApprovalFixture(this);
+        var port = await helper.WithApprovedAppAsync(worker => worker.ExecuteAsync(new("shutdown"), helper.Token));
+        Assert.AreEqual(1, helper.LiveApprovals);
+
+        var platform = new WindowsPlatform(() => null, _ => throw new AssertFailedException("Unexpected worker launch."),
+            () => throw new AssertFailedException("Unexpected mapping import."))
+        { AppElevation = helper.Client };
+        using var service = new TestPipe(10);
+        using var server = service.Listen();
+        var logout = platform.SendManagedAsync(new("logout"), service.Name, service.Token);
+        Assert.AreEqual(new Request("logout"), await service.ReadRequestAsync(server));
+        await Control.WriteReplyAsync(server, new(true, "Signed out."), service.Token);
+        Assert.AreEqual("Signed out.", await logout);
+
+        var restored = Task.WhenAny(NextEvent("Restored host mapping."), NextEvent("Elevated app awaiting local approval."));
+        await using var resumed = helper.Worker();
+        await restored.WaitAsync(helper.Token);
+        Assert.Contains("Awaiting elevation", await resumed.ExecuteAsync(new("status"), helper.Token));
+        AssertPortFree(port);
+        Assert.AreEqual(1, helper.Launches);
+        Assert.IsTrue(credential.IsSignedIn);
+    }
+
+    [TestMethod]
     public void ElevatedTerminalsHaveIndependentEnvironmentsOutsideTheHelpersScratchAndState()
     {
         var root = stateDirectory.FullName;

@@ -143,6 +143,6 @@ internal sealed class WindowsModeHost(WindowsPlatform platform, Func<WindowsServ
     public async Task<string> LoginAsync(WindowsServiceRegistration service, TextWriter output, CancellationToken ct)
     {
         var grant = await login(output, new(OpenBrowser: true, CopyToClipboard: true), ct);
-        return await platform.LoginManagedAsync(new("login", SignIn: grant), service.Instance!.Pipe, ct);
+        return await platform.SendManagedAsync(new("login", SignIn: grant), service.Instance!.Pipe, ct);
     }
 }
