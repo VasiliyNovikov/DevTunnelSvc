@@ -4,6 +4,8 @@
     <RootNamespace>DevTunnelSvc.BrowserSsh</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- An installed wasm-tools workload would otherwise require native relinking for invariant globalization. -->
+    <WasmNativeWorkload>false</WasmNativeWorkload>
     <WasmBuildNative>false</WasmBuildNative>
     <CompressionEnabled>false</CompressionEnabled>
     <!-- The SSH SDK activates messages, services and crypto implementations by reflection. -->
