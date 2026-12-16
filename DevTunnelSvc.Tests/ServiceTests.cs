@@ -52,6 +52,11 @@ public sealed partial class ServiceTests : IAsyncDisposable
         if (request.Method == HttpMethod.Delete)
             return new(path.EndsWith("/missing-tunnel", StringComparison.Ordinal) ? HttpStatusCode.NotFound : HttpStatusCode.NoContent);
         Assert.AreEqual(RelayApi.Tunnels, path);
+        if (request.Method == HttpMethod.Get)
+            return HttpStub.Json("""
+                [{"name":"web","hosted":true,"ports":[8080,443],"connections":2,"bytes":390,"expiresAt":null},
+                 {"name":"build","hosted":false,"ports":[],"connections":0,"bytes":0,"expiresAt":"2026-12-25T15:02:00+02:00"}]
+                """);
         Assert.AreEqual(HttpMethod.Post, request.Method);
         return HttpStub.Json("""{"name":"blue-tunnel","hosted":false,"ports":[],"connections":0,"bytes":0,"expiresAt":null}""");
     }
@@ -527,6 +532,18 @@ public sealed partial class ServiceTests : IAsyncDisposable
         await service.ExecuteAsync(new("unhost", "host:relay/lab/red-tunnel:8080"), ct);
         Assert.Contains("Deleted relay/lab/blue-tunnel", await service.ExecuteAsync(new("delete", "relay/lab/blue-tunnel"), ct));
         await AssertTunnelAbsentAsync(service, ct);
+    }
+
+    [TestMethod]
+    public async Task ListAlignsQualifiedRelayNamesWithConnectionsUtcExpiryAndSortedPorts()
+    {
+        await using var service = await SignedInServiceAsync("fixture");
+        var result = await Cli.CaptureAsync(["list"], service.ExecuteAsync);
+        Assert.AreEqual(0, result.Code, result.Error);
+        Assert.AreEqual(string.Join(Environment.NewLine,
+            "TUNNEL           HOSTS  CLIENTS  EXPIRES            PORTS",
+            "relay/lab/build  0      0        2026-12-25T13:02Z  -",
+            "relay/lab/web    1      2        -                  443,8080", ""), result.Output);
     }
 
     [TestMethod]
