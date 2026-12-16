@@ -39,7 +39,7 @@
 else
 {
     <h1>My tunnels</h1>
-    <p>Only your account can access these ports. Hosts restore tunnels after a relay restart.</p>
+    <p>Only your account can access these ports. Traffic includes bytes sent and received.</p>
     <details class="setup">
         <summary>
             <svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="11" rx="2" /><path d="M10 14v3M6 17h8" /></svg>
@@ -74,9 +74,9 @@ else
                 </form>
             </div>
             <dl>
-                <div><dt>Published ports</dt><dd class="ports"></dd></div>
+                <div><dt class="port-label">Published ports</dt><dd class="ports"></dd></div>
                 <div><dt>TCP connections</dt><dd class="connections"></dd></div>
-                <div><dt>Traffic</dt><dd class="traffic"></dd></div>
+                <div><dt>Total traffic</dt><dd class="traffic"></dd></div>
             </dl>
             <details>
                 <summary>
@@ -87,7 +87,7 @@ else
             </details>
         </article>
     </template>
-    <p>Unhosted names expire after 15 minutes. Traffic totals reset with the relay.</p>
+    <p>Offline tunnels expire after 14 days. Total traffic includes previously published ports.</p>
     <script src="/relay.js" defer></script>
 }
 </main>

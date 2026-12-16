@@ -11,7 +11,7 @@ The last column names files in `DevTunnelSvc.Tests` without the `.cs` suffix. So
 | Arguments, output, exit codes | `Commands`, `CliApplication` | `CliTests`, `LifetimeTests` |
 | Control messages, persistence, recovery | `Control`, `ControlServer`, `TunnelService`, `MappingFile`, `MappingSession` | `ServiceTests` |
 | Relay selection, sign-in and forwarding | `RelayServers`, `RelayLogin`, `RelayTunnelProvider`, `HostedTunnel`, `RelayListener` | `ServiceTests`, `RelayTests` |
-| WebSocket relay and viewers | `RelayApplication`, `TunnelRegistry`, `BrowserAccess`, `BrowserSsh` | `BrowserAccessTests`, `RelayVaultTests`, [browser fixtures](docs/testing.md#browser-viewers) |
+| WebSocket relay and viewers | `RelayApplication`, `TunnelRegistry`, `Allocation`, `TunnelStore`, `BrowserAccess`, `BrowserSsh` | `RelayPersistenceTests`, `BrowserAccessTests`, `RelayVaultTests`, [browser fixtures](docs/testing.md#browser-viewers) |
 | Hosted terminal lifetime | `AppTunnel`, `AppEndpoint`, `AppSession`, `AppElevation` | `AppHostingTests`, `AppElevationTests` |
 | Sign-in and rotation | `DeviceLogin`, `SessionCredential`, `GitHubOAuth`, `CredentialFile` | `CredentialTests`, `HttpTests` |
 | Native lifetime, startup, tray | `IHostPlatform`, `ServiceLifetime`, `WindowsPlatform`, `LinuxPlatform`, `TrayMenu` | `PlatformTests`, `WindowsUiTests`, `LinuxPlatformTests`, `TrayMenuTests` |
@@ -45,5 +45,7 @@ Persist successful mappings in the per-user state directory separately from cred
 `RelayTunnelProvider` opens sessions using the [WebSocket protocol](README.md#relay-protocol-v1). `HostedTunnel` serializes route changes on one `RelayHost` lease per tunnel. A reconnect restores every route; removing one doesn't interrupt the others. `RelayListener` reserves the requested loopback port, never a nearby port. `RelayStreams` cancels and awaits the TCP streams owned by each mapping.
 
 On upgrade, `MappingFile` drops retired tunnel IDs before restoring any sessions. Validate the retained mappings before replacing the v1 file. `AppHandoff` skips the same retired IDs before reopening programs in a replacement helper.
+
+The WebSocket relay restores only offline metadata, never leases, routes or API sessions. `RelayTunnel.Ports` is the live set; `PortTraffic` is for display and can describe the last published set while offline. Keep counting at `StreamPair` for CLI, preview and SSH so all paths use the granted tunnel port. Restoring counters must not emit new traffic metrics.
 
 Hosted apps are per-user only. `AppTunnel` owns the listener and endpoint; each SSH session gets its own terminal. Windows [elevated app approvals](README.md#windows-approve-an-elevated-app-for-this-sign-in) belong to the sign-in helper, not SCM. Persist the approval ID, not the elevated command or approved keys. A missing approval must not trigger a prompt during startup or an incoming connection.

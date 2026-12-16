@@ -404,6 +404,9 @@ public sealed partial class RelayTests
     private static Task WaitForConnectionsAsync(LoopbackRelay relay, int count = 0) =>
         relay.UntilAsync(() => relay.Registry.List(42).Single().Connections == count);
 
+    private static void AssertPortTraffic(LoopbackRelay relay, int port, long bytes) =>
+        CollectionAssert.AreEqual(new[] { new RelayPortTraffic(port, bytes) }, relay.Registry.List(42).Single().PortTraffic);
+
     private static Task WithPreviewAsync(int port, Func<LoopbackRelay, TcpListener, IAsyncDisposable, Task> exercise) =>
         WithBrowserAsync(async (relay, _) =>
     {
@@ -461,6 +464,7 @@ public sealed partial class RelayTests
         await SubmitAsync(relay, "/?handler=Logout", []);
         await WaitForConnectionsAsync(relay);
         snapshot.AssertTraffic(provider, bytes.Length + 7, 2);
+        AssertPortTraffic(relay, 80, bytes.Length + 9);
         await AssertDashboardSignedOutAsync(relay);
     });
 
@@ -548,6 +552,7 @@ public sealed partial class RelayTests
         var size = 0;
         while (size < exchange.Length) size += (await ReceiveAsync(web, ct)).Length;
         await relay.UntilAsync(() => relay.Registry.List(42).Single().Bytes == exchange.Length + greeting.Length);
+        AssertPortTraffic(relay, 22, exchange.Length + greeting.Length);
         async Task<SshReply> Sign()
         {
             var body = JsonSerializer.SerializeToUtf8Bytes(request, TerminalJson.Default.SshLogin);

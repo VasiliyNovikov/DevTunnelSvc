@@ -34,15 +34,8 @@ internal sealed class BrowserProfiles
     public BrowserProfiles(BrowserSites sites, IDataProtectionProvider protection, IWebHostEnvironment environment)
     {
         this.protection = protection;
-        root = sites.Directory;
         imports = sites.Imports;
-        if (root is null) return;
-        var web = environment.WebRootPath ?? Path.Combine(environment.ContentRootPath, "wwwroot");
-        var relative = Path.GetRelativePath(web, root);
-        if (relative.Split(Path.DirectorySeparatorChar)[0] != ".." && !Path.IsPathFullyQualified(relative))
-            throw new InvalidOperationException("Keep browser profiles outside the web root.");
-        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(root);
-        else Directory.CreateDirectory(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        if (sites.Directory is { } path) root = RelayFiles.PrivateDirectory(path, environment);
     }
 
     internal BrowserProfile Read(long user)
@@ -72,18 +65,7 @@ internal sealed class BrowserProfiles
             var updated = change(current);
             if (updated == current) return;
             var bytes = JsonSerializer.SerializeToUtf8Bytes(updated, ProfileJson.Default.BrowserProfile);
-            var path = PathFor(user);
-            var pending = path + $".{Guid.NewGuid():N}.tmp";
-            try
-            {
-                using (var file = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    file.Write(Protector(user).Protect(bytes));
-                    file.Flush(flushToDisk: true);
-                }
-                File.Move(pending, path, overwrite: true);
-            }
-            finally { File.Delete(pending); }
+            RelayFiles.WriteAtomically(PathFor(user), Protector(user).Protect(bytes));
         }
     }
 

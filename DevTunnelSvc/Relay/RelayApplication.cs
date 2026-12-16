@@ -34,6 +34,7 @@ internal static class RelayApplication
         builder.Services.AddSingleton<TunnelRegistry>();
         builder.Services.AddSingleton<RelaySockets>();
         builder.Services.AddHostedService<ExpiryWorker>();
+        builder.Services.AddHostedService<TunnelCheckpoints>();
         builder.Services.AddRazorPages();
         builder.Services.AddOpenApi(RelayApi.Version, RelayDocument.Configure);
         RelayPolicy.ConfigureLimits(builder);
@@ -41,6 +42,26 @@ internal static class RelayApplication
         if (allowed.DeniesEveryone) RelayPolicy.NoAllowedUsers(app.Logger);
         RelayRoutes.Configure(app);
         return app;
+    }
+}
+
+internal sealed class TunnelCheckpoints(TunnelRegistry tunnels, TimeProvider clock) : BackgroundService
+{
+    private readonly PeriodicTimer timer = new(TimeSpan.FromMinutes(1), clock);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken)) tunnels.Checkpoint();
+        }
+        finally { tunnels.Checkpoint(); }
+    }
+
+    public override void Dispose()
+    {
+        timer.Dispose();
+        base.Dispose();
     }
 }
 

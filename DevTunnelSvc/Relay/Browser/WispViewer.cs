@@ -127,10 +127,10 @@ internal sealed class WispViewer(BrowserSockets viewer)
             if (!session.Token.IsCancellationRequested) await owner.CloseAsync(id, reason);
         }
 
-        private async Task ForwardAsync(WebSocket host, Allocation tunnel, CancellationToken ct)
+        private async Task ForwardAsync(WebSocket host, StreamPair pair, CancellationToken ct)
         {
-            var up = UploadAsync(host, tunnel.CountToHost, ct);
-            var down = owner.DownloadAsync(id, host, tunnel.CountToClient, ct);
+            var up = UploadAsync(host, pair.CountToHost, ct);
+            var down = owner.DownloadAsync(id, host, pair.CountToClient, ct);
             await Task.WhenAny(up, down);
             await lifetime.CancelAsync();
             try { await Task.WhenAll(up, down); }

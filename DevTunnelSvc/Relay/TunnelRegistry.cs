@@ -8,44 +8,30 @@ internal sealed class RelayError(int status, string message) : Exception(message
     internal int Status { get; } = status;
     internal static RelayError Missing() => new(StatusCodes.Status404NotFound, "Tunnel, host or port not found.");
     internal static RelayError Full() => new(StatusCodes.Status429TooManyRequests, "Relay capacity reached. Try again later.");
-}
-
-internal sealed class Allocation(long user, string name, Counter<long> traffic)
-{
-    private long bytes;
-    internal long User { get; } = user;
-    internal string Name { get; } = name;
-    internal DateTimeOffset? Expires { get; set; }
-    internal HostLease? Host { get; set; }
-    internal int Connections { get; set; }
-    internal void CountToHost(int size) => Count(size, "to_host");
-    internal void CountToClient(int size) => Count(size, "to_client");
-
-    private void Count(int size, string direction)
-    {
-        Interlocked.Add(ref bytes, size);
-        traffic.Add(size, new KeyValuePair<string, object?>("direction", direction));
-    }
-
-    internal RelayTunnel Snapshot() => new(Name, Host is not null, Host is null ? [] : [.. Host.Ports.Keys.Order()],
-        Connections, Interlocked.Read(ref bytes), Expires);
+    internal static RelayError Storage() => new(StatusCodes.Status503ServiceUnavailable, "Tunnel storage is unavailable.");
 }
 
 public sealed partial class TunnelRegistry
 {
     private readonly TimeProvider clock;
     private readonly Counter<long> traffic;
+    private readonly TunnelStore? store;
     private readonly Lock gate = new();
     private readonly Dictionary<(long User, string Name), Allocation> tunnels = [];
     private readonly Dictionary<Guid, HostLease> hosts = [];
-    private DateTimeOffset IdleDeadline => clock.GetUtcNow().AddMinutes(15);
+    private DateTimeOffset IdleDeadline => clock.GetUtcNow().AddDays(14);
 
-    public TunnelRegistry(TimeProvider clock, IMeterFactory meters) : this(clock, meters.Create(RelayMetrics.MeterName)) { }
+    public TunnelRegistry(TimeProvider clock, IMeterFactory meters, IConfiguration configuration, IWebHostEnvironment environment,
+        ILogger<TunnelRegistry> logger) : this(clock, meters.Create(RelayMetrics.MeterName),
+        configuration["Tunnels:DataDirectory"] is { } path ? new TunnelStore(RelayFiles.PrivateDirectory(path, environment), logger) : null)
+    { }
 
-    internal TunnelRegistry(TimeProvider clock, Meter meter)
+    internal TunnelRegistry(TimeProvider clock, Meter meter, TunnelStore? store = null)
     {
         this.clock = clock;
+        this.store = store;
         traffic = meter.CreateCounter<long>("relay.traffic.bytes", "By");
+        if (store is not null) Restore(store);
         meter.CreateObservableGauge("relay.tunnels.allocated", () => { lock (gate) return tunnels.Count; });
         meter.CreateObservableGauge("relay.tunnels.hosted", () => { lock (gate) return hosts.Count; });
         meter.CreateObservableGauge("relay.ports.published", () => { lock (gate) return hosts.Values.Sum(h => h.Ports.Count); });
@@ -53,9 +39,39 @@ public sealed partial class TunnelRegistry
         meter.CreateObservableGauge("relay.streams.active", () => { lock (gate) return streams.Values.Sum() - pending.Count; });
     }
 
+    private bool Full(long user) => tunnels.Count >= 2048 || tunnels.Keys.Count(k => k.User == user) >= 64;
+
+    private void Restore(TunnelStore files)
+    {
+        var now = clock.GetUtcNow();
+        foreach (var saved in files.Read())
+        {
+            if (saved.ExpiresAt <= now)
+            {
+                files.TryDelete(saved.User, saved.Name);
+                continue;
+            }
+            if (Full(saved.User)) throw new InvalidDataException("Saved tunnels exceed relay capacity.");
+            tunnels.Add((saved.User, saved.Name), new(saved, traffic, files));
+        }
+    }
+
+    internal void Checkpoint()
+    {
+        if (store is null) return;
+        Allocation[] current;
+        lock (gate) current = [.. tunnels.Values];
+        foreach (var tunnel in current) tunnel.Checkpoint(IdleDeadline);
+    }
+
     internal RelayTunnel[] List(long user)
     {
-        lock (gate) return [.. tunnels.Values.Where(t => t.User == user).OrderBy(t => t.Name, StringComparer.Ordinal).Select(t => t.Snapshot())];
+        lock (gate)
+        {
+            var now = clock.GetUtcNow();
+            return [.. tunnels.Values.Where(t => t.User == user && !t.Expired(now))
+                .OrderBy(t => t.Name, StringComparer.Ordinal).Select(t => t.Snapshot())];
+        }
     }
 
     internal RelayTunnel Allocate(long user, string? requested, bool ensure)
@@ -64,14 +80,18 @@ public sealed partial class TunnelRegistry
         if (!RelayApi.IsName(name)) throw new RelayError(400, "Use 1-32 lowercase letters, digits or hyphens, starting with a letter or digit.");
         lock (gate)
         {
+            // Reclaim expired names and capacity even between background sweeps.
+            Expire();
             if (tunnels.TryGetValue((user, name), out var existing))
             {
                 if (!ensure) throw new RelayError(409, "This tunnel already exists.");
-                if (existing.Host is null) existing.Expires = IdleDeadline;
+                if (existing.Host is null) existing.Save(IdleDeadline);
                 return existing.Snapshot();
             }
-            if (tunnels.Count >= 2048 || tunnels.Keys.Count(k => k.User == user) >= 64) throw RelayError.Full();
-            var tunnel = new Allocation(user, name, traffic) { Expires = IdleDeadline };
+            if (Full(user)) throw RelayError.Full();
+            var deadline = IdleDeadline;
+            var tunnel = new Allocation(new(1, user, name, deadline, [], []), traffic, store);
+            tunnel.Save(deadline);
             tunnels.Add((user, name), tunnel);
             return tunnel.Snapshot();
         }
@@ -81,7 +101,9 @@ public sealed partial class TunnelRegistry
     {
         lock (gate)
         {
-            if (Find(user, name).Host is not null) throw new RelayError(409, "Unhost all ports before deleting this tunnel.");
+            var tunnel = Find(user, name);
+            if (tunnel.Host is not null) throw new RelayError(409, "Unhost all ports before deleting this tunnel.");
+            tunnel.Forget(expired: false);
             tunnels.Remove((user, name));
         }
     }
@@ -92,7 +114,11 @@ public sealed partial class TunnelRegistry
         lock (gate)
         {
             foreach (var (key, tunnel) in tunnels)
-                if (tunnel.Expires <= now) tunnels.Remove(key);
+            {
+                if (!tunnel.Expired(now)) continue;
+                tunnel.Forget(expired: true);
+                tunnels.Remove(key);
+            }
         }
     }
 
@@ -101,11 +127,11 @@ public sealed partial class TunnelRegistry
         lock (gate)
         {
             var tunnel = Find(session.User, name);
+            if (tunnel.Expired(clock.GetUtcNow())) throw RelayError.Missing();
             if (tunnel.Host is not null) throw new RelayError(409, "A host is already connected to this tunnel.");
-            var host = new HostLease(tunnel, session);
+            var host = tunnel.Claim(session, IdleDeadline);
             hosts.Add(host.Id, host);
-            tunnel.Expires = null;
-            return tunnel.Host = host;
+            return host;
         }
     }
 
@@ -114,8 +140,7 @@ public sealed partial class TunnelRegistry
         lock (gate)
         {
             if (!hosts.Remove(host.Id)) return;
-            host.Tunnel.Host = null;
-            host.Tunnel.Expires = IdleDeadline;
+            host.Tunnel.Release(IdleDeadline);
         }
         host.Dispose();
     }
@@ -133,6 +158,7 @@ public sealed partial class TunnelRegistry
             var host = Owner(session, id);
             if (host.Ports.ContainsKey(port)) return;
             if (host.Ports.Count >= RelayApi.PortLimit) throw RelayError.Full();
+            host.Tunnel.Save(IdleDeadline, [.. host.Ports.Keys.Append(port).Order()]);
             host.Ports.Add(port, new());
         }
     }
@@ -142,7 +168,10 @@ public sealed partial class TunnelRegistry
         RelayLifetime removed;
         lock (gate)
         {
-            if (!Owner(session, id).Ports.Remove(port, out removed!)) throw RelayError.Missing();
+            var host = Owner(session, id);
+            if (!host.Ports.TryGetValue(port, out removed!)) throw RelayError.Missing();
+            if (host.Ports.Count > 1) host.Tunnel.Save(IdleDeadline, [.. host.Ports.Keys.Where(p => p != port).Order()]);
+            host.Ports.Remove(port);
         }
         removed.Dispose();
     }

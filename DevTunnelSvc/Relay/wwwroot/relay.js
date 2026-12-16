@@ -32,25 +32,36 @@ function command(text) {
     return row;
 }
 
-function showPorts(container, name, ports) {
-    const published = ports.join(', ') || 'None';
-    if (container.dataset.published === published) return false;
-    container.dataset.published = published;
-    if (!ports.length || list.dataset.browser !== 'true') {
-        container.textContent = published;
-        return true;
+function portRow(name, port, live) {
+    const row = document.createElement('span');
+    const number = document.createElement(live && list.dataset.browser === 'true' ? 'a' : 'span');
+    number.textContent = port;
+    if (number.tagName === 'A') {
+        number.href = `/connect?${new URLSearchParams({ name, port })}`;
+        number.target = '_blank';
+        number.rel = 'noopener';
+        number.title = `Connect to ${name}:${port}`;
+        number.setAttribute('aria-label', number.title);
     }
-    container.replaceChildren(...ports.map(port => {
-        const link = document.createElement('a');
-        link.href = `/connect?${new URLSearchParams({ name, port })}`;
-        link.target = '_blank';
-        link.rel = 'noopener';
-        link.title = `Connect to ${name}:${port}`;
-        link.setAttribute('aria-label', link.title);
-        link.textContent = port;
-        return link;
-    }));
-    return true;
+    const usage = document.createElement('span');
+    usage.className = 'port-traffic';
+    row.append(number, usage);
+    return row;
+}
+
+function showPorts(container, { name, hosted, ports, portTraffic }) {
+    const display = portTraffic ?? ports.map(port => ({ port }));
+    const key = `${hosted}:${display.map(item => item.port).join(',')}`;
+    const changed = container.dataset.published !== key;
+    if (changed) {
+        container.dataset.published = key;
+        container.replaceChildren(...display.map(({ port }) => portRow(name, port, hosted && ports.includes(port))));
+        if (!display.length) container.textContent = 'None';
+    }
+    display.forEach(({ bytes }, index) => {
+        container.children[index].querySelector('.port-traffic').textContent = bytes == null ? '' : formatTraffic(bytes);
+    });
+    return changed;
 }
 
 function render(tunnel) {
@@ -63,12 +74,13 @@ function render(tunnel) {
         list.append(card);
     }
     const card = cards.get(name);
-    card.querySelector('.state').textContent = hosted ? 'Online' : 'Waiting for host';
+    card.querySelector('.state').textContent = hosted ? 'Online' : 'Offline';
+    card.querySelector('.port-label').textContent = hosted ? 'Published ports' : 'Last known ports';
     card.classList.toggle('active', hosted);
     card.querySelector('form').hidden = hosted;
     card.querySelector('.connections').textContent = connections.toLocaleString();
     card.querySelector('.traffic').textContent = formatTraffic(bytes);
-    if (!showPorts(card.querySelector('.ports'), name, ports)) return;
+    if (!showPorts(card.querySelector('.ports'), tunnel)) return;
     const commands = card.querySelector('.commands');
     commands.replaceChildren(command(`devtunnelsvc host relay/azure/${name}:${ports[0] ?? 8080}`));
     for (const port of ports) commands.append(command(`devtunnelsvc connect relay/azure/${name}:${port}`));

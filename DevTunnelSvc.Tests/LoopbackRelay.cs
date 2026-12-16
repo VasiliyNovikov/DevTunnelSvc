@@ -40,6 +40,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     internal CancellationToken Token => limit.Token;
     internal RelaySessions Sessions => app.Services.GetRequiredService<RelaySessions>();
     internal TunnelRegistry Registry => app.Services.GetRequiredService<TunnelRegistry>();
+    internal string TunnelDirectory => Path.Combine(root.FullName, "tunnels");
     internal string? AllowedUsers { get; set; }
     internal bool RejectGitHub { get; set; }
     internal bool SharedHost { get; private init; }
@@ -142,6 +143,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
         builder.Configuration["APPLICATIONINSIGHTS_CONNECTION_STRING"] = null;
         builder.Configuration["GitHub:ClientSecret"] = "test-only";
         builder.Configuration["RELAY_ALLOWED_GITHUB_USER_IDS"] = AllowedUsers;
+        builder.Configuration["Tunnels:DataDirectory"] = TunnelDirectory;
         builder.Configuration["Browser:PreviewHost"] = builder.Configuration["Browser:TerminalHost"] = null;
         if (testVault is not null) ConfigureViewers(builder, testVault);
         builder.WebHost.ConfigureKestrel(options =>

@@ -9,15 +9,15 @@ internal sealed class SshTerminal(BrowserSockets viewer, SshKeys keys, BrowserPr
     private readonly SshHandshake handshake = new();
     private readonly ViewerGrant grant = viewer.Grant;
 
-    internal async Task RunAsync(WebSocket host, Allocation tunnel, CancellationToken ct)
+    internal async Task RunAsync(WebSocket host, StreamPair pair, CancellationToken ct)
     {
         var key = profiles.Read(grant.Route.User).Key(grant.Target.KeyId);
         var greeting = new SshGreeting(grant.Target.Username!, key.PublicKey, grant.HostFingerprint ?? "");
         await viewer.SendAsync(JsonSerializer.SerializeToUtf8Bytes(greeting, TerminalJson.Default.SshGreeting), WebSocketMessageType.Text, ct);
         using var connected = CancellationTokenSource.CreateLinkedTokenSource(ct);
         connected.CancelAfter(TimeSpan.FromMinutes(2));
-        var read = FromHostAsync(host, tunnel.CountToClient, connected.Token);
-        var write = ToHostAsync(host, key, tunnel.CountToHost, connected);
+        var read = FromHostAsync(host, pair.CountToClient, connected.Token);
+        var write = ToHostAsync(host, key, pair.CountToHost, connected);
         var first = await Task.WhenAny(read, write);
         await connected.CancelAsync();
         // Propagating our own host-read cancellation aborts the viewer request and can discard the signing reply.

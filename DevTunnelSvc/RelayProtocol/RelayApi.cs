@@ -24,7 +24,11 @@ internal static partial class RelayApi
 }
 
 internal sealed record TunnelAllocation(string? Name);
-internal sealed record RelayTunnel(string Name, bool Hosted, int[] Ports, int Connections, long Bytes, DateTimeOffset? ExpiresAt);
+internal sealed record RelayPortTraffic(int Port, long Bytes);
+
+// Ports is always the live routing catalog. PortTraffic can also describe the last offline set.
+internal sealed record RelayTunnel(string Name, bool Hosted, int[] Ports, int Connections, long Bytes, DateTimeOffset? ExpiresAt,
+    RelayPortTraffic[]? PortTraffic = null);
 internal sealed record RelayNotice(Guid Id, int Port);
 
 internal sealed record RelayRenewal(string? PreviousToken)

@@ -1,0 +1,194 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using DevTunnelSvc.Protocol;
+using DevTunnelSvc.Relay;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DevTunnelSvc.Tests;
+
+public sealed partial class RelayTests
+{
+    [TestMethod]
+    public async Task RestartRetainsOnlyOfflineMetadataUntilOriginalDeadline()
+    {
+        await using var relay = await LoopbackRelay.StartAsync(allowedUsers: "42,73");
+        var first = await relay.MachineAsync();
+        await first.CreateAsync("web", relay.Token);
+        await (await relay.MachineAsync("other")).CreateAsync("web", relay.Token);
+        var deadline = relay.Clock.GetUtcNow().AddDays(14);
+        relay.Clock.AdjustTime(deadline.AddDays(-1));
+        await relay.RestartAsync();
+        var row = (await first.ListAsync(relay.Token)).Single();
+        Assert.AreEqual(deadline.UtcDateTime, row.Expiration);
+        Assert.AreEqual(0UL, row.HostConnections);
+        Assert.IsEmpty(row.TunnelPorts);
+        relay.Registry.Delete(73, "web");
+        await relay.RestartAsync();
+        Assert.IsEmpty(relay.Registry.List(73));
+        Assert.AreEqual("web", relay.Registry.List(42).Single().Name);
+        relay.Clock.AdjustTime(deadline);
+        Assert.IsEmpty(relay.Registry.List(42));
+        await relay.RestartAsync();
+        Assert.IsEmpty(relay.Registry.List(42));
+        Assert.IsEmpty(Directory.GetFiles(relay.TunnelDirectory, "*.json"));
+    }
+
+    [TestMethod]
+    public async Task HostReturningAtIdleDeadlineCannotRenewExpiredTrafficBeforeTheNextSweep()
+    {
+        await using var relay = await LoopbackRelay.StartAsync();
+        var host = PublishPort(relay, "expired", 22);
+        var pair = relay.Registry.Begin(42, "expired", 22);
+        pair.CountToClient(99);
+        relay.Registry.End(pair);
+        relay.Registry.Release(host);
+        relay.Clock.AdjustTime(relay.Clock.GetUtcNow().AddDays(14));
+        var fresh = relay.Registry.Allocate(42, "expired", ensure: true);
+        Assert.AreEqual(0L, fresh.Bytes);
+        Assert.IsEmpty(fresh.PortTraffic!);
+    }
+
+    private static HostLease PublishPort(LoopbackRelay relay, string name, int port)
+    {
+        var access = relay.Sessions.Issue(42, null)!;
+        var session = relay.Sessions.Find(access.Token)!;
+        relay.Registry.Allocate(session.User, name, ensure: false);
+        var host = relay.Registry.Claim(session, name);
+        relay.Registry.Publish(session, host.Id, port);
+        return host;
+    }
+
+    [TestMethod]
+    public async Task ActiveTrafficIsCheckpointedAfterOneMinuteAndFlushedWhenTheRelayStops()
+    {
+        await using var relay = await LoopbackRelay.StartAsync();
+        using var host = PublishPort(relay, "active", 443);
+        var registry = relay.Registry;
+        registry.Publish(host.Session, host.Id, 22);
+        var path = Directory.GetFiles(relay.TunnelDirectory, "*.json").Single();
+        long SavedBytes()
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var saved = JsonDocument.Parse(file);
+            var ports = saved.RootElement.GetProperty("portBytes");
+            return ports.TryGetProperty("443", out var count) ? count.GetInt64() : 0;
+        }
+
+        var pair = registry.Begin(42, "active", 443);
+        pair.CountToHost(17);
+        relay.Clock.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1));
+        Assert.AreEqual(0L, SavedBytes());
+        relay.Clock.Advance(TimeSpan.FromTicks(1));
+        await relay.UntilAsync(() => SavedBytes() == 17);
+        pair.CountToClient(53);
+        registry.End(pair);
+        await relay.RestartAsync();
+        var offline = relay.Registry.List(42).Single();
+        Assert.IsFalse(offline.Hosted);
+        Assert.AreEqual(0, offline.Connections);
+        Assert.AreEqual(70L, offline.Bytes);
+        Assert.IsTrue(offline.PortTraffic is [{ Port: 22, Bytes: 0 }, { Port: 443, Bytes: 70 }]);
+        Assert.AreEqual(relay.Clock.GetUtcNow().AddDays(14), offline.ExpiresAt);
+        Assert.IsEmpty(relay.Registry.List(73));
+        relay.Registry.Delete(42, "active");
+        Assert.AreEqual(0L, relay.Registry.Allocate(42, "active", ensure: false).Bytes);
+    }
+
+    [TestMethod]
+    public async Task StorageFailureCannotAcknowledgeAPublicationOrStrandTheLease()
+    {
+        await using var relay = await LoopbackRelay.StartAsync();
+        var registry = relay.Registry;
+        var host = PublishPort(relay, "site", 80);
+        var route = registry.Capture(42, "site", 80);
+        var directory = relay.TunnelDirectory;
+        var held = directory + ".held";
+        Directory.Move(directory, held);
+        try
+        {
+            Assert.AreEqual(503, Assert.ThrowsExactly<RelayError>(() => registry.Publish(host.Session, host.Id, 443)).Status);
+            Assert.ThrowsExactly<RelayError>(() => registry.Allocate(42, "other", ensure: false));
+            Assert.IsTrue(registry.List(42) is [{ Ports: [80] }]);
+            relay.Clock.Advance(TimeSpan.FromSeconds(10));
+            registry.Release(host);
+            Assert.IsTrue(route.Withdrawn.IsCancellationRequested);
+        }
+        finally { Directory.Move(held, directory); }
+        var expiry = relay.Clock.GetUtcNow().AddDays(14);
+        await relay.RestartAsync();
+        Assert.AreEqual(expiry, relay.Registry.List(42).Single().ExpiresAt);
+    }
+
+    [TestMethod]
+    public async Task InvalidCatalogCannotReassignAnAccountOrInjectInvalidPorts()
+    {
+        await using var relay = await LoopbackRelay.StartAsync();
+        var store = new TunnelStore(relay.TunnelDirectory, NullLogger.Instance);
+        var path = Path.Combine(relay.TunnelDirectory, "42.web.tunnel.json");
+        const string valid = """
+            {"version":1,"user":42,"name":"web","expiresAt":"2035-01-01T00:00:00Z","lastPorts":[80],"portBytes":{"80":3200}}
+            """;
+        File.WriteAllText(path, valid);
+        Assert.AreEqual(3200L, store.Read().Single().PortBytes[80]);
+        foreach (var invalid in new[] { "not json", "null", valid.Replace("42", "73", StringComparison.Ordinal),
+            valid.Replace("[80]", "[80,80]", StringComparison.Ordinal), valid.Replace("3200", "-1", StringComparison.Ordinal),
+            valid.Replace("80", "65536", StringComparison.Ordinal), valid.Replace("version\":1", "version\":2", StringComparison.Ordinal) })
+        {
+            File.WriteAllText(path, invalid);
+            Assert.ThrowsExactly<InvalidDataException>(() => store.Read().ToArray());
+        }
+    }
+
+    [TestMethod]
+    public void LegacyRelayCatalogStillDecodesLivePortsWithoutPortStatistics()
+    {
+        const string previous = """{"name":"web","hosted":true,"ports":[22],"connections":1,"bytes":57,"expiresAt":null}""";
+        var tunnel = JsonSerializer.Deserialize(previous, RelayJson.Default.RelayTunnel);
+        Assert.IsTrue(tunnel is { Hosted: true, Ports: [22], Connections: 1, Bytes: 57 });
+    }
+
+    [TestMethod]
+    public async Task WithdrawnPortResumesItsOwnTrafficWithoutBecomingAnOfflineRoute()
+    {
+        await using var relay = await LoopbackRelay.StartAsync();
+        var machine = await relay.MachineAsync();
+        using var app = new TcpListener(IPAddress.Loopback, 0);
+        app.Start();
+        var ct = relay.Token;
+        await using (await machine.OpenAsync(Host(app), ct))
+        {
+            await using var extra = await machine.OpenAsync(Host(app, 80), ct);
+            var local = Client(relay, 80);
+            await using var client = await machine.OpenAsync(local, ct);
+            await VerifyAsync(app, local, ct);
+            await WaitForConnectionsAsync(relay);
+            Assert.AreEqual(6L, relay.Registry.List(42).Single().Bytes);
+        }
+        await relay.WaitForUnhostedAsync();
+        await relay.RestartAsync();
+        await SignInBrowserAsync(relay);
+        var offline = await CatalogRowAsync(relay);
+        Assert.IsFalse(offline.GetProperty("hosted").GetBoolean());
+        Assert.AreEqual(0, offline.GetProperty("ports").GetArrayLength());
+        Assert.AreEqual(6L, offline.GetProperty("bytes").GetInt64());
+        var last = offline.GetProperty("portTraffic").EnumerateArray().Single();
+        Assert.AreEqual(8080, last.GetProperty("port").GetInt32());
+        Assert.AreEqual(0L, last.GetProperty("bytes").GetInt64());
+        Assert.ThrowsExactly<RelayError>(() => relay.Registry.Capture(42, "web", 8080));
+        await using var resumed = await machine.OpenAsync(Host(app, 80), ct);
+        var next = Client(relay, 80);
+        await using var listener = await machine.OpenAsync(next, ct);
+        await VerifyAsync(app, next, ct);
+        await WaitForConnectionsAsync(relay);
+        var published = (await CatalogRowAsync(relay)).GetProperty("portTraffic").EnumerateArray().Single();
+        Assert.AreEqual(80, published.GetProperty("port").GetInt32());
+        Assert.AreEqual(12L, published.GetProperty("bytes").GetInt64());
+    }
+
+    private static async Task<JsonElement> CatalogRowAsync(LoopbackRelay relay)
+    {
+        using var document = JsonDocument.Parse(await relay.Http.GetStringAsync("/?handler=Catalog", relay.Token));
+        return document.RootElement.EnumerateArray().Single().Clone();
+    }
+}

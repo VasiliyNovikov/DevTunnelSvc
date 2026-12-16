@@ -53,22 +53,44 @@ public sealed partial class RelayTests
     }
 
     [TestMethod]
-    public async Task DashboardChoosesTrafficUnitsPerTunnel()
+    public Task DashboardChoosesTrafficUnitsPerTunnel() => WithViewerAssetsAsync(async (relay, _) =>
     {
-        await using var relay = await LoopbackRelay.StartAsync(webRoot: LoopbackRelay.WebRoot());
         using var session = new RelaySession(42, relay.Clock.GetUtcNow().AddMinutes(15));
         int[] totals = [0, 1, 999, 1_000, 1_000_000, 9_864_815, 1_000_000_000];
         for (var i = 0; i < totals.Length; i++)
         {
             var name = $"web-{i}";
-            relay.Registry.Allocate(session.User, name, ensure: false);
-            var host = relay.Registry.Claim(session, name);
-            host.Tunnel.CountToHost(totals[i]);
+            var host = PublishPort(relay, name, 8080);
+            var pair = relay.Registry.Begin(session.User, name, 8080);
+            pair.CountToHost(totals[i]);
+            relay.Registry.End(pair);
             relay.Registry.Release(host);
         }
-        await WithPageAsync(relay, page => Assertions.Expect(page.Locator(".traffic"))
-            .ToHaveTextAsync(["0 bytes", "1 byte", "999 bytes", "1 KB", "1 MB", "9.86 MB", "1 GB"]));
-    }
+        await WithPageAsync(relay, async page =>
+        {
+            string[] expected = ["0 bytes", "1 byte", "999 bytes", "1 KB", "1 MB", "9.86 MB", "1 GB"];
+            await Assertions.Expect(page.Locator(".traffic")).ToHaveTextAsync(expected);
+            await Assertions.Expect(page.Locator(".port-traffic")).ToHaveTextAsync(expected);
+            var card = page.Locator("article").First;
+            await Assertions.Expect(card.Locator(".port-label")).ToHaveTextAsync("Last known ports");
+            await Assertions.Expect(page.Locator(".ports a")).ToHaveCountAsync(0);
+            var host = relay.Registry.Claim(session, "web-0");
+            try
+            {
+                relay.Registry.Publish(session, host.Id, 8080);
+                var link = card.Locator(".ports a");
+                await Assertions.Expect(link).ToHaveTextAsync("8080", new() { Timeout = 15000 });
+                var pair = relay.Registry.Begin(42, "web-0", 8080);
+                pair.CountToClient(2000);
+                relay.Registry.End(pair);
+                await Assertions.Expect(card.Locator(".port-traffic")).ToHaveTextAsync("2 KB", new() { Timeout = 15000 });
+            }
+            finally { relay.Registry.Release(host); }
+            await Assertions.Expect(card.Locator(".ports a")).ToHaveCountAsync(0, new() { Timeout = 15000 });
+            await Assertions.Expect(card.Locator(".ports")).ToContainTextAsync("8080");
+            await Assertions.Expect(card.Locator(".commands")).Not.ToContainTextAsync("devtunnelsvc connect");
+        });
+    });
 
     [TestMethod]
     public Task GeckoLoadsApplicationScriptsAndWebSocketsInsideTheTunnel() => WithViewerAssetsAsync(async (relay, _) =>

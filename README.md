@@ -136,7 +136,9 @@ Only GitHub accounts allowed by the operator can use the relay. Each account has
 
 Both sides open outbound secure WebSockets. The relay forwards private TCP, not public web URLs. TLS protects each hop, **not the payload from the relay operator**. The selected origin receives the relay app's GitHub access token during exchange, never a GitHub refresh token. Use only deployments you trust. Use application-layer encryption if the traffic must stay confidential from the relay.
 
-The relay keeps names, ports, API sessions and per-tunnel counters in memory only. Operators can collect [aggregate metrics](#relay-metrics) across all tunnels. Inactive names expire after 15 minutes. After a restart the service automatically reclaims hosted names and restores listeners from local mappings; applications must reopen interrupted TCP connections.
+Tunnels expire after **14 days offline**, starting at creation for a name that hasn't been hosted. `delete` removes the name and its history immediately. The dashboard shows the last published ports while offline, but only live ports accept connections. The service automatically reclaims hosted names and restores listeners from local mappings after a restart. Applications must reopen interrupted TCP connections.
+
+Traffic counts payload bytes sent and received. The total includes withdrawn ports. Publishing a port again resumes its counter until the tunnel is deleted or expires. The [Azure deployment](#deploy-to-azure-with-github-actions) saves this history across restarts and deployments. It checkpoints active tunnels every minute and on clean shutdown, so a crash can lose roughly the last minute of traffic. Operators can collect [aggregate metrics](#relay-metrics) across all tunnels.
 
 The dashboard stays signed in for seven days from sign-in, including across browser and relay restarts. Sign out on shared devices. The relay checks the current GitHub allowlist on each authenticated dashboard request. ASP.NET Core stores the cookie protection keys automatically on Azure App Service. If you host elsewhere, keep the [Data Protection key ring](https://learn.microsoft.com/aspnet/core/security/data-protection/configuration/default-settings) private and persistent across restarts.
 
@@ -157,6 +159,8 @@ Dashboard sign-out, session expiry, service restart and port withdrawal close br
 #### Run or deploy the WebSocket relay
 
 The [ASP.NET Core 11 app](DevTunnelSvc/Relay) serves the dashboard, REST API and WebSockets on one origin. It needs **one running instance**: independent machines cannot be routed to the same in-memory registry by browser session affinity. Scale up, not out.
+
+For persistence, set `Tunnels__DataDirectory` to a private, writable, persistent absolute directory outside the web root. The Azure template sets `/home/data/devtunnelsvc-tunnels`. Without this setting the catalog is memory-only. Keep the directory private: each JSON file contains the numeric GitHub account ID, tunnel name, expiry, last known tunnel ports and cumulative byte counts by port. It contains no credentials, local target addresses or traffic contents. A malformed file prevents startup; restore it from backup or remove it to discard that tunnel's history.
 
 Set `RELAY_ALLOWED_GITHUB_USER_IDS` to one positive numeric GitHub account ID or a comma-separated list, such as `123456,789012`. Find your ID with `gh api user --jq .id` or another account's with `gh api users/USERNAME --jq .id`. A standalone `*` allows all authenticated accounts. **Missing, blank or malformed values deny everyone**, including lists with empty entries, usernames or a mix of `*` and IDs. The relay reads this setting at startup and checks dashboard login, token exchange and renewal, API calls and WebSocket handshakes.
 

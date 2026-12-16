@@ -30,15 +30,15 @@ internal sealed class BrowserSockets(WebSocket client, TunnelRegistry registry, 
         finally { access.End(id); }
     }
 
-    internal async Task ConnectAsync(Func<WebSocket, Allocation, CancellationToken, Task> forward, CancellationToken ct)
+    internal async Task ConnectAsync(Func<WebSocket, StreamPair, CancellationToken, Task> forward, CancellationToken ct)
     {
         var route = grant.Route;
         ct.ThrowIfCancellationRequested();
         var pair = registry.Begin(route.User, route.Name, route.Port, route.Withdrawn);
         try
         {
-            var target = await pair.ConnectAsync(route.Port, ct);
-            await forward(target, pair.Host.Tunnel, ct);
+            var target = await pair.ConnectAsync(ct);
+            await forward(target, pair, ct);
         }
         finally { registry.End(pair); }
     }

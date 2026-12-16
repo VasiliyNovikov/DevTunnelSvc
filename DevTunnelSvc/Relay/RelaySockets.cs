@@ -51,9 +51,8 @@ internal sealed class RelaySockets(TunnelRegistry registry, IHostApplicationLife
         {
             using var lifetime = Lifetime(context, pair.Withdrawn);
             using var client = await context.WebSockets.AcceptWebSocketAsync();
-            var target = await pair.ConnectAsync(port, lifetime.Token);
-            var tunnel = pair.Host.Tunnel;
-            await RelayWire.ForwardAsync(client, target, tunnel.CountToHost, tunnel.CountToClient, lifetime.Token);
+            var target = await pair.ConnectAsync(lifetime.Token);
+            await RelayWire.ForwardAsync(client, target, pair.CountToHost, pair.CountToClient, lifetime.Token);
         }
         finally { registry.End(pair); }
     }

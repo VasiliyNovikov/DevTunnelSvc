@@ -336,7 +336,8 @@ public sealed partial class RelayTests
         await live.DisposeAsync();
         Assert.IsTrue(await first.DeleteAsync(mapping.Tunnel, ct));
         await second.CreateAsync(null, ct);
-        relay.Clock.Advance(TimeSpan.FromMinutes(16));
+        relay.Clock.AdjustTime(relay.Clock.GetUtcNow().AddDays(14).AddSeconds(-1));
+        relay.Clock.Advance(TimeSpan.FromSeconds(1));
         await relay.UntilAsync(() => relay.Registry.List(73).Length == 0);
     }
 
@@ -535,10 +536,15 @@ public sealed partial class RelayTests
         registry.Release(host);
         Assert.IsTrue(registry.List(owner.User).Single().Ports is [65535]);
         registry.Release(replacement);
+        var deadline = clock.GetUtcNow().AddDays(14);
         clock.Advance(TimeSpan.FromSeconds(token.ExpiresIn));
         Assert.IsNull(sessions.Find(token.Token));
         sessions.Expire();
         Assert.IsTrue(owner.Ended.IsCancellationRequested);
+        clock.AdjustTime(deadline.AddTicks(-1));
+        registry.Expire();
+        Assert.AreEqual(deadline, registry.List(owner.User).Single().ExpiresAt);
+        clock.Advance(TimeSpan.FromTicks(1));
         registry.Expire();
         Assert.IsEmpty(registry.List(owner.User));
     }
@@ -559,9 +565,9 @@ public sealed partial class RelayTests
         Assert.AreEqual(HttpStatusCode.TooManyRequests, rejected.StatusCode);
         Assert.IsNotNull(relay.Sessions.Issue(42, current));
         await relay.MachineAsync("other");
-        relay.Clock.Advance(TimeSpan.FromMinutes(14));
+        relay.Clock.AdjustTime(relay.Clock.GetUtcNow().AddDays(14).AddMinutes(-1));
         registry.Allocate(42, "job-0", true);
-        relay.Clock.Advance(TimeSpan.FromMinutes(2));
+        relay.Clock.Advance(TimeSpan.FromMinutes(1));
         await relay.UntilAsync(() => registry.List(42).Length == 1);
         Assert.AreEqual("relay/lab/job-0", (await first.ListAsync(relay.Token)).Single().Tunnel);
     }
