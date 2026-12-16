@@ -54,7 +54,7 @@ internal class RelayServers : IAsyncDisposable
         return $"Default relay: {selected.Server.Name}.";
     }
 
-    internal virtual Task<ILiveTunnel> OpenAsync(Mapping map, CancellationToken ct) => Get(map.Tunnel.Server).OpenAsync(map, ct);
+    internal virtual OpenTunnel Resolve(TunnelKey tunnel) => Get(tunnel.Server).OpenAsync;
 
     internal string Registered()
     {

@@ -776,10 +776,12 @@ public sealed partial class ServiceTests : IAsyncDisposable
     {
         public List<TestSession> Sessions { get; } = [];
         public bool Fail { get; set; }
-        public Func<Mapping, CancellationToken, Task<ILiveTunnel>>? Open { get; set; }
-        internal override Task<ILiveTunnel> OpenAsync(Mapping map, CancellationToken ct)
+        public OpenTunnel? Open { get; set; }
+        internal override OpenTunnel Resolve(TunnelKey tunnel) => Open ?? OpenSessionAsync;
+
+        private Task<ILiveTunnel> OpenSessionAsync(Mapping map, CancellationToken ct)
         {
-            if (Open is not null) return Open(map, ct);
+            ct.ThrowIfCancellationRequested();
             if (Fail) throw new InvalidOperationException("permission denied");
             var session = new TestSession(map);
             lock (Sessions) Sessions.Add(session);

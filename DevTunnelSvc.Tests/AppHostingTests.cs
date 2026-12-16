@@ -213,6 +213,19 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
+    public async Task UnknownRelayCannotAcquireTheApplicationHostIdentity()
+    {
+        AuthorizeTestKey();
+        await using var relays = new RelayServers(stateDirectory.FullName, Cli.Credentials, http, http, TimeProvider.System, RecordEvent);
+        await using var service = CreateService(relays);
+        var request = AppRequest(appPorts.Reserve());
+        var failure = await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(request, CancellationToken.None));
+        Assert.Contains("server list", failure.Message);
+        Assert.IsFalse(File.Exists(Path.Combine(stateDirectory.FullName, "app-host-key")));
+        Assert.IsEmpty(mappings.Read());
+    }
+
+    [TestMethod]
     public async Task AppCannotPublishWithoutKeysOrTakeAnotherTargetOrRunAsServiceIdentity()
     {
         var port = appPorts.Reserve();

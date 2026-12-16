@@ -29,7 +29,7 @@ internal sealed class AppTunnel : ILiveTunnel
     public Task ConnectionLost => route.ConnectionLost;
     public Task ReconnectAsync(CancellationToken ct) => route.ReconnectAsync(ct);
 
-    internal static async Task<ILiveTunnel> OpenAsync(Mapping map, Func<Mapping, CancellationToken, Task<ILiveTunnel>> publish,
+    internal static async Task<ILiveTunnel> OpenAsync(Mapping map, OpenTunnel publish,
         IAppEndpoint endpoint, Action<string> writeEvent, CancellationToken ct)
     {
         var listener = new TcpListener(IPAddress.Loopback, map.LocalPort);

@@ -149,11 +149,12 @@ internal sealed class TunnelService : IAsyncDisposable
 
     private async Task<ILiveTunnel> OpenMappingAsync(Mapping map, CancellationToken ct)
     {
-        if (!map.HostsApp) return await relays.OpenAsync(map, ct);
+        var open = relays.Resolve(map.Tunnel);
+        if (!map.HostsApp) return await open(map, ct);
         var endpoint = map.ApprovalId.HasValue
             ? await (elevation ?? throw new ApprovalRequiredException()).AttachAsync(map, ct)
             : new AppEndpoint(map.App!, appAccess);
-        return await AppTunnel.OpenAsync(map.PortOnly(), relays.OpenAsync, endpoint, writeEvent, ct);
+        return await AppTunnel.OpenAsync(map.PortOnly(), open, endpoint, writeEvent, ct);
     }
 
     private string? RenamedClient(string? legacyName) => sessions.Values.FirstOrDefault(s => s.Map.WasNamed(legacyName))?.Map.Name;
