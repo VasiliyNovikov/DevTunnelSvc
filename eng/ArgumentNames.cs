@@ -6,17 +6,22 @@ internal static class ArgumentNames
 {
     internal static IEnumerable<string> Check(SemanticModel model)
     {
-        foreach (var argument in model.SyntaxTree.GetRoot().DescendantNodes().OfType<ArgumentSyntax>())
+        foreach (var list in model.SyntaxTree.GetRoot().DescendantNodes().OfType<BaseArgumentListSyntax>())
         {
-            if (argument.NameColon is not null || model.GetOperation(argument) is not IArgumentOperation
-                { ArgumentKind: ArgumentKind.Explicit, Parameter: { } parameter }) continue;
-            var assembly = parameter.ContainingAssembly.Name;
-            if (assembly != "devtunnelsvc" && !assembly.StartsWith("DevTunnelSvc.", StringComparison.Ordinal)) continue;
-            if (!NeedsName(parameter, argument.Expression)) continue;
+            if (list.Parent is null || model.GetOperation(list.Parent) is not { } call) continue;
+            // Roslyn binds a parenthesized literal to its inner expression, not the ArgumentSyntax.
+            foreach (var bound in call.ChildOperations.OfType<IArgumentOperation>())
+            {
+                if (bound is not { ArgumentKind: ArgumentKind.Explicit, Parameter: { } parameter } ||
+                    bound.Syntax.FirstAncestorOrSelf<ArgumentSyntax>() is not { NameColon: null } argument || argument.Parent != list) continue;
+                var assembly = parameter.ContainingAssembly.Name;
+                if (assembly != "devtunnelsvc" && !assembly.StartsWith("DevTunnelSvc.", StringComparison.Ordinal)) continue;
+                if (!NeedsName(parameter, argument.Expression)) continue;
 
-            var location = argument.GetLocation().GetLineSpan();
-            var start = location.StartLinePosition;
-            yield return $"{location.Path}({start.Line + 1},{start.Character + 1}): error DTS003: Name this argument '{parameter.Name}:' to make its role explicit.";
+                var location = argument.GetLocation().GetLineSpan();
+                var start = location.StartLinePosition;
+                yield return $"{location.Path}({start.Line + 1},{start.Character + 1}): error DTS003: Name this argument '{parameter.Name}:' to make its role explicit.";
+            }
         }
     }
 
