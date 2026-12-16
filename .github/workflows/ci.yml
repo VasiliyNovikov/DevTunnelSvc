@@ -37,6 +37,11 @@ jobs:
           sudo install -d -m 0755 /run/sshd
       - name: Test piped installer with Windows PowerShell 5.1 or POSIX sh
         run: dotnet eng/test-install.cs
+      - name: Check the standalone browser project and architecture gate fixtures
+        if: matrix.rid == 'linux-x64'
+        run: |
+          dotnet msbuild DevTunnelSvc/BrowserSsh/DevTunnelSvc.BrowserSsh.csproj -t:ValidateArchitecture -p:Configuration=Release
+          dotnet eng/test-architecture.cs
       - name: Run Release tests
         if: matrix.rid != 'linux-x64'
         run: dotnet test DevTunnelSvc.slnx --configuration Release

@@ -1,4 +1,22 @@
 <Project>
+  <!-- Design-time builds may add SDK-generated transitive references before PrepareForBuild. -->
+  <Target Name="ValidateArchitecture" BeforeTargets="IncludeTransitiveProjectReferences;PrepareForBuild">
+    <ItemGroup>
+      <_AllowedDependency Include="$(MSBuildThisFileDirectory)Core\DevTunnelSvc.Core.csproj"
+                          Condition="'$(MSBuildProjectName)' == 'DevTunnelSvc.Windows' or '$(MSBuildProjectName)' == 'DevTunnelSvc.Linux'" />
+      <_AllowedDependency Include="$(MSBuildThisFileDirectory)RelayProtocol\DevTunnelSvc.RelayProtocol.csproj"
+                          Condition="'$(MSBuildProjectName)' == 'DevTunnelSvc.Core' or '$(MSBuildProjectName)' == 'DevTunnelSvc.Relay' or '$(MSBuildProjectName)' == 'DevTunnelSvc.BrowserSsh'" />
+      <_UnexpectedDependency Include="@(ProjectReference)" />
+      <_UnexpectedDependency Remove="@(_AllowedDependency)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
+      <_WindowsPackage Include="@(PackageReference)"
+                       Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(PackageReference.Identity)', '(?i)^(Microsoft\.WindowsAppSDK|System\.Drawing\.Common|System\.Security\.Cryptography\.ProtectedData|System\.ServiceProcess\.ServiceController)(\.|$)'))" />
+    </ItemGroup>
+    <Error Code="DTS001" Condition="'@(_UnexpectedDependency)' != ''"
+           Text="$(MSBuildProjectName) cannot reference @(_UnexpectedDependency). Native hosts may reference Core; Core, Relay and BrowserSsh may reference RelayProtocol. Keep RelayProtocol independent." />
+    <Error Code="DTS002" Condition="'$(MSBuildProjectName)' != 'DevTunnelSvc.Windows' and '@(_WindowsPackage)' != ''"
+           Text="Move @(_WindowsPackage) out of $(MSBuildProjectName) into DevTunnelSvc.Windows. Expose platform behavior through IHostPlatform." />
+  </Target>
+
   <Target Name="GenerateCodeMetricsConfig" BeforeTargets="CoreCompile">
     <PropertyGroup>
       <_MetricsConfig>$(IntermediateOutputPath)CodeMetricsConfig.txt</_MetricsConfig>
