@@ -309,6 +309,35 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
+    [DataRow("revoke")]
+    [DataRow("logout")]
+    public async Task RevocationWaitsForTheServingHelperWhenAPredecessorRetires(string operation)
+    {
+        using var limit = AppDeadline();
+        var token = limit.Token;
+        var address = new ControlPipe($"swap-{Guid.NewGuid():N}");
+        var client = new AppElevation(address, () => true, _ => throw new AssertFailedException("Unexpected UAC."),
+            () => throw new AssertFailedException("Unexpected key lookup."));
+        var approved = Mapping.Create(true, "blue-tunnel.use2", 8022, 10022).WithApproval(Guid.NewGuid());
+        Task command;
+        using (var retiring = address.Listen())
+        {
+            var connected = retiring.WaitForConnectionAsync(token);
+            command = operation == "logout" ? client.LogoutAsync() : client.RevokeAsync(approved, token);
+            await connected;
+            // The predecessor has stopped processing requests to transfer its snapshot.
+        }
+        using var successor = address.Listen();
+        await successor.WaitForConnectionAsync(token);
+        await Control.WriteReplyAsync(successor, new(true, "ready"), token);
+        var request = await ControlServer.ReadRequestAsync(successor, token);
+        Assert.AreEqual(operation, request.Command);
+        if (operation == "revoke") Assert.AreEqual(approved.ApprovalId, request.ApprovalId);
+        await Control.WriteReplyAsync(successor, new(true, "done"), token);
+        await command.WaitAsync(token);
+    }
+
+    [TestMethod]
     public async Task HelperHonorsRevocationWhileAReplacementIsDownloading()
     {
         await using var helper = new ApprovalFixture(this) { PauseUpdate = new(TaskCreationOptions.RunContinuationsAsynchronously) };

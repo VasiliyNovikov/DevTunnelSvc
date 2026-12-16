@@ -64,8 +64,37 @@ internal sealed class AppElevation(ControlPipe broker, Func<bool> running, Func<
             throw new InvalidDataException("Unknown app helper update state.");
     }
 
-    private Task<string> CommandAsync(Request request, CancellationToken ct) =>
-        Control.ExchangeAsync(request with { ServicePid = Environment.ProcessId }, broker, 15000, TimeSpan.FromSeconds(30), ct);
+    private async Task<string> CommandAsync(Request request, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(45));
+        using var pipe = await ReadyAsync(limit.Token);
+        await Control.WriteAsync(pipe, request with { ServicePid = Environment.ProcessId }, ControlJson.Default.Request, limit.Token);
+        return await Control.ReadReplyAsync(pipe, limit.Token);
+    }
+
+    private async Task<NamedPipeClientStream> ReadyAsync(CancellationToken ct)
+    {
+        // Windows can still connect a client to the old listener after its accept was cancelled.
+        // Retry only the greeting, never replay a request that might already have taken effect.
+        while (true)
+        {
+            NamedPipeClientStream? pipe = null;
+            try
+            {
+                pipe = await OpenAsync(broker, ct);
+                if (await Control.ReadReplyAsync(pipe, ct) != "ready") throw new InvalidDataException("Incompatible app helper.");
+                return pipe;
+            }
+            catch (Exception ex) when (ex is IOException or TimeoutException)
+            {
+                pipe?.Dispose();
+                if (!running()) throw;
+                await Task.Delay(50, ct);
+            }
+            catch { pipe?.Dispose(); throw; }
+        }
+    }
 
     internal static async Task<NamedPipeClientStream> OpenAsync(ControlPipe endpoint, CancellationToken ct)
     {

@@ -78,9 +78,10 @@ internal sealed class TunnelProviders(ICloudTunnelProvider cloud, Func<bool> sig
     internal Task<string> RemoveAsync(string name, CancellationToken ct) => relays?.Find(name) is { } provider
         ? relays.RemoveAsync(provider, ct) : Task.FromResult(servers.Remove(name));
 
-    internal Task LogoutAsync() => Task.WhenAll(
-        HasRelays ? Task.WhenAll(Relays.All.Select(p => p.Login.ReplaceAsync(null, CancellationToken.None))) : Task.CompletedTask,
-        elevation?.LogoutAsync() ?? Task.CompletedTask);
+    internal Task RevokeApprovalsAsync() => elevation?.LogoutAsync() ?? Task.CompletedTask;
+
+    internal Task LogoutAsync() => HasRelays
+        ? Task.WhenAll(Relays.All.Select(p => p.Login.ReplaceAsync(null, CancellationToken.None))) : Task.CompletedTask;
 
     internal async Task<TunnelListing> ListAsync(CancellationToken ct)
     {

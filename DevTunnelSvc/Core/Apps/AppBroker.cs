@@ -38,6 +38,7 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
                 string? action;
                 try { action = await DispatchAsync(listener, version, lifetime.Token); }
                 catch (IOException ex) { report($"Approval request closed: {AppLog.ErrorCode(ex)}"); continue; }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { report("Approval request timed out."); continue; }
                 finally { listener.Disconnect(); }
                 if (action == "logout") return;
                 if (action == "upgrade")
@@ -72,6 +73,8 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
 
     private async Task<string?> DispatchAsync(NamedPipeServerStream client, string version, CancellationToken ct)
     {
+        // Once ready, this request finishes before we can snapshot approvals for a successor.
+        await ControlServer.WriteReplyAsync(client, new(true, "ready"), ct);
         Reply reply;
         try
         {

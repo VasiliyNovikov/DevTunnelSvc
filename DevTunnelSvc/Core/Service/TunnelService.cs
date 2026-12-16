@@ -197,10 +197,11 @@ internal sealed class TunnelService : IAsyncDisposable
             throw new ArgumentException("Mapping not found. Use 'status' to see mapping names.");
         if (host is not null && item.Map.Host != host)
             throw new ArgumentException(item.Map.Host ? "This is a host mapping. Use 'unhost'." : "This is a client mapping. Use 'disconnect'.");
+        // Retain the locator for retry until the helper has acknowledged revocation.
+        await providers.RevokeAsync(item.Map, CancellationToken.None);
         mappings.Save(SavedMappings.Where(map => map.Name != name));
         item.Saved = false;
-        try { await item.DisposeAsync(); }
-        finally { await providers.RevokeAsync(item.Map, CancellationToken.None); }
+        await item.DisposeAsync();
         sessions.Remove(name);
         return host == false ? $"Disconnected {name}." : $"Stopped {name}.";
     }
@@ -214,6 +215,7 @@ internal sealed class TunnelService : IAsyncDisposable
 
     private async Task<string> EndSessionAsync(bool logout)
     {
+        if (logout) await providers.RevokeApprovalsAsync();
         try { await DisposeAsync(); }
         finally
         {
