@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: |
           viewers=()
-          tests=()
+          tests=(FullyQualifiedName~DashboardChoosesTrafficUnitsPerTunnel)
           if [[ -n "$RELAY_TERMINAL_HOST" ]]; then
             : "${RELAY_VAULT_URI:?Set RELAY_VAULT_URI for the terminal}"
             viewers+=(--terminal)

@@ -5,6 +5,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Authentication;
+using DevTunnelSvc.Relay;
 using DevTunnelSvc.Tunnels;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -27,7 +28,7 @@ public sealed partial class RelayTests
         {
             Channel = OperatingSystem.IsWindows() ? "msedge" : null
         });
-        await using var context = await browser.NewContextAsync(new() { IgnoreHTTPSErrors = true });
+        await using var context = await browser.NewContextAsync(new() { IgnoreHTTPSErrors = true, Locale = "en-US" });
         await context.AddCookiesAsync([new()
         {
             Name = cookie.Name.ToString(), Value = cookie.Value.ToString(), Url = relay.Origin.AbsoluteUri, Secure = true, HttpOnly = true
@@ -46,6 +47,24 @@ public sealed partial class RelayTests
             Console.WriteLine(await page.Locator("body").InnerTextAsync());
             throw;
         }
+    }
+
+    [TestMethod]
+    public async Task DashboardChoosesTrafficUnitsPerTunnel()
+    {
+        await using var relay = await LoopbackRelay.StartAsync(webRoot: LoopbackRelay.WebRoot());
+        using var session = new RelaySession(42, relay.Clock.GetUtcNow().AddMinutes(15));
+        int[] totals = [0, 1, 999, 1_000, 1_000_000, 9_864_815, 1_000_000_000];
+        for (var i = 0; i < totals.Length; i++)
+        {
+            var name = $"web-{i}";
+            relay.Registry.Allocate(session.User, name, ensure: false);
+            var host = relay.Registry.Claim(session, name);
+            host.Tunnel.Count(totals[i]);
+            relay.Registry.Release(host);
+        }
+        await WithPageAsync(relay, page => Assertions.Expect(page.Locator(".traffic"))
+            .ToHaveTextAsync(["0 bytes", "1 byte", "999 bytes", "1 KB", "1 MB", "9.86 MB", "1 GB"]));
     }
 
     [TestMethod]

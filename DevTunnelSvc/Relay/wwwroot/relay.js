@@ -1,6 +1,18 @@
 const list = document.querySelector('#tunnels');
 const statusLine = document.querySelector('#status');
 const cards = new Map();
+const trafficNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+function formatTraffic(bytes) {
+    let amount = bytes;
+    let unit = bytes === 1 ? 'byte' : 'bytes';
+    for (const nextUnit of ['KB', 'MB', 'GB']) {
+        if (amount < 1000) break;
+        amount /= 1000;
+        unit = nextUnit;
+    }
+    return `${trafficNumber.format(amount)} ${unit}`;
+}
 
 function command(text) {
     const row = document.createElement('div');
@@ -55,7 +67,7 @@ function render(tunnel) {
     card.classList.toggle('active', hosted);
     card.querySelector('form').hidden = hosted;
     card.querySelector('.connections').textContent = connections.toLocaleString();
-    card.querySelector('.traffic').textContent = `${bytes.toLocaleString()} bytes`;
+    card.querySelector('.traffic').textContent = formatTraffic(bytes);
     if (!showPorts(card.querySelector('.ports'), name, ports)) return;
     const commands = card.querySelector('.commands');
     commands.replaceChildren(command(`devtunnelsvc host relay/azure/${name}:${ports[0] ?? 8080}`));
