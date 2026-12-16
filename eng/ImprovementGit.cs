@@ -70,7 +70,7 @@ internal sealed class ImprovementGit(string root)
     {
         if (file.Contains('\\') || file.Split('/').Any(part => part.StartsWith('.'))) return false;
         if (file.StartsWith("DevTunnelSvc/", StringComparison.Ordinal))
-            return Path.GetExtension(file) is ".cs" or ".xaml" or ".cshtml" or ".css" or ".js" or ".go";
+            return Path.GetExtension(file) is ".cs" or ".xaml" or ".cshtml" or ".css" or ".js";
         return (file.StartsWith("DevTunnelSvc.Tests/", StringComparison.Ordinal) && file.EndsWith(".cs", StringComparison.Ordinal))
             || file is "README.md" or "ARCHITECTURE.md";
     }
