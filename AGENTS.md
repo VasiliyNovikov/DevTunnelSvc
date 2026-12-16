@@ -11,6 +11,7 @@ Read the relevant sections before changing an area. These guides are part of the
 | Identify owners, dependency direction, mapping lifetime, relay protocols or identity boundaries | [Architecture and test map](ARCHITECTURE.md) |
 | Build, select fixtures or test Windows, Linux, viewers and installers | [Testing](docs/testing.md) |
 | Change a gate, interpret diagnostics or justify an exception | [Quality](docs/quality.md) |
+| Evaluate whether coding conventions improve the next change | [Maintenance benchmark](docs/benchmark.md) |
 | Change startup, completions, packaging, updates or publishing | [Releases and updates](docs/releases.md), [private updater decision](docs/decisions/0001-private-update-worker.md) |
 | Check public commands, deployment or operations | [User guide](README.md) |
 
