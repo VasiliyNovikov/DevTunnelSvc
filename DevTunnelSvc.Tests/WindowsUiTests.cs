@@ -401,6 +401,29 @@ public sealed class WindowsUiTests
 public sealed partial class ServiceTests
 {
     [TestMethod]
+    public void ElevatedTerminalsHaveIndependentEnvironmentsOutsideTheHelpersScratchAndState()
+    {
+        var root = stateDirectory.FullName;
+        var program = HostedApp.FromCli(InteractiveProgram);
+        var terminal = new AppTerminal(() => ApprovedEnvironment.Create(root));
+        Assert.IsTrue(terminal.Request(new() { Term = "vt100" }));
+        var options = terminal.StartOptions(program);
+        Assert.IsFalse(options.InheritEnvironment);
+        var env = options.Environment;
+        Assert.AreEqual("vt100", env["TERM"]);
+        Assert.IsFalse(env.ContainsKey("DOTNET_BUNDLE_EXTRACT_BASE_DIR"));
+        Assert.AreEqual(Path.Combine(root, "app-temp"), env["TEMP"]);
+        Assert.AreEqual(env["TEMP"], env["TMP"]);
+        Assert.IsTrue(Directory.Exists(env["TEMP"]));
+        Assert.AreEqual(env["USERPROFILE"], env["HOMEDRIVE"] + env["HOMEPATH"]);
+        Assert.IsTrue(File.Exists(env["ComSpec"]));
+        Assert.IsFalse(string.IsNullOrWhiteSpace(env["PATH"]));
+        env["fixture"] = "changed";
+        Assert.IsFalse(terminal.StartOptions(program).Environment.ContainsKey("fixture"));
+        Assert.IsTrue(new AppTerminal().StartOptions(program).InheritEnvironment);
+    }
+
+    [TestMethod]
     public async Task WindowsAppReviewLocksTheTrustedExecutableAndRefusesAChangedImageOnHandoff()
     {
         using var deadline = AppDeadline();

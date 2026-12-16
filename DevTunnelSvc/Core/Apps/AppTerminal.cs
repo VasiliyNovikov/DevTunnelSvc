@@ -6,7 +6,7 @@ using Porta.Pty;
 
 namespace DevTunnelSvc.Apps;
 
-internal sealed class AppTerminal
+internal sealed class AppTerminal(Func<IDictionary<string, string>>? environment = null)
 {
     private readonly Lock gate = new();
     private readonly Channel<string> signals = Channel.CreateBounded<string>(8);
@@ -40,18 +40,26 @@ internal sealed class AppTerminal
 
     internal bool Signal(string? name) => name is "INT" or "TERM" or "HUP" or "KILL" && signals.Writer.TryWrite(name);
 
-    internal async Task RunAsync(HostedApp app, SshStream stream, CancellationToken ct)
+    internal PtyOptions StartOptions(HostedApp app)
     {
-        app.RequireAvailable();
         var options = new PtyOptions
         {
             App = app.Executable,
             CommandLine = app.Arguments,
             Cwd = app.WorkingDirectory,
             UseAsyncIo = true,
-            Environment = { ["TERM"] = term! }
+            InheritEnvironment = environment is null
         };
+        if (environment is not null) options.Environment = environment();
+        options.Environment["TERM"] = term!;
         lock (gate) (options.Cols, options.Rows) = (columns, rows);
+        return options;
+    }
+
+    internal async Task RunAsync(HostedApp app, SshStream stream, CancellationToken ct)
+    {
+        app.RequireAvailable();
+        var options = StartOptions(app);
         using var terminal = await PtyProvider.SpawnAsync(options, ct);
         try
         {

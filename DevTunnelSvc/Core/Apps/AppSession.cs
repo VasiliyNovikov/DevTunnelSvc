@@ -7,9 +7,8 @@ using Microsoft.DevTunnels.Ssh.Messages;
 namespace DevTunnelSvc.Apps;
 
 // One authenticated session channel per TCP connection. No shell, exec, subsystems or forwarding services.
-internal sealed class AppSession : IDisposable
+internal sealed class AppSession(AppTerminal terminal) : IDisposable
 {
-    private readonly AppTerminal terminal = new();
     private readonly TaskCompletionSource<SshStream> start = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SshStream? stream;
     private bool accepted;

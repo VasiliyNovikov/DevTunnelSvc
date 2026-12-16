@@ -21,12 +21,14 @@ internal sealed class AppEndpoint : IAppEndpoint
     private readonly AppAccess access;
     private readonly HostedApp app;
     private readonly IKeyPair key;
+    private readonly Func<IDictionary<string, string>>? environment;
     private readonly TraceSource trace = new("DevTunnelSvc.SshApp", SourceLevels.Off);
 
-    internal AppEndpoint(HostedApp app, AppAccess access)
+    internal AppEndpoint(HostedApp app, AppAccess access, Func<IDictionary<string, string>>? environment = null)
     {
         this.access = access;
         this.app = app;
+        this.environment = environment;
         key = access.OpenHostKey();
         try
         {
@@ -52,7 +54,7 @@ internal sealed class AppEndpoint : IAppEndpoint
 
     public async Task ServeAsync(Stream client, CancellationToken ct)
     {
-        using var session = new AppSession();
+        using var session = new AppSession(new AppTerminal(environment));
         await session.RunAsync(client, app, access, key, trace, ct);
     }
 

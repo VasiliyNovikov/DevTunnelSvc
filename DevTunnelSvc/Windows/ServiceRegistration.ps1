@@ -138,6 +138,8 @@ if ($AppBroker) {
     }
     Assert-ProtectedDirectory $version
     Assert-ProtectedDirectory $image
+    $scratch = [IO.Directory]::CreateDirectory((Join-Path $private 'helper-temp')).FullName
+    Assert-ProtectedDirectory $scratch
     $start = [Diagnostics.ProcessStartInfo]::new($image, '__app-broker')
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
@@ -148,8 +150,8 @@ if ($AppBroker) {
     $start.EnvironmentVariables['SystemRoot'] = $windows
     $start.EnvironmentVariables['windir'] = $windows
     $start.EnvironmentVariables['PATH'] = "$system;$windows;$PSHOME"
-    $start.EnvironmentVariables['TEMP'] = $private
-    $start.EnvironmentVariables['TMP'] = $private
+    $start.EnvironmentVariables['TEMP'] = $scratch
+    $start.EnvironmentVariables['TMP'] = $scratch
     $start.EnvironmentVariables['DOTNET_BUNDLE_EXTRACT_BASE_DIR'] = Join-Path $private 'bundles'
     $child = [Diagnostics.Process]::Start($start)
     $child.Dispose()

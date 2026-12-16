@@ -109,7 +109,8 @@ internal sealed class WindowsAppReview(string directory, CredentialProtection cr
             var digest = await image.DigestAsync(ct);
             var grant = await AuthorizeAsync(offer, previous, digest, ct);
             var keys = offer.ApprovedKeys();
-            var endpoint = new AppEndpoint(offer.App, new AppAccess(directory, credentials, () => keys));
+            var endpoint = new AppEndpoint(offer.App, new AppAccess(directory, credentials, () => keys),
+                () => ApprovedEnvironment.Create(directory));
             return new(grant, endpoint, image);
         }
         catch { image.Dispose(); throw; }
