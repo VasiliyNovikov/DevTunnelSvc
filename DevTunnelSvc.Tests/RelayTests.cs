@@ -1015,7 +1015,8 @@ public sealed partial class ServiceTests
         AssertOfflinePorts();
         await using var reloaded = OpenRelays(relay);
         await using var restored = CreateService(reloaded);
-        await relay.UntilAsync(() => relay.Registry.List(42).Single().Ports is [22, 8080]);
+        await relay.UntilAsync(() => events.Count(e => e == "Restored host mapping.") == 2);
+        Assert.IsTrue(relay.Registry.List(42).Single().Ports is [22, 8080]);
         Assert.Contains("signed in", await restored.ExecuteAsync(new("server-list"), ct));
         await restored.ExecuteAsync(new("logout"), ct);
         AssertOfflinePorts();

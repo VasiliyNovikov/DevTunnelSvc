@@ -47,15 +47,22 @@ internal static class RelayApplication
 
 internal sealed class TunnelCheckpoints(TunnelRegistry tunnels, TimeProvider clock) : BackgroundService
 {
-    private readonly PeriodicTimer timer = new(TimeSpan.FromMinutes(1), clock);
+    private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(1), clock);
+    private DateTimeOffset nextTraffic = clock.GetUtcNow().AddMinutes(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
         {
-            while (await timer.WaitForNextTickAsync(stoppingToken)) tunnels.Checkpoint();
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                var now = clock.GetUtcNow();
+                var due = now >= nextTraffic;
+                if (due) nextTraffic = now.AddMinutes(1);
+                tunnels.Checkpoint(includeTraffic: due);
+            }
         }
-        finally { tunnels.Checkpoint(); }
+        finally { tunnels.Checkpoint(includeTraffic: true); }
     }
 
     public override void Dispose()
@@ -135,7 +142,7 @@ internal static partial class RelayPolicy
     internal static partial void NoAllowedUsers(ILogger logger);
 }
 
-internal sealed class ExpiryWorker(RelaySessions sessions, TunnelRegistry tunnels, TimeProvider clock, BrowserAccess access) : BackgroundService
+internal sealed class ExpiryWorker(RelaySessions sessions, TimeProvider clock, BrowserAccess access) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -143,7 +150,6 @@ internal sealed class ExpiryWorker(RelaySessions sessions, TunnelRegistry tunnel
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             sessions.Expire();
-            tunnels.Expire();
             access.Expire();
         }
     }

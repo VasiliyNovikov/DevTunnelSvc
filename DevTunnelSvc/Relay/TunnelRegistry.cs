@@ -15,7 +15,9 @@ public sealed partial class TunnelRegistry
 {
     private readonly TimeProvider clock;
     private readonly Counter<long> traffic;
-    private readonly TunnelStore? store;
+    private readonly ITunnelStore? store;
+    // Only durable catalog mutations take commits. Never wait for it or perform I/O under gate.
+    private readonly Lock commits = new();
     private readonly Lock gate = new();
     private readonly Dictionary<(long User, string Name), Allocation> tunnels = [];
     private readonly Dictionary<Guid, HostLease> hosts = [];
@@ -26,7 +28,7 @@ public sealed partial class TunnelRegistry
         configuration["Tunnels:DataDirectory"] is { } path ? new TunnelStore(RelayFiles.PrivateDirectory(path, environment), logger) : null)
     { }
 
-    internal TunnelRegistry(TimeProvider clock, Meter meter, TunnelStore? store = null)
+    internal TunnelRegistry(TimeProvider clock, Meter meter, ITunnelStore? store = null)
     {
         this.clock = clock;
         this.store = store;
@@ -41,7 +43,7 @@ public sealed partial class TunnelRegistry
 
     private bool Full(long user) => tunnels.Count >= 2048 || tunnels.Keys.Count(k => k.User == user) >= 64;
 
-    private void Restore(TunnelStore files)
+    private void Restore(ITunnelStore files)
     {
         var now = clock.GetUtcNow();
         foreach (var saved in files.Read())
@@ -52,16 +54,30 @@ public sealed partial class TunnelRegistry
                 continue;
             }
             if (Full(saved.User)) throw new InvalidDataException("Saved tunnels exceed relay capacity.");
-            tunnels.Add((saved.User, saved.Name), new(saved, traffic, files));
+            tunnels.Add((saved.User, saved.Name), new(saved, traffic));
         }
     }
 
-    internal void Checkpoint()
+    internal void Checkpoint(bool includeTraffic)
     {
+        Expire();
         if (store is null) return;
         Allocation[] current;
-        lock (gate) current = [.. tunnels.Values];
-        foreach (var tunnel in current) tunnel.Checkpoint(IdleDeadline);
+        lock (gate) current = [.. tunnels.Values.Where(t => includeTraffic || t.MetadataChanged)];
+        foreach (var tunnel in current)
+        {
+            lock (commits)
+            {
+                SavedTunnel? snapshot;
+                lock (gate)
+                {
+                    // A name can have been deleted and reused since the sweep started.
+                    if (tunnels.GetValueOrDefault((tunnel.User, tunnel.Name)) != tunnel) continue;
+                    snapshot = tunnel.TakeCheckpoint(IdleDeadline);
+                }
+                if (snapshot is not null && !store.TrySave(snapshot)) tunnel.RetryCheckpoint();
+            }
+        }
     }
 
     internal RelayTunnel[] List(long user)
@@ -78,47 +94,65 @@ public sealed partial class TunnelRegistry
     {
         var name = requested ?? Guid.NewGuid().ToString("N");
         if (!RelayApi.IsName(name)) throw new RelayError(400, "Use 1-32 lowercase letters, digits or hyphens, starting with a letter or digit.");
-        lock (gate)
+        if (Existing(user, name, ensure) is { } current) return current;
+        lock (commits)
         {
-            // Reclaim expired names and capacity even between background sweeps.
             Expire();
-            if (tunnels.TryGetValue((user, name), out var existing))
-            {
-                if (!ensure) throw new RelayError(409, "This tunnel already exists.");
-                if (existing.Host is null) existing.UpdateHost(null, IdleDeadline);
-                return existing.Snapshot();
-            }
+            if (Existing(user, name, ensure) is { } concurrent) return concurrent;
             if (Full(user)) throw RelayError.Full();
             var saved = new SavedTunnel(1, user, name, IdleDeadline, [], []);
             if (store?.TrySave(saved) == false) throw RelayError.Storage();
-            var tunnel = new Allocation(saved, traffic, store);
-            tunnels.Add((user, name), tunnel);
+            var tunnel = new Allocation(saved, traffic);
+            lock (gate)
+            {
+                tunnels.Add((user, name), tunnel);
+                return tunnel.Snapshot();
+            }
+        }
+    }
+
+    private RelayTunnel? Existing(long user, string name, bool ensure)
+    {
+        lock (gate)
+        {
+            if (!tunnels.TryGetValue((user, name), out var tunnel) || tunnel.Expired(clock.GetUtcNow())) return null;
+            if (!ensure) throw new RelayError(409, "This tunnel already exists.");
+            if (tunnel.Host is null) tunnel.UpdateHost(null, IdleDeadline);
             return tunnel.Snapshot();
         }
     }
 
     internal void Delete(long user, string name)
     {
-        lock (gate)
+        lock (commits)
         {
-            var tunnel = Find(user, name);
-            if (tunnel.Host is not null) throw new RelayError(409, "Unhost all ports before deleting this tunnel.");
-            tunnel.Forget(expired: false);
-            tunnels.Remove((user, name));
+            Allocation tunnel;
+            lock (gate)
+            {
+                tunnel = Find(user, name);
+                if (tunnel.Host is not null) throw new RelayError(409, "Unhost all ports before deleting this tunnel.");
+                tunnels.Remove((user, name));
+            }
+            if (store?.TryDelete(user, name) == false)
+            {
+                lock (gate) tunnels.Add((user, name), tunnel);
+                throw RelayError.Storage();
+            }
         }
     }
 
     internal void Expire()
     {
-        var now = clock.GetUtcNow();
-        lock (gate)
+        lock (commits)
         {
-            foreach (var (key, tunnel) in tunnels)
+            var now = clock.GetUtcNow();
+            Allocation[] expired;
+            lock (gate)
             {
-                if (!tunnel.Expired(now)) continue;
-                tunnel.Forget(expired: true);
-                tunnels.Remove(key);
+                expired = [.. tunnels.Values.Where(t => t.Expired(now))];
+                foreach (var tunnel in expired) tunnels.Remove((tunnel.User, tunnel.Name));
             }
+            foreach (var tunnel in expired) store?.TryDelete(tunnel.User, tunnel.Name);
         }
     }
 

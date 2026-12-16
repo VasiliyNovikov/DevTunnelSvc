@@ -19,11 +19,18 @@ internal sealed record SavedTunnel(int Version, long User, string Name, DateTime
 [JsonSerializable(typeof(SavedTunnel))]
 internal sealed partial class TunnelJson : JsonSerializerContext;
 
-internal sealed partial class TunnelStore(string root, ILogger logger)
+internal interface ITunnelStore
+{
+    IEnumerable<SavedTunnel> Read();
+    bool TrySave(SavedTunnel saved);
+    bool TryDelete(long user, string name);
+}
+
+internal sealed partial class TunnelStore(string root, ILogger logger) : ITunnelStore
 {
     private static string FileName(long user, string name) => FormattableString.Invariant($"{user}.{name}.tunnel.json");
 
-    internal IEnumerable<SavedTunnel> Read()
+    public IEnumerable<SavedTunnel> Read()
     {
         foreach (var path in Directory.EnumerateFiles(root, "*.tunnel.json"))
             yield return ReadFile(path);
@@ -49,11 +56,11 @@ internal sealed partial class TunnelStore(string root, ILogger logger)
         throw new InvalidDataException("Invalid saved relay tunnel.");
     }
 
-    internal bool TrySave(SavedTunnel saved) => TryUpdate(() =>
+    public bool TrySave(SavedTunnel saved) => TryUpdate(() =>
         RelayFiles.WriteAtomically(Path.Combine(root, FileName(saved.User, saved.Name)),
             JsonSerializer.SerializeToUtf8Bytes(saved, TunnelJson.Default.SavedTunnel)));
 
-    internal bool TryDelete(long user, string name) =>
+    public bool TryDelete(long user, string name) =>
         TryUpdate(() => File.Delete(Path.Combine(root, FileName(user, name))));
 
     private bool TryUpdate(Action change)

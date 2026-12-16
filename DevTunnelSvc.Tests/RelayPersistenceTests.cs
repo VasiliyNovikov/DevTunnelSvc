@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -5,6 +6,7 @@ using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Relay;
 using DevTunnelSvc.RelayClient;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace DevTunnelSvc.Tests;
 
@@ -68,20 +70,25 @@ public sealed partial class RelayTests
         var registry = relay.Registry;
         registry.Publish(host.Session, host.Id, 22);
         var path = Directory.GetFiles(relay.TunnelDirectory, "*.json").Single();
-        long SavedBytes()
+        JsonElement ReadSnapshot()
         {
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             using var saved = JsonDocument.Parse(file);
-            var ports = saved.RootElement.GetProperty("portBytes");
-            return ports.TryGetProperty("443", out var count) ? count.GetInt64() : 0;
+            return saved.RootElement.Clone();
         }
 
+        async Task ObserveNextBatchAsync(Func<JsonElement, bool> saved)
+        {
+            relay.Clock.Advance(TimeSpan.FromSeconds(1));
+            await relay.UntilAsync(() => saved(ReadSnapshot()));
+        }
+
+        await ObserveNextBatchAsync(row => row.GetProperty("lastPorts").GetArrayLength() == 2);
         var pair = registry.Begin(42, "active", 443);
         pair.CountToHost(17);
-        relay.Clock.Advance(TimeSpan.FromMinutes(1) - TimeSpan.FromTicks(1));
-        Assert.AreEqual(0L, SavedBytes());
-        relay.Clock.Advance(TimeSpan.FromTicks(1));
-        await relay.UntilAsync(() => SavedBytes() == 17);
+        relay.Clock.Advance(TimeSpan.FromSeconds(58));
+        Assert.IsFalse(ReadSnapshot().GetProperty("portBytes").TryGetProperty("443", out _));
+        await ObserveNextBatchAsync(row => row.GetProperty("portBytes").TryGetProperty("443", out var bytes) && bytes.GetInt64() == 17);
         pair.CountToClient(53);
         registry.End(pair);
         await relay.RestartAsync();
@@ -102,6 +109,52 @@ public sealed partial class RelayTests
         using var site = new TcpListener(IPAddress.Loopback, 0);
         site.Start();
         await exercise(relay, await relay.MachineAsync(), site);
+    }
+
+    private sealed class PausedStore : ITunnelStore
+    {
+        internal TaskCompletionSource Writing { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IEnumerable<SavedTunnel> Read() => [];
+        public bool TryDelete(long user, string name) => false;
+
+        public bool TrySave(SavedTunnel saved)
+        {
+            if (saved.Name != "slow") return true;
+            Writing.TrySetResult();
+            return Resume.Task.Wait(TimeSpan.FromSeconds(15));
+        }
+    }
+
+    [TestMethod]
+    public async Task PendingCreationDoesNotBlockOtherTunnelsOrPublishAnUncommittedName()
+    {
+        var store = new PausedStore();
+        using var meter = new Meter(nameof(PendingCreationDoesNotBlockOtherTunnelsOrPublishAnUncommittedName));
+        var registry = new TunnelRegistry(new FakeTimeProvider(), meter, store);
+        using var session = new RelaySession(42, DateTimeOffset.MaxValue);
+        registry.Allocate(42, "live", ensure: true);
+        var pending = Task.Run(() => registry.Allocate(73, "slow", ensure: false));
+        try
+        {
+            await store.Writing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Run(() =>
+            {
+                Assert.IsEmpty(registry.List(73));
+                registry.Allocate(42, "live", ensure: true);
+                var host = registry.Claim(session, "live");
+                registry.Publish(session, host.Id, 80);
+                registry.End(registry.Begin(42, "live", 80));
+                registry.Release(host);
+            }).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            store.Resume.TrySetResult();
+            await pending;
+        }
+        Assert.ThrowsExactly<RelayError>(() => registry.Delete(73, "slow"));
+        Assert.AreEqual("slow", registry.List(73).Single().Name);
     }
 
     [TestMethod]
@@ -132,6 +185,7 @@ public sealed partial class RelayTests
             await using (await machine.OpenAsync(Host(site, 22), ct))
                 Assert.IsTrue(relay.Registry.List(42) is [{ Ports: [22] }]);
             await relay.WaitForUnhostedAsync();
+            relay.Registry.Checkpoint(includeTraffic: false);
         }
         finally { Directory.Move(held, directory); }
         var expiry = relay.Clock.GetUtcNow().AddDays(14);
