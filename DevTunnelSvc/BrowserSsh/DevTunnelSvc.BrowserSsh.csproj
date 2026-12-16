@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>DevTunnelSvc.BrowserSsh</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <WasmBuildNative>false</WasmBuildNative>
+    <CompressionEnabled>false</CompressionEnabled>
+    <!-- The SSH SDK activates messages, services and crypto implementations by reflection. -->
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\RelayProtocol\DevTunnelSvc.RelayProtocol.csproj" />
+    <PackageReference Include="Microsoft.DevTunnels.Ssh" />
+    <PackageReference Include="BouncyCastle.Cryptography" GeneratePathProperty="true" />
+    <Compile Include="..\Core\Apps\Ed25519ClientKey.cs" Link="Ed25519ClientKey.cs" />
+  </ItemGroup>
+  <Target Name="PublishBrowserNotices" AfterTargets="Publish">
+    <Copy SourceFiles="$(PkgBouncyCastle_Cryptography)\LICENSE.md" DestinationFiles="$(PublishDir)wwwroot\bouncycastle.txt" />
+    <Copy SourceFiles="%(ResolvedRuntimePack.PackageDirectory)\LICENSE.TXT;%(ResolvedRuntimePack.PackageDirectory)\THIRD-PARTY-NOTICES.TXT"
+          DestinationFolder="$(PublishDir)wwwroot" Condition="'%(ResolvedRuntimePack.RuntimeIdentifier)' == 'browser-wasm'" />
+  </Target>
+</Project>

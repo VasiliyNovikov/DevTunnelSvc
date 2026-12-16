@@ -3,10 +3,9 @@ import { enableZoom, report, socketUrl } from './shared.js';
 async function run() {
     report('Loading terminal...');
     const { Terminal, FitAddon, Ghostty } = await import('/vendor/ghostty-0.4.0/ghostty-web.js');
-    const go = new Go();
-    const [ghostty, wasm] = await Promise.all([
+    const [ghostty, client] = await Promise.all([
         Ghostty.load('/vendor/ghostty-0.4.0/ghostty-vt.wasm'),
-        WebAssembly.instantiateStreaming(fetch('/vendor/ssh/ssh.wasm'), go.importObject)
+        import('/vendor/ssh/client.js')
     ]);
     const container = document.querySelector('#terminal');
     const fontSize = 15;
@@ -66,7 +65,7 @@ async function run() {
         closed() { if (!failed) report('Disconnected'); }
     };
     report('Connecting...');
-    try { await go.run(wasm.instance); }
+    try { await client.run(globalThis.relayTerminal); }
     finally {
         globalThis.relayTerminal.detach();
         delete globalThis.relayTerminal;

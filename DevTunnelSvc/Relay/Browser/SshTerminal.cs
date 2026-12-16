@@ -1,20 +1,8 @@
 using System.Net.WebSockets;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using DevTunnelSvc.Protocol;
 
 namespace DevTunnelSvc.Relay;
-
-internal sealed record SshGreeting(string Username, byte[] PublicKey, string Fingerprint);
-internal sealed record SshLogin(byte[] Session, string Host, string Algorithm);
-internal sealed record SshReply(byte[]? Signature, string? Error);
-
-[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true,
-    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow)]
-[JsonSerializable(typeof(SshGreeting))]
-[JsonSerializable(typeof(SshLogin))]
-[JsonSerializable(typeof(SshReply))]
-internal sealed partial class TerminalJson : JsonSerializerContext;
 
 internal sealed class SshTerminal(BrowserSockets viewer, SshKeys keys, BrowserProfiles profiles)
 {

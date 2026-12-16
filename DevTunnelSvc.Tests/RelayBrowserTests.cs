@@ -163,12 +163,14 @@ public sealed partial class RelayTests
     });
 
     [TestMethod]
-    public Task GhosttyConnectsToOpenSshWithAServerSideSigner() => WithViewerAssetsAsync(async (relay, vault) =>
+    [DataRow("ed25519")]
+    [DataRow("rsa")]
+    public Task GhosttyConnectsToOpenSshWithAServerSideSigner(string hostKeyType) => WithViewerAssetsAsync(async (relay, vault) =>
     {
         if (!OperatingSystem.IsLinux() || Environment.GetEnvironmentVariable("DEVTUNNELSVC_TEST_SSHD") != "1")
             Assert.Inconclusive("The real SSH terminal requires the disposable Linux sshd fixture.");
         using var sshd = new LoopbackSshd();
-        await sshd.StartAsync(relay.Token, $"ssh-rsa {Convert.ToBase64String(vault.PublicKey)}\n");
+        await sshd.StartAsync(relay.Token, $"ssh-rsa {Convert.ToBase64String(vault.PublicKey)}\n", hostKeyType);
         var machine = await relay.MachineAsync();
         await using var route = await machine.OpenAsync(Mapping.Create(true, Tunnel, 2222, sshd.Port), relay.Token);
         await WithPageAsync(relay, async page =>
@@ -180,7 +182,16 @@ public sealed partial class RelayTests
             await page.GotoAsync(relay.Origin.AbsoluteUri);
             await SelectViewerAsync(page, relay.Origin, 2222, "ssh");
             await page.Locator("#Username").FillAsync(Environment.UserName);
-            page.Dialog += async (_, dialog) => await dialog.AcceptAsync();
+            var trust = false;
+            page.Dialog += async (_, dialog) => await (trust ? dialog.AcceptAsync() : dialog.DismissAsync());
+            await OpenViewerAsync(page, relay.Origin);
+            await Assertions.Expect(page.Locator(".viewer-status.error")).ToHaveTextAsync("Host not trusted.", new() { Timeout = 30000 });
+            Assert.AreEqual(0, vault.Signatures);
+            Assert.IsEmpty(relay.Profiles.Read(42).Hosts);
+
+            trust = true;
+            await page.GetByRole(AriaRole.Link, new() { Name = "Reconnect" }).ClickAsync();
+            await page.Locator("#Username").FillAsync(Environment.UserName);
             await page.AddInitScriptAsync("""
                 Object.defineProperty(window, 'relayTerminal', { configurable: true, set(ui) {
                     window.received = '';
@@ -189,7 +200,8 @@ public sealed partial class RelayTests
                         render(data);
                         window.received += new TextDecoder().decode(data);
                         if (window.received.includes('Terminal ready')) document.body.dataset.ready = 'true';
-                        if (window.received.split('loopback').length >= 3) document.body.dataset.echo = 'true';
+                        const echoes = window.received.split('loopback');
+                        if (echoes.length >= 3 && echoes.at(-1).includes(`${ui.rows} ${ui.cols}`)) document.body.dataset.echo = 'true';
                     };
                     Object.defineProperty(window, 'relayTerminal', { configurable: true, value: ui });
                 }});
@@ -197,7 +209,9 @@ public sealed partial class RelayTests
             await OpenViewerAsync(page, relay.Origin);
             await page.Locator("body[data-ready]").WaitForAsync();
             await CheckZoomAsync(page, "window.relayTerminal.cols");
+            var previous = await page.EvaluateAsync<int>("window.relayTerminal.cols");
             await page.SetViewportSizeAsync(930, 520);
+            await page.WaitForFunctionAsync("width => window.relayTerminal.cols !== width", previous);
             await page.Keyboard.TypeAsync("loopback");
             await page.Keyboard.PressAsync("Enter");
             await page.Locator("body[data-echo]").WaitForAsync();

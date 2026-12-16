@@ -136,7 +136,7 @@ internal sealed class LoopbackSshd : IDisposable
         return ((IPEndPoint)reservation.LocalEndpoint).Port;
     }
 
-    internal async Task StartAsync(CancellationToken ct, string? terminalKey = null)
+    internal async Task StartAsync(CancellationToken ct, string? terminalKey = null, string hostKeyType = "ed25519")
     {
         var hostKeys = root.CreateSubdirectory("host/.ssh").FullName;
         var clientKeys = root.CreateSubdirectory("client/.ssh").FullName;
@@ -144,7 +144,7 @@ internal sealed class LoopbackSshd : IDisposable
         var serverKey = PathOf("hostkey");
         var defaultKey = Path.Combine(hostKeys, "id_rsa");
         await KeygenAsync(defaultKey, "rsa", ct);
-        await KeygenAsync(serverKey, "ed25519", ct);
+        await KeygenAsync(serverKey, hostKeyType, ct);
         await KeygenAsync(PathOf("custom"), "ed25519", ct);
         var keysForLogin = terminalKey ?? (File.ReadAllText(defaultKey + ".pub") + File.ReadAllText(PathOf("custom.pub")));
         File.WriteAllText(PathOf("authorized"), keysForLogin);
@@ -166,7 +166,7 @@ internal sealed class LoopbackSshd : IDisposable
             AllowStreamLocalForwarding yes
             GatewayPorts no
             StreamLocalBindUnlink yes
-            ForceCommand {(terminalKey is null ? "internal-sftp -d " + remote : "printf 'Terminal ready\\n'; stty size; cat")}
+            ForceCommand {(terminalKey is null ? "internal-sftp -d " + remote : "printf 'Terminal ready\\n'; stty size; head -n 1; stty size; cat")}
             Subsystem sftp internal-sftp
             """);
         await LaunchAsync(ct);

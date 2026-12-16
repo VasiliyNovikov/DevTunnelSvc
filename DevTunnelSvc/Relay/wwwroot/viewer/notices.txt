@@ -9,5 +9,12 @@ Ghostty Web 0.4.0 - MIT
 License: /vendor/ghostty-0.4.0/LICENSE.txt
 Source: https://github.com/coder/ghostty-web/releases/tag/v0.4.0
 
-Browser SSH client: Go standard library, golang.org/x/crypto, golang.org/x/sys and github.com/coder/websocket
+Default browser SSH client: Go standard library, golang.org/x/crypto, golang.org/x/sys and github.com/coder/websocket
 Licenses: /vendor/ssh/go.txt, /vendor/ssh/crypto.txt, /vendor/ssh/sys.txt, /vendor/ssh/websocket.txt
+
+Experimental browser SSH client: .NET and Microsoft.DevTunnels.Ssh (Copyright (c) Microsoft Corporation) - MIT
+License: /vendor/ssh/LICENSE.TXT
+Third-party notices: /vendor/ssh/THIRD-PARTY-NOTICES.TXT
+Source: https://github.com/microsoft/dev-tunnels-ssh
+Bouncy Castle C# - MIT
+License: /vendor/ssh/bouncycastle.txt
