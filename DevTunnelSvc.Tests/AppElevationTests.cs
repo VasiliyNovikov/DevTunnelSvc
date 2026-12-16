@@ -309,6 +309,25 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
+    public async Task HelperExitingDuringGreetingRequiresNewApprovalRatherThanARelayRetry()
+    {
+        using var timeout = AppDeadline(8);
+        var ct = timeout.Token;
+        var helper = new ControlPipe($"lost-{Guid.NewGuid():N}");
+        var running = true;
+        var client = new AppElevation(helper, () => running, _ => throw new AssertFailedException("Restore cannot prompt."),
+            () => throw new AssertFailedException("Restore cannot reread keys."));
+        var route = Mapping.Create(true, "blue-tunnel.use2", 8022, 2222).WithApproval(Guid.NewGuid());
+        using var listener = helper.Listen();
+        var accepted = listener.WaitForConnectionAsync(ct);
+        var attaching = client.AttachAsync(route, ct);
+        await accepted;
+        running = false;
+        listener.Dispose();
+        await Assert.ThrowsExactlyAsync<ApprovalRequiredException>(() => attaching);
+    }
+
+    [TestMethod]
     [DataRow("revoke")]
     [DataRow("logout")]
     public async Task RevocationWaitsForTheServingHelperWhenAPredecessorRetires(string operation)

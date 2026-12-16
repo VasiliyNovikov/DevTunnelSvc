@@ -33,6 +33,17 @@ internal sealed class AppElevation(ControlPipe broker, Func<bool> running, Func<
     internal async Task<IAppEndpoint> AttachAsync(Mapping map, CancellationToken ct)
     {
         if (!running()) throw new ApprovalRequiredException();
+        try { return await ConnectAttachmentAsync(map, ct); }
+        catch (Exception ex) when (ex is IOException or TimeoutException && !running())
+        {
+            // The helper can exit between the presence check and the greeting. A dead grant
+            // requires local approval, not the relay's network retry loop.
+            throw new ApprovalRequiredException();
+        }
+    }
+
+    private async Task<IAppEndpoint> ConnectAttachmentAsync(Mapping map, CancellationToken ct)
+    {
         var result = await CommandAsync(ForMap("attach", map), ct);
         if (result == "expired") throw new ApprovalRequiredException();
         if (result == "updating") throw new IOException("The elevated helper is updating.");
