@@ -16,19 +16,24 @@ internal sealed class AppSession(AppTerminal terminal) : IDisposable
     internal async Task RunAsync(Stream client, HostedApp app, AppAccess access, IKeyPair key, TraceSource trace, CancellationToken ct)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var channelLifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         lifetime.CancelAfter(TimeSpan.FromSeconds(30));
         using var session = new SshServerSession(AppAccess.Configuration(), trace) { Credentials = new SshServerCredentials(key) };
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         session.Authenticating += access.Authenticate;
-        session.ChannelOpening += (_, e) => OpenChannel(e, lifetime);
-        session.Closed += (_, _) => lifetime.Cancel();
+        session.ChannelOpening += (_, e) => OpenChannel(e, channelLifetime);
+        session.Closed += (_, _) => { lifetime.Cancel(); disconnected.TrySetResult(); };
         using var interrupt = lifetime.Token.Register(client.Dispose);
         await session.ConnectAsync(client, lifetime.Token);
-        var ssh = await start.Task.WaitAsync(lifetime.Token);
+        var ssh = await start.Task.WaitAsync(channelLifetime.Token);
         lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
-        await terminal.RunAsync(app, ssh, lifetime.Token);
+        await terminal.RunAsync(app, ssh, channelLifetime.Token);
+        // OpenSSH sends its disconnect after the channel closes. Cutting the transport first can
+        // replace a successful exit status with a broken pipe (255).
+        await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
     }
 
-    private void OpenChannel(SshChannelOpeningEventArgs e, CancellationTokenSource lifetime)
+    private void OpenChannel(SshChannelOpeningEventArgs e, CancellationTokenSource channelLifetime)
     {
         var channel = e.Channel;
         if (!e.IsRemoteRequest || channel.Session.Principal is null || channel.ChannelType != SshChannel.SessionChannelType || stream is not null)
@@ -37,7 +42,7 @@ internal sealed class AppSession(AppTerminal terminal) : IDisposable
             return;
         }
         stream = new SshStream(channel);
-        channel.Closed += (_, _) => lifetime.Cancel();
+        channel.Closed += (_, _) => channelLifetime.Cancel();
         channel.Request += HandleRequest;
     }
 

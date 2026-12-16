@@ -488,6 +488,20 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
+    public async Task AppExitLetsTheClientFinishTheSshExchangeWithoutOpeningAnotherTerminal()
+    {
+        using var deadline = AppDeadline();
+        await using var worker = AppService();
+        var (port, key, known) = await PrepareAppAsync(worker, deadline.Token);
+        using var peer = await LoginAsync(port, key, known, deadline.Token);
+        using var app = await StartTerminalAsync(peer, deadline.Token);
+        await FinishAsync(app, "a", 1, deadline.Token);
+
+        // A channel refusal proves the transport still accepts the client's final packets.
+        await Assert.ThrowsAsync<SshChannelException>(() => StartTerminalAsync(peer, deadline.Token));
+    }
+
+    [TestMethod]
     public async Task AppAcceptsAnOpenSshClientWithAnEd25519KeyAndAllocatesATty()
     {
         RequireOpenSshFixture();
