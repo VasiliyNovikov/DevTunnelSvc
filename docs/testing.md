@@ -8,6 +8,12 @@ dotnet test DevTunnelSvc.slnx --configuration Release
 dotnet test DevTunnelSvc.slnx --filter "FullyQualifiedName=DevTunnelSvc.Tests.CliTests.UnknownArgumentFails"
 ```
 
+## Compatibility fixtures
+
+When changing a wire or storage contract, keep a synthetic payload in the shape emitted by a released version, independent of current serializers. Check the observable effect on today's reader and read critical fields from today's output independently. Permit compatible additions; do not assert property ordering or regenerate old inputs from today's records. Add a versioned fixture for intentional breaks and test rejection before side effects.
+
+`ServiceTests` covers v0.1.6 ephemeral hosts, v0.1.16 `stop`, v0.1.22 listen-port `disconnect`, the v1 mapping file and a v3 shutdown exchange. `AutoUpdateTests` covers the v0.1.44 consent and retry timestamp layout. Use synthetic examples only, never captured traffic, keys or real state.
+
 ## Isolation
 
 Keep the default suite independent of live tunnels, fixed ports, GitHub credentials and the desktop. Test the SDK with real SSH peers on loopback and substitute HTTP responses for GitHub and tunnel management. Use a substitute clipboard, temporary credential directories and synthetic tokens.

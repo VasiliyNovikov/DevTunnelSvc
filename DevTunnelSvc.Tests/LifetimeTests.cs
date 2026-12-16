@@ -137,7 +137,8 @@ public sealed class LifetimeTests : IDisposable
             var send = Control.SendAsync(new("status"), name, ct.Token);
             await server.WaitForConnectionAsync(ct.Token);
             _ = await Control.ReadAsync(server, ControlJson.Default.Request, ct.Token);
-            await Control.WriteAsync(server, new Reply(true, "wrong protocol", Version: 1), ControlJson.Default.Reply, ct.Token);
+            using var legacy = ReleasedContract.ControlFrame("""{"Success":true,"Message":"wrong protocol","Version":2}""");
+            await legacy.CopyToAsync(server, ct.Token);
             Assert.Contains("Incompatible", (await Assert.ThrowsExactlyAsync<InvalidDataException>(() => send)).Message);
         }
         var failure = await Assert.ThrowsExactlyAsync<IOException>(() => Control.SendAsync(new("status"), name, ct.Token));

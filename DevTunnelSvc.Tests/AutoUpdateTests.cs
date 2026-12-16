@@ -159,6 +159,24 @@ public sealed class AutoUpdateTests : IDisposable
     }
 
     [TestMethod]
+    public void ReleasedConsentAndAttemptTimeSurviveAnUpdateSettingsRewrite()
+    {
+        var path = Path.Combine(state.FullName, "auto-update.json");
+        StateFile.WriteAtomically(path, """{"version":1,"enabled":true,"lastAttemptUtc":"2026-01-02T03:04:05+00:00"}"""u8.ToArray());
+        var file = new AutoUpdateFile(state.FullName);
+        var attempted = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        var settings = file.Read();
+        Assert.IsNotNull(settings);
+        Assert.IsTrue(settings.Enabled);
+        Assert.AreEqual(attempted, settings.LastAttemptUtc);
+
+        file.Save(settings.Enabled, attempted.AddMinutes(5));
+        var saved = ReleasedContract.ReadStateV1(path);
+        Assert.IsTrue(saved.GetProperty("enabled").GetBoolean());
+        Assert.AreEqual(attempted.AddMinutes(5), saved.GetProperty("lastAttemptUtc").GetDateTimeOffset());
+    }
+
+    [TestMethod]
     [DataRow("""{"version":2,"enabled":true}""")]
     [DataRow("""{"version":1}""")]
     [DataRow("invalid private data")]

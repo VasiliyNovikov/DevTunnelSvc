@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text.Json;
@@ -186,8 +187,10 @@ public sealed partial class ServiceTests : IDisposable
     public async Task LegacyEphemeralHostRequestCannotCreateADurableMapping()
     {
         await using var service = await SignedInServiceAsync("test-token");
-        await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
-            service.ExecuteAsync(new("host", "blue-tunnel.use2", 8080, 3000, Version: 2), CancellationToken.None));
+        // v0.1.6: "host" lasts only for this service session.
+        using var frame = ReleasedContract.ControlFrame("""{"Command":"host","Tunnel":"blue-tunnel.use2","TunnelPort":8080,"LocalPort":3000,"SignIn":null,"Version":2,"ServicePid":null,"Region":null}""");
+        var request = await ControlServer.ReadRequestAsync(frame, CancellationToken.None);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => service.ExecuteAsync(request, CancellationToken.None));
         AssertNoMappings(backend);
     }
 
@@ -400,18 +403,58 @@ public sealed partial class ServiceTests : IDisposable
         Assert.IsTrue(client.Disposed);
     }
 
+    // v0.1.16 and v0.1.22 respectively, before clients switched to tunnel-port identities.
     [TestMethod]
-    public async Task AnOlderCliDisconnectsByListenPortWithoutRemovingAnotherMapping()
+    [DataRow("""{"Command":"stop","Tunnel":"connect:blue-tunnel.use2:5000","TunnelPort":0,"LocalPort":0,"SignIn":null,"Version":3,"ServicePid":null,"Region":null}""", "Stopped")]
+    [DataRow("""{"Command":"disconnect","Tunnel":"connect:blue-tunnel.use2:5000","TunnelPort":0,"LocalPort":0,"SignIn":null,"Version":3,"ServicePid":null,"Region":null}""", "Disconnected")]
+    public async Task AnOlderCliDisconnectsByListenPortWithoutRemovingAnotherMapping(string json, string action)
     {
         // An older CLI names the first mapping by its listen port, 5000, which is the other mapping's tunnel port.
         var other = Mapping.Create(false, "blue-tunnel.use2", 5000, 6000);
         await using var service = await SignedInServiceAsync("test-token", Connect, new("connect", other.Tunnel.ToString(), other.TunnelPort, other.LocalPort));
-        var legacy = new Request("disconnect", "connect:blue-tunnel.use2:5000");
-        Assert.AreEqual("Disconnected connect:blue-tunnel.use2:8080.", await service.ExecuteAsync(legacy, CancellationToken.None));
+        using var frame = ReleasedContract.ControlFrame(json);
+        var legacy = await ControlServer.ReadRequestAsync(frame, CancellationToken.None);
+        Assert.AreEqual($"{action} connect:blue-tunnel.use2:8080.", await service.ExecuteAsync(legacy, CancellationToken.None));
         CollectionAssert.AreEqual(new[] { other }, mappings.Read());
         Assert.IsTrue(backend.Sessions.Single(s => s.Map != other).Disposed);
         Assert.IsFalse(backend.Sessions.Single(s => s.Map == other).Disposed);
         Assert.Contains("Mapping not found", (await Assert.ThrowsExactlyAsync<ArgumentException>(() => service.ExecuteAsync(legacy, CancellationToken.None))).Message);
+    }
+
+    [TestMethod]
+    public async Task CurrentStopUsesShutdownAndAcceptsTheReleasedServiceReply()
+    {
+        using var sent = new MemoryStream();
+        var stopped = await Cli.CaptureAsync(["stop"], async (request, ct) =>
+        {
+            await Control.WriteAsync(sent, request, ControlJson.Default.Request, ct);
+            using var reply = ReleasedContract.ControlFrame("""{"Success":true,"Message":"Service stopping.","Version":3}""");
+            return await Control.ReadReplyAsync(reply, ct);
+        });
+        Assert.AreEqual(0, stopped.Code, stopped.Error);
+        Assert.Contains("Service stopping.", stopped.Output);
+        var frame = sent.ToArray();
+        Assert.AreEqual(frame.Length - sizeof(int), BinaryPrimitives.ReadInt32BigEndian(frame));
+        var command = JsonElement.Parse(frame.AsSpan(sizeof(int)));
+        Assert.AreEqual(3, command.GetProperty("Version").GetInt32());
+        Assert.AreEqual("shutdown", command.GetProperty("Command").GetString());
+    }
+
+    [TestMethod]
+    public void ReleasedHostMappingKeepsItsTargetAndProtocolAcrossARewrite()
+    {
+        var path = Path.Combine(stateDirectory.FullName, "mappings.json");
+        StateFile.WriteAtomically(path, """{"version":1,"mappings":[{"kind":"host","tunnel":"blue-tunnel.use2","tunnelPort":8080,"localPort":3000,"portProtocol":"https"}]}"""u8.ToArray());
+        var route = mappings.Read().Single();
+        Assert.AreEqual(Mapping.Create(host: true, "blue-tunnel.use2", tunnelPort: 8080, localPort: 3000, portProtocol: "https"), route);
+
+        mappings.Save([route with { LocalPort = 3100 }]);
+        var host = ReleasedContract.ReadStateV1(path).GetProperty("mappings").EnumerateArray().Single();
+        Assert.AreEqual("host", host.GetProperty("kind").GetString());
+        Assert.AreEqual("blue-tunnel.use2", host.GetProperty("tunnel").GetString());
+        Assert.AreEqual(8080, host.GetProperty("tunnelPort").GetInt32());
+        Assert.AreEqual(3100, host.GetProperty("localPort").GetInt32());
+        Assert.AreEqual("https", host.GetProperty("portProtocol").GetString());
     }
 
     [TestMethod]
