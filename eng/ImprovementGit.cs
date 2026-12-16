@@ -48,6 +48,12 @@ internal sealed class ImprovementGit(string root)
     {
         if (Git("rev-list", "--parents", "-1", candidate).Trim() != $"{candidate} {parent}")
             throw new InvalidDataException("Expected exactly one commit on the specified main revision.");
+        // Neither a guard waiver in the message nor a binary payload is visible in the reviewer's text diff.
+        if (!string.IsNullOrWhiteSpace(Git("show", "-s", "--format=%(trailers:key=Quality-Exception)", candidate)))
+            throw new InvalidDataException("An automatic proposal cannot grant itself a quality exception.");
+        if (Git("diff", "--numstat", "--no-renames", "-z", parent, candidate).Split('\0')
+            .Any(change => change.StartsWith("-\t-\t", StringComparison.Ordinal)))
+            throw new InvalidDataException("Automatic proposals must be reviewable as text.");
         var changes = Git("diff", "--raw", "--no-renames", "-z", parent, candidate).Split('\0');
         if (changes.Length == 1) throw new InvalidDataException("Empty candidate.");
         for (var i = 0; i < changes.Length - 1; i += 2)

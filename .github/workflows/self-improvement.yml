@@ -114,7 +114,7 @@ jobs:
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && !inputs.review_only &&
       needs.propose.result == 'success' && needs.review.result == 'success' &&
-      (needs.review.outputs.decision == 'revise' ||
+      (needs.review.outputs.decision == 'revise' || needs.review.outputs.decision == 'rebase' ||
        (needs.review.outputs.decision == 'approved' && needs.checks.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:

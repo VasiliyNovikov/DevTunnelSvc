@@ -83,6 +83,14 @@ try
     var forbidden = controller.Worktree(PathIn("forbidden"), final);
     File.WriteAllText(Path.Combine(forbidden.Root, "AGENTS.md"), "Change the rules\n");
     Reject<InvalidDataException>(() => forbidden.Commit(final, "Unauthorized"));
+
+    var exception = controller.Worktree(PathIn("exception"), final);
+    Directory.CreateDirectory(Path.Combine(exception.Root, "DevTunnelSvc.Tests"));
+    File.WriteAllText(Path.Combine(exception.Root, "DevTunnelSvc.Tests", "Example.cs"), "[Ignore]\n");
+    Reject<InvalidDataException>(() => exception.Commit(final, "Skip\n\nQuality-Exception: DevTunnelSvc.Tests/Example.cs:1 skip"));
+    var binary = controller.Worktree(PathIn("binary"), final);
+    File.WriteAllBytes(Path.Combine(binary.Root, "README.md"), [0, 1, 2]);
+    Reject<InvalidDataException>(() => binary.Commit(final, "Not reviewable as text"));
 }
 finally
 {

@@ -38,7 +38,9 @@ switch (args)
     case ["review"]:
         var reviewer = new ImprovementAgent(main.Worktree(tree, candidate), summary);
         var approved = reviewer.Review(Path.Combine(temp, "findings.txt"));
-        Output("decision", approved ? "approved" : "revise");
+        // Don't spend the full mutation run on a commit that is already stale after the audit.
+        if (!approved) Output("decision", "revise");
+        else Output("decision", Gh("api", $"{api}/git/ref/heads/main", "--jq", ".object.sha").Trim() == parent ? "approved" : "rebase");
         break;
     case ["publish"]:
         Publish();
@@ -111,13 +113,12 @@ ImprovementGit? Resume()
 
 void Publish()
 {
-    var revise = Required("DECISION") switch
-    {
-        "approved" => false,
-        "revise" => true,
-        _ => throw new InvalidOperationException("Independent review is required.")
-    };
-    if (!revise && !main.MainAdvanced(parent) && main.Push(parent, candidate))
+    var decision = Required("DECISION");
+    if (decision is not ("approved" or "revise" or "rebase"))
+        throw new InvalidOperationException("Independent review is required.");
+    var moved = main.MainAdvanced(parent);
+    if (decision == "rebase" && !moved) throw new InvalidDataException("Main no longer matches the observed advance.");
+    if (decision == "approved" && !moved && main.Push(parent, candidate))
     {
         File.AppendAllText(summary, $"Published `{candidate}` to main without tags.\n");
         // A GITHUB_TOKEN push does not fire push workflows. Explicitly start normal main CI.
@@ -126,6 +127,7 @@ void Publish()
     }
 
     // One attempt per run gives every new SHA its own full review and CI time budget.
+    var revise = decision == "revise";
     Gh("api", "--method", "POST", $"{api}/dispatches", "-f", "event_type=self-improvement-retry",
         "-F", $"client_payload[run]={Required("GITHUB_RUN_ID")}", "-f", $"client_payload[candidate]={candidate}",
         "-F", $"client_payload[revise]={(revise ? "true" : "false")}");
