@@ -46,7 +46,8 @@ public sealed partial class TunnelRegistry
         if (store is not null)
         {
             if (!store.TryAcquire()) return false;
-            Restore(store);
+            try { Restore(store); }
+            catch { store.Dispose(); throw; }
         }
         ready = true;
         return true;

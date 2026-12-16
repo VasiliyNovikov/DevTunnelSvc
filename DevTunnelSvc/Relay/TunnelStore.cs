@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DevTunnelSvc.Protocol;
@@ -19,7 +20,7 @@ internal sealed record SavedTunnel(int Version, long User, string Name, DateTime
 [JsonSerializable(typeof(SavedTunnel))]
 internal sealed partial class TunnelJson : JsonSerializerContext;
 
-internal interface ITunnelStore
+internal interface ITunnelStore : IDisposable
 {
     bool TryAcquire();
     IEnumerable<SavedTunnel> Read();
@@ -27,22 +28,57 @@ internal interface ITunnelStore
     bool TryDelete(long user, string name);
 }
 
-internal sealed partial class TunnelStore(string root, ILogger logger) : ITunnelStore, IDisposable
+internal sealed partial class TunnelStore(string root, ILogger logger) : ITunnelStore
 {
     private const int WouldBlock = 11, SharingViolation = unchecked((int)0x80070020);
+    // POSIX record locks belong to the process. Even closing a second handle can release them.
+    private static readonly ConcurrentDictionary<string, byte> Owned = new(StringComparer.Ordinal);
+    private readonly string lockPath = Path.Combine(root, "catalog.lock");
+    private readonly Lock lifetime = new();
     private FileStream? lease;
+    private bool disposed;
 
     public bool TryAcquire()
     {
+        lock (lifetime)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (lease is not null) return true;
+            if (!Owned.TryAdd(lockPath, 0)) return false;
+            try { return TryLockFile(); }
+            finally { if (lease is null) Owned.TryRemove(lockPath, out _); }
+        }
+    }
+
+    private bool TryLockFile()
+    {
+        FileStream? file = null;
         try
         {
-            lease ??= File.Open(Path.Combine(root, "catalog.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            // FileShare.None is best-effort on Linux and can ignore SMB lock conflicts.
+            var share = OperatingSystem.IsLinux() ? FileShare.ReadWrite : FileShare.None;
+            file = File.Open(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, share);
+            if (OperatingSystem.IsLinux()) file.Lock(0, 1);
+            lease = file;
             return true;
         }
         catch (IOException ex) when (ex.HResult is WouldBlock or SharingViolation) { return false; }
+        // CIFS can report EACCES on the lock, not just EAGAIN. Never mask a failed open.
+        catch (UnauthorizedAccessException) when (file is not null) { return false; }
+        finally { if (lease is null) file?.Dispose(); }
     }
 
-    public void Dispose() => lease?.Dispose();
+    public void Dispose()
+    {
+        lock (lifetime)
+        {
+            disposed = true;
+            if (lease is null) return;
+            lease.Dispose();
+            lease = null;
+            Owned.TryRemove(lockPath, out _);
+        }
+    }
 
     private static string FileName(long user, string name) => FormattableString.Invariant($"{user}.{name}.tunnel.json");
 
@@ -82,7 +118,15 @@ internal sealed partial class TunnelStore(string root, ILogger logger) : ITunnel
 
     private bool TryUpdate(Action change)
     {
-        try { change(); return true; }
+        try
+        {
+            lock (lifetime)
+            {
+                if (lease is null) throw new InvalidOperationException("The relay does not own the tunnel directory.");
+                change();
+                return true;
+            }
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             WriteFailed(logger, ex.GetType().Name);

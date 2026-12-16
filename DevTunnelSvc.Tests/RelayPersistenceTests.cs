@@ -144,6 +144,7 @@ public sealed partial class RelayTests
         public bool TryAcquire() => true;
         public IEnumerable<SavedTunnel> Read() => [];
         public bool TryDelete(long user, string name) => false;
+        public void Dispose() => Resume.TrySetResult();
 
         public bool TrySave(SavedTunnel saved)
         {
@@ -156,7 +157,7 @@ public sealed partial class RelayTests
     [TestMethod]
     public async Task PendingCreationDoesNotBlockOtherTunnelsOrPublishAnUncommittedName()
     {
-        var store = new PausedStore();
+        using var store = new PausedStore();
         using var meter = new Meter(nameof(PendingCreationDoesNotBlockOtherTunnelsOrPublishAnUncommittedName));
         var registry = new TunnelRegistry(new FakeTimeProvider(), meter, store);
         using var session = new RelaySession(42, DateTimeOffset.MaxValue);
@@ -231,23 +232,32 @@ public sealed partial class RelayTests
     });
 
     [TestMethod]
-    public async Task InvalidCatalogCannotReassignAnAccountOrInjectInvalidPorts()
+    public void InvalidCatalogCannotReassignAnAccountOrInjectInvalidPorts()
     {
-        await using var relay = await LoopbackRelay.StartAsync();
-        using var store = new TunnelStore(relay.TunnelDirectory, NullLogger.Instance);
-        var path = Path.Combine(relay.TunnelDirectory, "42.web.tunnel.json");
-        const string valid = """
-            {"version":1,"user":42,"name":"web","expiresAt":"2035-01-01T00:00:00Z","lastPorts":[80],"portBytes":{"80":3200}}
-            """;
-        File.WriteAllText(path, valid);
-        Assert.AreEqual(3200L, store.Read().Single().PortBytes[80]);
-        foreach (var invalid in new[] { "not json", "null", valid.Replace("42", "73", StringComparison.Ordinal),
-            valid.Replace("[80]", "[80,80]", StringComparison.Ordinal), valid.Replace("3200", "-1", StringComparison.Ordinal),
-            valid.Replace("80", "65536", StringComparison.Ordinal), valid.Replace("version\":1", "version\":2", StringComparison.Ordinal) })
+        var root = Directory.CreateTempSubdirectory("dts-catalog-");
+        try
         {
-            File.WriteAllText(path, invalid);
-            Assert.ThrowsExactly<InvalidDataException>(() => store.Read().ToArray());
+            var path = Path.Combine(root.FullName, "42.web.tunnel.json");
+            File.WriteAllText(path, "not json");
+            using var broken = new TunnelStore(root.FullName, NullLogger.Instance);
+            using var meter = new Meter(nameof(InvalidCatalogCannotReassignAnAccountOrInjectInvalidPorts));
+            Assert.ThrowsExactly<InvalidDataException>(() => new TunnelRegistry(new FakeTimeProvider(), meter, broken));
+            using var store = new TunnelStore(root.FullName, NullLogger.Instance);
+            Assert.IsTrue(store.TryAcquire(), "Failed startup must release the catalog.");
+            const string valid = """
+                {"version":1,"user":42,"name":"web","expiresAt":"2035-01-01T00:00:00Z","lastPorts":[80],"portBytes":{"80":3200}}
+                """;
+            File.WriteAllText(path, valid);
+            Assert.AreEqual(3200L, store.Read().Single().PortBytes[80]);
+            foreach (var invalid in new[] { "null", valid.Replace("42", "73", StringComparison.Ordinal),
+                valid.Replace("[80]", "[80,80]", StringComparison.Ordinal), valid.Replace("3200", "-1", StringComparison.Ordinal),
+                valid.Replace("80", "65536", StringComparison.Ordinal), valid.Replace("version\":1", "version\":2", StringComparison.Ordinal) })
+            {
+                File.WriteAllText(path, invalid);
+                Assert.ThrowsExactly<InvalidDataException>(() => store.Read().ToArray());
+            }
         }
+        finally { root.Delete(recursive: true); }
     }
 
     [TestMethod]
