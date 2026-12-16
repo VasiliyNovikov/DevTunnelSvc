@@ -72,7 +72,7 @@ internal sealed class AutoUpdates : IAsyncDisposable
         {
             if (Enabled) return AutoUpdateConsent.Enabled;
             actions.RequireSupported();
-            file.Save(true);
+            file.Save(enabled: true);
             Start(TimeSpan.Zero);
         }
         else await StopPollingAsync(forget: true);
@@ -86,7 +86,7 @@ internal sealed class AutoUpdates : IAsyncDisposable
         if (request.ServicePid != Environment.ProcessId || !Enabled)
             throw new InvalidOperationException("Auto-update was disabled or the selected service instance has changed.");
         // A failed download also restarts the old service. Don't stop it again immediately for the same release.
-        file.Save(true, DateTimeOffset.UtcNow);
+        file.Save(enabled: true, DateTimeOffset.UtcNow);
         return request with { Command = "shutdown-for-update" };
     }
 
@@ -146,7 +146,7 @@ internal sealed class AutoUpdates : IAsyncDisposable
         CancellationTokenSource? source;
         lock (launchGate)
         {
-            if (forget) file.Save(false);
+            if (forget) file.Save(enabled: false);
             source = Interlocked.Exchange(ref polling, null);
         }
         if (source is null) return;

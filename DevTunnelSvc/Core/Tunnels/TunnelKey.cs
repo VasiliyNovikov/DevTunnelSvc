@@ -88,7 +88,8 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
         var parts = spec.Split(':');
         if (parts.Length is not (2 or 3)) throw Malformed(host);
         var tunnelPort = ParsePort(parts[1], host);
-        return Create(host, parts[0], tunnelPort, parts.Length == 3 ? ParsePort(parts[2], host) : tunnelPort, portProtocol);
+        var localPort = parts.Length == 3 ? ParsePort(parts[2], host) : tunnelPort;
+        return Create(host, parts[0], tunnelPort, localPort, portProtocol);
     }
 
     private static int ParsePort(string text, bool host) =>

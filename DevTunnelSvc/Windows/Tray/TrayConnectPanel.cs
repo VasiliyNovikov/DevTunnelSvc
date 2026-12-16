@@ -60,6 +60,6 @@ internal sealed class TrayConnectPanel
     private bool TryGetListenPort(out ushort port) =>
         ushort.TryParse(listener.Text, NumberStyles.None, CultureInfo.InvariantCulture, out port) && port != 0;
 
-    internal Request? Selection => selected is not null && ports.SelectedItem is int port && TryGetListenPort(out var local)
-        ? new("connect", selected.Tunnel, port, local) : null;
+    internal Request? Selection => selected is not null && ports.SelectedItem is int tunnelPort && TryGetListenPort(out var clientListenPort)
+        ? new("connect", selected.Tunnel, tunnelPort, LocalPort: clientListenPort) : null;
 }

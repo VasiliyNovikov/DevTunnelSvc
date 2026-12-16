@@ -150,7 +150,7 @@ internal sealed class TunnelService : IAsyncDisposable
 
     private Task<string> PrepareElevationAsync(Request request)
     {
-        var map = Mapping.Create(true, request.Tunnel, request.TunnelPort, request.LocalPort);
+        var map = Mapping.Create(host: true, request.Tunnel, request.TunnelPort, request.LocalPort);
         providers.RequireElevation(map.Tunnel);
         CheckDuplicate(map, renewing: true);
         return Task.FromResult(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));

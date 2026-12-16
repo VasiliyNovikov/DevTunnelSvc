@@ -59,6 +59,6 @@ internal sealed class CliUpdate(HttpClient http, string version, Func<UpdateInst
             () => target.RestartAsync(claim.Installed.Executable), target.Log.Write, options.AutoServicePid) : null;
         target.Log.Write("Verifying the selected release before installation.");
         return await target.Log.TraceAsync("Worker", () => UpdateWorker.UntilParentClosesAsync(target.ParentClosed(), t => new ReleaseUpdate(http, handoff)
-            .RunAsync(version, claim.Installed, false, t, expectedTag), ct));
+            .RunAsync(version, claim.Installed, checkOnly: false, t, expectedTag), ct));
     }
 }

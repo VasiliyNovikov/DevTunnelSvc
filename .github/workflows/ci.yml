@@ -43,6 +43,7 @@ jobs:
         run: |
           dotnet build DevTunnelSvc/BrowserSsh/DevTunnelSvc.BrowserSsh.csproj -c Release
           dotnet eng/test-architecture.cs
+          dotnet eng/test-arguments.cs
       - name: Run Release tests
         if: matrix.rid != 'linux-x64'
         run: dotnet test DevTunnelSvc.slnx --configuration Release
@@ -51,6 +52,9 @@ jobs:
         run: dotnet eng/quality.cs coverage
       - name: Measure Roslyn metrics and gate method length
         if: ${{ !cancelled() && matrix.rid == 'linux-x64' }}
+        run: dotnet eng/metrics.cs
+      - name: Check Windows-only methods and argument roles
+        if: matrix.rid == 'win-x64'
         run: dotnet eng/metrics.cs
       - name: Reject duplicated C# token sequences
         if: ${{ !cancelled() && matrix.rid == 'linux-x64' }}

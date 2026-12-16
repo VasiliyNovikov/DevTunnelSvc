@@ -119,7 +119,7 @@ internal static class Control
     {
         var body = JsonSerializer.SerializeToUtf8Bytes(reply, ControlJson.Default.Reply);
         if (body.Length > MaxFrame)
-            return WriteAsync(stream, new Reply(false, "Service result exceeds the control message size limit. For catalogs, try 'list --server NAME'."), ControlJson.Default.Reply, ct);
+            return WriteAsync(stream, new Reply(Success: false, "Service result exceeds the control message size limit. For catalogs, try 'list --server NAME'."), ControlJson.Default.Reply, ct);
         return WriteFrameAsync(stream, body, ct);
     }
 

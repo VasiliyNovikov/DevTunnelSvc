@@ -21,7 +21,7 @@ public sealed partial class TrayManageDialog : Window
     {
         this.change = change;
         InitializeComponent();
-        TrayWindowHost.Prepare(this, 960, 680, true);
+        TrayWindowHost.Prepare(this, 960, 680, resizable: true);
         cloudTable = new(Tunnels, ("Tunnel", 3), ("Hosts", 1), ("Clients", 1), ("Expires (UTC)", 2), ("Ports", 2));
         localTable = new(Mappings, ("Role", 1), ("Tunnel", 2), ("Tunnel port", 1), ("Local target", 2), ("Local listener", 2), ("State", 2));
         picker = new(Ports, Listener, ConnectButton, r => ApplyAsync(r, ConnectButton, "Connecting..."));
@@ -57,7 +57,7 @@ public sealed partial class TrayManageDialog : Window
 
     internal TrayStatusTarget Refresh(LocalStatus local)
     {
-        SetLocal(local, true);
+        SetLocal(local, reload: true);
         return new(SetTunnels, closed);
     }
 
@@ -103,7 +103,7 @@ public sealed partial class TrayManageDialog : Window
     }
 
     private Task DisconnectAsync() => Client is { } m
-        ? ApplyAsync(Request.RemoveMapping(false, $"{m.Tunnel}:{m.TunnelPort}"), Disconnect, "Disconnecting...") : Task.CompletedTask;
+        ? ApplyAsync(Request.RemoveMapping(host: false, $"{m.Tunnel}:{m.TunnelPort}"), Disconnect, "Disconnecting...") : Task.CompletedTask;
 
     private async Task ApplyAsync(Request request, Button button, string pending)
     {
@@ -112,7 +112,7 @@ public sealed partial class TrayManageDialog : Window
         busy = true;
         UpdateActions();
         button.Content = pending;
-        try { await change(request, local => SetLocal(local, false), closed); }
+        try { await change(request, local => SetLocal(local, reload: false), closed); }
         finally
         {
             busy = false;

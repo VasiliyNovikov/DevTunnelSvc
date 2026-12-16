@@ -28,7 +28,7 @@ internal sealed class AppBrokerUpdate(string root, ReleaseUpdate releases, int s
         var payload = Path.Combine(stage, "devtunnelsvc.exe");
         try
         {
-            await releases.DownloadImageAsync(release, payload, true, ct);
+            await releases.DownloadImageAsync(release, payload, createNew: true, ct);
             if (File.Exists(image)) await CheckCachedImageAsync(image, payload, ct);
             else Directory.Move(stage, directory);
             return image;

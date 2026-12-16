@@ -15,7 +15,7 @@ internal sealed class TrayTable
         this.columns = columns;
         // These short lists are replaced as a snapshot; old rows must not animate over the new selection.
         list.ItemContainerTransitions = [];
-        var header = Row(columns.Select(c => c.Title), true);
+        var header = Row(columns.Select(c => c.Title), header: true);
         header.Margin = new Thickness(12, 8, 12, 4);
         list.Header = header;
     }
@@ -26,7 +26,7 @@ internal sealed class TrayTable
         foreach (var row in rows)
         {
             var values = cells(row);
-            var item = new ListViewItem { Tag = row, Content = Row(values, false), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            var item = new ListViewItem { Tag = row, Content = Row(values, header: false), HorizontalContentAlignment = HorizontalAlignment.Stretch };
             AutomationProperties.SetName(item, string.Join("; ", columns.Zip(values, (column, value) => $"{column.Title}: {value}")));
             list.Items.Add(item);
         }

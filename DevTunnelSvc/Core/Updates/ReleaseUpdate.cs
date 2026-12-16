@@ -82,7 +82,7 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
 
     private async Task DownloadAndInstallAsync(ReleaseInfo release, ReleaseTarget target, CancellationToken ct)
     {
-        await DownloadImageAsync(release, target.Executable, false, ct);
+        await DownloadImageAsync(release, target.Executable, createNew: false, ct);
         // After replacement, even a cancelled caller owes the new binary its startup refresh.
         await target.RefreshStartup();
     }

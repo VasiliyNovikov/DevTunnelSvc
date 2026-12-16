@@ -74,7 +74,7 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
     private async Task<string?> DispatchAsync(NamedPipeServerStream client, string version, CancellationToken ct)
     {
         // Once ready, this request finishes before we can snapshot approvals for a successor.
-        await ControlServer.WriteReplyAsync(client, new(true, "ready"), ct);
+        await ControlServer.WriteReplyAsync(client, new(Success: true, "ready"), ct);
         Reply reply;
         try
         {
@@ -82,12 +82,12 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
             request.RequireCompatible();
             var caller = request.ServicePid ?? throw new InvalidDataException("Missing caller.");
             verify(client, caller);
-            reply = new(true, await ExecuteAsync(request, version, pipe => verify(pipe, caller), ct));
+            reply = new(Success: true, await ExecuteAsync(request, version, pipe => verify(pipe, caller), ct));
         }
         catch (Exception ex) when (AppEndpoint.IsSessionError(ex) || ex is OperationCanceledException or JsonException)
         {
             report($"Approval request failed: {AppLog.ErrorCode(ex)}");
-            reply = new(false, "Session helper refused the request. Check the mapping or retry after the pending operation.");
+            reply = new(Success: false, "Session helper refused the request. Check the mapping or retry after the pending operation.");
         }
         await ControlServer.WriteReplyAsync(client, reply, ct);
         return reply.Success ? reply.Message : null;
@@ -156,7 +156,7 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
             try { offer.Validate(); approved = await approve(offer, deadline.Token); }
             catch (Exception ex) when (AppEndpoint.IsSessionError(ex) || ex is OperationCanceledException)
             {
-                await ControlServer.WriteReplyAsync(pipe, new(false, ex.Message), ct);
+                await ControlServer.WriteReplyAsync(pipe, new(Success: false, ex.Message), ct);
                 return;
             }
             await PublishAsync(pipe, approved, ct);
@@ -174,13 +174,13 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
         var committed = false;
         try
         {
-            await ControlServer.WriteReplyAsync(pipe, new(true, id.ToString("N")), ct);
+            await ControlServer.WriteReplyAsync(pipe, new(Success: true, id.ToString("N")), ct);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(TimeSpan.FromSeconds(80));
             var receipt = new byte[1];
             await pipe.ReadExactlyAsync(receipt, limit.Token);
             committed = receipt[0] == 1;
-            if (committed) await ControlServer.WriteReplyAsync(pipe, new(true, "published"), ct);
+            if (committed) await ControlServer.WriteReplyAsync(pipe, new(Success: true, "published"), ct);
         }
         finally
         {

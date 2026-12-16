@@ -130,6 +130,7 @@ dotnet eng/metrics.cs
 dotnet eng/duplication.cs
 dotnet eng/test-duplication.cs
 dotnet eng/test-architecture.cs
+dotnet eng/test-arguments.cs
 dotnet eng/test-guard.cs
 dotnet eng/quality.cs mutation
 dotnet format whitespace DevTunnelSvc.slnx --no-restore --verify-no-changes
@@ -142,6 +143,7 @@ dotnet format whitespace DevTunnelSvc.slnx --no-restore --verify-no-changes
 | Mutation | The detected/valid score must meet `detectedMutants / validMutants`, without rounding. Each file with valid mutants needs a kill; an empty run fails. `mutationReportHigh` only colors the report. |
 | Duplication | No repeated non-overlapping sequence of `minCloneTokens` or more identical C# tokens, within or across files. The check includes production, Windows code, tests, and `eng/` tools. |
 | Maintainability | Production builds enforce the Roslyn complexity, inheritance, coupling, and maintainability limits. `eng/metrics.cs` also caps source and executable lines per declared method. |
+| Argument names | `eng/metrics.cs` checks handwritten production calls to repository APIs on both native hosts and in BrowserSsh. Name literal `bool` and `bool?` flags (`Forward(host: true)`). For multiple `int` port parameters, name the argument unless its identifier or member already matches the parameter (`LocalPort: clientListenPort`). |
 
 The [AuthBridge duplication rule](https://github.com/VasiliyNovikov/AuthBridge/blob/e06413cd564f62da46bf656a0365dd679fac2763/duplication.cs) uses Roslyn with `WINDOWS` defined. Select platform-specific test files in the test project rather than hiding whole files behind `#if !WINDOWS`. Using directives, comments, and whitespace do not count; identifiers and literals must match exactly. Hidden directories and build/test outputs are skipped. Extract shared behavior rather than adding exclusions or raising the threshold.
 

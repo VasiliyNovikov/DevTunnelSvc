@@ -31,7 +31,7 @@ internal static class AppHandoff
                 try { broker.Add(app); }
                 catch { await app.DisposeAsync(); throw; }
             }
-            await ControlServer.WriteReplyAsync(pipe, new(true, "ready"), ct);
+            await ControlServer.WriteReplyAsync(pipe, new(Success: true, "ready"), ct);
             var start = new byte[1];
             await pipe.ReadExactlyAsync(start, ct);
             if (start[0] != 1) throw new InvalidDataException("The helper update was not committed.");

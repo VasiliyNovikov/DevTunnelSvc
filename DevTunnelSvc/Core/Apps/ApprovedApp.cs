@@ -18,7 +18,7 @@ internal sealed class ApprovedApp(AppGrant grant, IAppEndpoint endpoint, IDispos
         serving = AppEndpoint.RunSessionAsync(async () =>
         {
             using var control = await ConnectAsync(address, verify, ct).ConfigureAwait(false);
-            await ControlServer.WriteReplyAsync(control, new(true, endpoint.Fingerprint), ct);
+            await ControlServer.WriteReplyAsync(control, new(Success: true, endpoint.Fingerprint), ct);
             await ServeAsync(control, address, verify, report, ct);
         }, report);
     }

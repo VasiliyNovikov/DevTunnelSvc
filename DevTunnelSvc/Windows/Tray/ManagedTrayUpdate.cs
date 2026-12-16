@@ -13,14 +13,14 @@ internal static class ManagedTrayUpdate
             }
             catch (Exception ex)
             {
-                await TrayDialog.PromptAsync(new("DevTunnelSvc Update Error", AppLog.Detail(ex), true), null, ct);
+                await TrayDialog.PromptAsync(new("DevTunnelSvc Update Error", AppLog.Detail(ex), Scrollable: true), null, ct);
                 return tag is null ? 1 : 3;
             }
         });
 
     private static async Task FromCopyAsync(ManagedClientUpdate update, string tag, int pid, CancellationToken ct)
     {
-        var result = await update.FromCopyAsync(tag, true, pid,
+        var result = await update.FromCopyAsync(tag, force: true, pid,
             question => TrayDialog.PromptAsync(new(TrayUpdate.Caption, question), "Install", ct), ct);
         if (result.Length != 0) await TrayDialog.PromptAsync(new(TrayUpdate.Caption, result), null, ct);
     }

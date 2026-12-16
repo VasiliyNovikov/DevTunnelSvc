@@ -34,8 +34,8 @@ internal sealed class WindowsServiceMode(IWindowsModeHost host)
         });
         return new Command("service", "Enable, disable, or check Windows Service mode for this user.")
         {
-            Change("enable", "Run tunnels at boot under a private Windows Service account.", true),
-            Change("disable", "Remove the Windows Service and return to per-user startup.", false),
+            Change("enable", "Run tunnels at boot under a private Windows Service account.", enable: true),
+            Change("disable", "Remove the Windows Service and return to per-user startup.", enable: false),
             status
         };
     }

@@ -34,6 +34,6 @@ internal sealed class AutoUpdateFile(string directory)
         StateFile.EnsureDirectory(directory);
         if (!enabled) { File.Delete(path); return; }
         StateFile.RejectLink(path);
-        StateFile.WriteAtomically(path, JsonSerializer.SerializeToUtf8Bytes(new AutoUpdateSettings(1, true, attempted), AutoUpdateJson.Default.AutoUpdateSettings));
+        StateFile.WriteAtomically(path, JsonSerializer.SerializeToUtf8Bytes(new AutoUpdateSettings(1, Enabled: true, attempted), AutoUpdateJson.Default.AutoUpdateSettings));
     }
 }

@@ -41,8 +41,8 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         root.Subcommands.Add(RemoveMapping(host: true));
         root.Subcommands.Add(RemoveMapping(host: false));
         root.Subcommands.Add(WithName("delete", "tunnel"));
-        root.Subcommands.Add(Forward(true));
-        root.Subcommands.Add(Forward(false));
+        root.Subcommands.Add(Forward(host: true));
+        root.Subcommands.Add(Forward(host: false));
         root.Subcommands.Add(HostApp(program));
         AddLifetimeCommands(root);
         root.Subcommands.Add(Update());
@@ -76,7 +76,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     {
         var command = new Command("auto-update", "Manage automatic updates from stable releases.");
         command.Subcommands.Add(Action("status", (_, ct) => send(new(AutoUpdateConsent.Status), ct)));
-        command.Subcommands.Add(Action("enable", (_, ct) => AutoUpdateConsent.ChangeAsync(true, send,
+        command.Subcommands.Add(Action("enable", (_, ct) => AutoUpdateConsent.ChangeAsync(enable: true, send,
             (question, token) => AutoUpdateConsent.ConfirmAsync(input, output, question, token), ct)));
         command.Subcommands.Add(Action("disable", (_, ct) => send(new(AutoUpdateConsent.Disable), ct)));
         return command;
@@ -86,7 +86,8 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     {
         var pid = new Argument<int>("service-pid");
         var tag = WorkerTagOption();
-        var command = Action(AutoUpdates.Worker, (r, ct) => localActions.Update(new(false, true, r.GetValue(tag), r.GetRequiredValue(pid)), ct));
+        var command = Action(AutoUpdates.Worker, (r, ct) => localActions.Update(
+            new(CheckOnly: false, Force: true, WorkerTag: r.GetValue(tag), AutoServicePid: r.GetRequiredValue(pid)), ct));
         command.Hidden = true;
         command.Arguments.Add(pid);
         command.Options.Add(tag);
@@ -269,7 +270,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         mode.AcceptOnlyFromAmong("independent");
         var command = Action("host-app", (r, ct) =>
         {
-            var map = Mapping.Parse(true, r.GetRequiredValue(mapping));
+            var map = Mapping.Parse(host: true, r.GetRequiredValue(mapping));
             var app = HostedApp.FromCli(program);
             if (localActions.Elevation is { } elevation && r.GetValue(elevated)) return elevation.PublishAsync(map, app, send, ct);
             return send(new("host-app", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { App = app }, ct);

@@ -58,9 +58,9 @@ internal sealed class ManagedMaintenance(ManagedInstance instance, HttpClient ht
         {
             ValidateRequest(request);
             limit.CancelAfter(TimeSpan.FromMinutes(6));
-            reply = new(true, await ApplyAsync(installed, request, limit.Token));
+            reply = new(Success: true, await ApplyAsync(installed, request, limit.Token));
         }
-        catch (Exception ex) { log.Write($"Maintenance failed: {AppLog.ErrorCode(ex)}"); reply = new(false, AppLog.Detail(ex)); }
+        catch (Exception ex) { log.Write($"Maintenance failed: {AppLog.ErrorCode(ex)}"); reply = new(Success: false, AppLog.Detail(ex)); }
         await ControlServer.WriteReplyAsync(pipe, reply, ct);
     }
 
@@ -85,7 +85,7 @@ internal sealed class ManagedMaintenance(ManagedInstance instance, HttpClient ht
             () => UpdateHandoff.StartInstalledAsync(installed, ServiceLifetime.ExitCodeAsync, log.Write, ControlCommand, instance.Owner),
             log.Write, automatic ? request.ServicePid : null)
         { SelectedPid = request.ServicePid };
-        return await new ReleaseUpdate(http, flow).RunAsync(CliApplication.Version, target, false, ct, request.Tunnel);
+        return await new ReleaseUpdate(http, flow).RunAsync(CliApplication.Version, target, checkOnly: false, ct, request.Tunnel);
     }
 
     private static Process? PinWorker(Request request)

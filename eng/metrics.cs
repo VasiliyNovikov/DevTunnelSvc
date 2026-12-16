@@ -1,6 +1,7 @@
 #!/usr/bin/env dotnet
 #:property PublishAot=false
 #:include Repository.cs
+#:include ArgumentNames.cs
 #:package Microsoft.CodeAnalysis.AnalyzerUtilities
 #:package Microsoft.CodeAnalysis.CSharp.Workspaces
 #:package Microsoft.CodeAnalysis.Workspaces.MSBuild
@@ -18,7 +19,7 @@ var maxExecutableLines = Repository.Threshold("maxMethodExecutableLines");
 
 // Also enforce the four SDK analyzer thresholds when this check runs outside CI.
 using var workspace = MSBuildWorkspace.Create(new Dictionary<string, string> { ["Configuration"] = "Release" });
-foreach (var projectFile in Repository.Measured.Select(Repository.Project))
+foreach (var projectFile in Repository.Measured.Append("BrowserSsh").Select(Repository.Project))
 {
     if (workspace.CurrentSolution.Projects.Any(p => p.FilePath == projectFile)) continue;
     var build = await Process.RunAsync("dotnet", ["build", projectFile, "-c", "Release"]);
@@ -26,7 +27,8 @@ foreach (var projectFile in Repository.Measured.Select(Repository.Project))
     await workspace.OpenProjectAsync(projectFile);
 }
 var symbols = new List<CodeAnalysisMetricData>();
-foreach (var project in workspace.CurrentSolution.Projects) symbols.AddRange(await MeasureAsync(project));
+var ambiguous = new List<string>();
+foreach (var project in workspace.CurrentSolution.Projects) symbols.AddRange(await MeasureAsync(project, ambiguous));
 var failuresToLoad = workspace.Diagnostics.Where(d => d.Kind == WorkspaceDiagnosticKind.Failure).Select(d => d.Message).ToArray();
 if (failuresToLoad.Length != 0) throw new InvalidDataException(string.Join(Environment.NewLine, failuresToLoad));
 var types = symbols.Where(m => m.Symbol is INamedTypeSymbol)
@@ -41,9 +43,10 @@ Console.WriteLine($"Measured {types.Length} types and {methods.Length} methods. 
 var failures = methods.Where(m => m.SourceLines > maxSourceLines || m.ExecutableLines > maxExecutableLines).ToArray();
 foreach (var method in failures)
     Console.Error.WriteLine($"{method.Name}: {method.SourceLines}/{maxSourceLines} source lines, {method.ExecutableLines}/{maxExecutableLines} executable lines.");
-return failures.Length == 0 ? 0 : 1;
+foreach (var diagnostic in ambiguous) Console.Error.WriteLine(diagnostic);
+return failures.Length == 0 && ambiguous.Count == 0 ? 0 : 1;
 
-static async Task<CodeAnalysisMetricData[]> MeasureAsync(Project project)
+static async Task<CodeAnalysisMetricData[]> MeasureAsync(Project project, List<string> ambiguous)
 {
     var compilation = await project.GetCompilationAsync() ?? throw new InvalidDataException($"No compilation for {project.Name}.");
     var errors = compilation.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
@@ -53,10 +56,11 @@ static async Task<CodeAnalysisMetricData[]> MeasureAsync(Project project)
     var obj = Path.Combine(Path.GetDirectoryName(project.FilePath!)!, "obj") + Path.DirectorySeparatorChar;
     bool IsXamlOutput(SyntaxTree tree) => tree.FilePath.StartsWith(obj, StringComparison.OrdinalIgnoreCase) &&
         (tree.FilePath.EndsWith(".g.cs", StringComparison.Ordinal) || tree.FilePath.EndsWith(".g.i.cs", StringComparison.Ordinal));
+    var handwritten = compilation.SyntaxTrees.Where(t => sources.Contains(t.FilePath) && !IsXamlOutput(t) &&
+        compilation.Options.SyntaxTreeOptionsProvider?.IsGenerated(t, CancellationToken.None) != GeneratedKind.MarkedGenerated).ToHashSet();
+    foreach (var source in handwritten) ambiguous.AddRange(ArgumentNames.Check(compilation.GetSemanticModel(source)));
     var tree = await CodeAnalysisMetricData.ComputeAsync(new CodeMetricsAnalysisContext(compilation, CancellationToken.None));
-    return Walk(tree).Where(m => !m.Symbol.IsImplicitlyDeclared && m.Symbol.DeclaringSyntaxReferences.Any(r =>
-        sources.Contains(r.SyntaxTree.FilePath) && !IsXamlOutput(r.SyntaxTree) &&
-        compilation.Options.SyntaxTreeOptionsProvider?.IsGenerated(r.SyntaxTree, CancellationToken.None) != GeneratedKind.MarkedGenerated &&
+    return Walk(tree).Where(m => !m.Symbol.IsImplicitlyDeclared && m.Symbol.DeclaringSyntaxReferences.Any(r => handwritten.Contains(r.SyntaxTree) &&
         // A primary constructor's reported source span is the entire type.
         !(m.Symbol is IMethodSymbol && r.GetSyntax() is TypeDeclarationSyntax))).ToArray();
 }

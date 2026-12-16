@@ -45,12 +45,12 @@ internal static class ControlServer
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(50));
         Reply reply;
-        try { reply = new(true, await execute(request, deadline.Token)); }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { reply = new(false, "Tunnel operation timed out."); }
+        try { reply = new(Success: true, await execute(request, deadline.Token)); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { reply = new(Success: false, "Tunnel operation timed out."); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Return actionable errors at the IPC boundary, never serialize exceptions or request credentials.
-            reply = new(false, ErrorMessage(ex));
+            reply = new(Success: false, ErrorMessage(ex));
         }
         await WriteReplyAsync(pipe, reply, ct);
         return reply.Success && request.Command is "shutdown" or "shutdown-for-update" or AutoUpdates.Shutdown;
