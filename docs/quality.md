@@ -11,6 +11,7 @@ dotnet eng/test-duplication.cs
 dotnet eng/test-architecture.cs
 dotnet eng/test-arguments.cs
 dotnet eng/test-guard.cs
+dotnet eng/test-mutation.cs
 dotnet eng/test-mutation-feedback.cs
 dotnet eng/quality.cs mutation
 dotnet eng/mutation-feedback.cs origin/main
@@ -36,6 +37,12 @@ Edit [code-metrics-baseline.props](../code-metrics-baseline.props) to change num
 - **Argument names:** `DTS003` checks handwritten production calls to repository APIs. Name literal `bool` and `bool?` flags (`Forward(host: true)`). For multiple `int` port parameters name the argument unless its identifier or member already matches the parameter (`LocalPort: clientListenPort`).
 
 Inspect `artifacts/coverage/` for Cobertura XML and CRAP JSON, `artifacts/metrics/report.json` for symbol measurements, `artifacts/duplication/report.json` for copy locations and `artifacts/mutation/<component>/reports/` for Stryker HTML and JSON. GitHub Actions uploads Linux x64 reports as `code-quality` and `mutation`.
+
+## Parallel mutation runs
+
+`dotnet eng/quality.cs mutation` runs all measured components locally and checks the combined result. CI runs `dotnet eng/quality.cs mutation <component>` in separate Linux jobs for Core, Linux, RelayProtocol and Relay. Use separate checkouts for parallel runs: Stryker modifies the shared test build.
+
+The `mutation` job downloads the component reports from the same run into `artifacts/mutation/` and runs `dotnet eng/quality.cs mutation-check` without rerunning Stryker. All jobs must succeed and every measured component must supply both reports. The gate sums counts, not percentages. Timeouts count as detections but not as kills.
 
 ## Changed-line mutation feedback
 

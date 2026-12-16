@@ -6,9 +6,13 @@ using System.Globalization;
 using System.Text.Json;
 using System.Xml.Linq;
 
-if (args is not (["coverage"] or ["mutation"]))
+if (args is ["mutation-check"])
+    return CheckMutation();
+
+if (args is not (["coverage"] or ["mutation"]) &&
+    !(args is ["mutation", var target] && Repository.Measured.Contains(target)))
 {
-    Console.Error.WriteLine("Usage: dotnet eng/quality.cs <coverage|mutation>");
+    Console.Error.WriteLine("Usage: dotnet eng/quality.cs <coverage|mutation [component]|mutation-check>");
     return 2;
 }
 
@@ -17,7 +21,15 @@ var restore = Dotnet(root, "tool", "restore");
 if (restore != 0)
     return restore;
 
-return args[0] == "coverage" ? Coverage(root) : Mutation(root);
+if (args is ["coverage"]) return Coverage(root);
+if (args is ["mutation", var selected]) return Mutate(selected);
+
+foreach (var component in Repository.Measured)
+{
+    var result = Mutate(component);
+    if (result != 0) return result;
+}
+return CheckMutation();
 
 static int Coverage(string root)
 {
@@ -53,30 +65,51 @@ static int Coverage(string root)
     return 0;
 }
 
-static int Mutation(string root)
+static (int Detected, int Valid) MutationBaseline()
 {
-    var output = Path.Combine(root, "artifacts", "mutation");
-    var baselineValid = Repository.Threshold("validMutants");
-    var baselineDetected = Repository.Threshold("detectedMutants", baselineValid);
+    var valid = Repository.Threshold("validMutants");
+    return (Repository.Threshold("detectedMutants", valid), valid);
+}
+
+static int Mutate(string component)
+{
+    var (baselineDetected, baselineValid) = MutationBaseline();
     // Stryker accepts only whole percentages and requires high >= low >= break.
     var percent = 100L * baselineDetected / baselineValid;
     var floor = percent.ToString(CultureInfo.InvariantCulture);
     var high = Math.Max(percent, Repository.Threshold("mutationReportHigh", 100)).ToString(CultureInfo.InvariantCulture);
+    var directory = Path.Combine(Repository.MutationOutput, component);
+    var json = Repository.MutationReport(component);
+    Directory.CreateDirectory(Path.GetDirectoryName(json)!);
+    File.Delete(json);
+    File.Delete(Path.ChangeExtension(json, "html"));
+
+    // Only the combined counts determine whether the score passes.
+    var process = new ProcessStartInfo("dotnet", ["tool", "run", "dotnet-stryker", "--",
+        "--skip-version-check", "--project", Path.GetFileName(Repository.Project(component)), "--output", directory,
+        "--break-at", "0", "--threshold-low", floor, "--threshold-high", high])
+    {
+        WorkingDirectory = Path.Combine(Repository.Root, "DevTunnelSvc.Tests")
+    };
+    if (component == "Relay")
+    {
+        // Stryker's Roslyn host can't load the SDK's newer Razor generator. Compile views
+        // separately, without waiting for the Razor server's idle timeout during analysis.
+        process.Environment["UseRazorSourceGenerator"] = "false";
+        process.Environment["UseRazorBuildServer"] = "false";
+    }
+    return Process.Run(process).ExitCode;
+}
+
+static int CheckMutation()
+{
+    var (baselineDetected, baselineValid) = MutationBaseline();
     int detected = 0, valid = 0;
     foreach (var component in Repository.Measured)
     {
-        var directory = Path.Combine(output, component);
-        var json = Path.Combine(directory, "reports", "mutation-report.json");
-        var html = Path.ChangeExtension(json, "html");
-        Directory.CreateDirectory(Path.GetDirectoryName(json)!);
-        File.Delete(json);
-        File.Delete(html);
-        // The baseline applies to the combined production code, not to independently rounded scores.
-        var tests = Dotnet(Path.Combine(root, "DevTunnelSvc.Tests"), "tool", "run", "dotnet-stryker", "--",
-            "--skip-version-check", "--project", Path.GetFileName(Repository.Project(component)), "--output", directory,
-            "--break-at", "0", "--threshold-low", floor, "--threshold-high", high);
-        if (tests != 0) return tests;
-        if (new FileInfo(html).Length == 0) throw new InvalidDataException($"Empty mutation report for {component}.");
+        var json = Repository.MutationReport(component);
+        if (new FileInfo(Path.ChangeExtension(json, "html")).Length == 0)
+            throw new InvalidDataException($"Empty mutation report for {component}.");
         var counts = CountMutants(json);
         detected += counts.Detected;
         valid += counts.Valid;
@@ -115,12 +148,5 @@ static (int Detected, int Valid) CountMutants(string json)
     return (detected, valid);
 }
 
-static int Dotnet(string directory, params string[] arguments)
-{
-    var process = new ProcessStartInfo("dotnet", arguments) { WorkingDirectory = directory };
-    // Stryker's Roslyn host can't load the SDK's newer Razor generator. Let the
-    // SDK compile the views separately so requests still reach the mutated handlers.
-    if (arguments.Contains("DevTunnelSvc.Relay.csproj"))
-        process.Environment["UseRazorSourceGenerator"] = "false";
-    return Process.Run(process).ExitCode;
-}
+static int Dotnet(string directory, params string[] arguments) =>
+    Process.Run(new ProcessStartInfo("dotnet", arguments) { WorkingDirectory = directory }).ExitCode;

@@ -11,8 +11,7 @@ if (args.Length > 1)
     return 2;
 }
 
-var directory = Path.Combine(Repository.Root, "artifacts", "mutation");
-var output = Path.Combine(directory, "changed-lines.json");
+var output = Path.Combine(Repository.MutationOutput, "changed-lines.json");
 File.Delete(output);
 var changes = GitChanges.ForRun(args.SingleOrDefault());
 var changed = changes.Files.Where(path => path.StartsWith("DevTunnelSvc/", StringComparison.Ordinal) && path.EndsWith(".cs", StringComparison.Ordinal))
@@ -20,8 +19,7 @@ var changed = changes.Files.Where(path => path.StartsWith("DevTunnelSvc/", Strin
 var findings = new List<MutationFinding>();
 foreach (var component in Repository.Measured)
 {
-    var path = Path.Combine(directory, component, "reports", "mutation-report.json");
-    using var report = JsonDocument.Parse(File.ReadAllBytes(path));
+    using var report = JsonDocument.Parse(File.ReadAllBytes(Repository.MutationReport(component)));
     findings.AddRange(MutationFeedback.Find(report.RootElement, component, changed, file => GitChanges.Git("show", $"HEAD:{file}")));
 }
 var ordered = findings.OrderBy(f => f.File, StringComparer.Ordinal).ThenBy(f => f.Line).ThenBy(f => f.Id, StringComparer.Ordinal).ToArray();

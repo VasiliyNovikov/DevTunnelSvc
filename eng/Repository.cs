@@ -14,6 +14,8 @@ internal static class Repository
     internal static IEnumerable<string> Components => ["Core", "Linux", "Windows", "RelayProtocol", "Relay"];
     internal static IEnumerable<string> Measured => Components.Where(c => c is not ("Linux" or "Windows") || c == NativeHost);
     internal static string Project(string component) => Path.Combine(Source, component, $"DevTunnelSvc.{component}.csproj");
+    internal static string MutationOutput => Path.Combine(Root, "artifacts", "mutation");
+    internal static string MutationReport(string component) => Path.Combine(MutationOutput, component, "reports", "mutation-report.json");
 
     internal static int Threshold(string name, int max = int.MaxValue)
     {

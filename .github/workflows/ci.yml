@@ -111,6 +111,7 @@ jobs:
         with:
           dotnet-version: '11.0.x'
       - run: dotnet eng/test-guard.cs
+      - run: dotnet eng/test-mutation.cs
       - run: dotnet eng/test-mutation-feedback.cs
       - id: guard
         run: dotnet eng/guard.cs
@@ -127,10 +128,33 @@ jobs:
             dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter "FullyQualifiedName~$test" -- RunConfiguration.TreatNoTestsAsError=true
           done
 
-  mutation:
+  mutation-tests:
+    name: Mutation (${{ matrix.component }})
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [Core, Linux, RelayProtocol, Relay]
     runs-on: ubuntu-24.04
-    # Hosted runs need about 50 minutes for Core and another 30+ for Relay before reporting.
     timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - *ssh-fixture
+      - name: Run mutation tests
+        run: dotnet eng/quality.cs mutation ${{ matrix.component }}
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: mutation-${{ matrix.component }}
+          path: artifacts/mutation/*/reports/
+          if-no-files-found: error
+
+  mutation:
+    needs: mutation-tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
@@ -138,9 +162,18 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
-      - *ssh-fixture
-      - name: Run mutation tests
-        run: dotnet eng/quality.cs mutation
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: mutation-*
+          merge-multiple: true
+          path: artifacts/mutation
+      - name: Check the combined mutation score
+        run: |
+          if [[ "${{ needs.mutation-tests.result }}" != "success" ]]; then
+            echo "::error::Not all mutation jobs succeeded."
+            exit 1
+          fi
+          dotnet eng/quality.cs mutation-check
       - name: Annotate survivors and uncovered mutants on changed lines
         if: ${{ !cancelled() }}
         run: dotnet eng/mutation-feedback.cs
