@@ -53,6 +53,8 @@ Open a new shell and try `devtunnelsvc auto-update en<Tab>`. Suggestions come fr
 
 **Both machines:** replace the example URL with the HTTPS origin of a relay you trust. `server add` starts GitHub sign-in. Approve the relay OAuth App with the same account on both machines.
 
+If you still have v0.1.45, use the [named syntax](#multiple-relays) printed by the installer (`server add azure https://relay.example.net`, `host relay/azure/web:8080:3000`, `connect relay/azure/web:8080:5000`). Short names require the relay-only release.
+
 ```shell
 devtunnelsvc server add https://relay.example.net
 ```

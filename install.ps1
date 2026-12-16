@@ -107,7 +107,8 @@
     switch -CaseSensitive ($status[0]) {
         'Service running; signed in.'  { }
         'Service running; signed out.' {
-            Write-Output "Register a trusted relay with 'devtunnelsvc server add https://HOST' or sign in to the default with 'devtunnelsvc login'."
+            # The explicit relay name also works on releases that predate default selection.
+            Write-Output "Register a trusted relay with 'devtunnelsvc server add NAME https://HOST' or sign in again with 'devtunnelsvc login --server NAME'."
         }
         default { throw 'Unexpected service status. Run devtunnelsvc status to inspect it.' }
     }

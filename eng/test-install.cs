@@ -82,7 +82,7 @@ static async Task TestInstallAsync(DirectoryInfo fixture, string installer, stri
     var asset = windows ? $"devtunnelsvc-win-{fixture.Name}.zip" : $"devtunnelsvc-linux-{fixture.Name}";
     WriteMetadata(root, payload, asset);
     var host = InstallerHost(root, home, tools);
-    Task Install(string? error = null) => RunAsync(host, installer, error);
+    Task<string> Install(string? error = null) => RunAsync(host, installer, error);
 
     if (!windows)
     {
@@ -93,11 +93,19 @@ static async Task TestInstallAsync(DirectoryInfo fixture, string installer, stri
         if (File.Exists(target)) throw new InvalidDataException("Installed the CLI despite the lingering policy denial.");
         File.Delete(denied);
     }
-    await Install();
+    // The script from main can still be installing the last CLI without a default relay.
+    WriteMetadata(root, payload, asset, version: "0.1.45");
+    var help = await Install();
+    if (!help.Contains("devtunnelsvc server add NAME https://HOST", StringComparison.Ordinal) ||
+        !help.Contains("devtunnelsvc login --server NAME", StringComparison.Ordinal))
+        throw new InvalidDataException("The installer must show relay commands accepted by the previous release.");
     string[] linger = windows ? [] : ["enable-linger"];
     ExpectCalls(root, ["--version", .. linger, "install", "start"]);
+    WriteMetadata(root, payload, asset);
     if (HashFile(cli) != HashFile(target)) throw new InvalidDataException("Installed the wrong CLI.");
     if (OperatingSystem.IsLinux()) File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    await Install();
+    ExpectCalls(root, "--version", "install", "start");
     File.WriteAllText(Path.Combine(root, "signed"), "existing relay");
     await Install();
     ExpectCalls(root, "--version", "install", "start");
@@ -230,7 +238,7 @@ static void ExpectNoInstall(string root, string target)
     if (File.Exists(target)) throw new InvalidDataException("Installed an invalid release.");
 }
 
-static async Task RunAsync(ProcessStartInfo info, string? inputFile = null, string? expectedError = null)
+static async Task<string> RunAsync(ProcessStartInfo info, string? inputFile = null, string? expectedError = null)
 {
     info.UseShellExecute = false;
     info.CreateNoWindow = true;
@@ -253,6 +261,7 @@ static async Task RunAsync(ProcessStartInfo info, string? inputFile = null, stri
         var text = output + error;
         if (expectedError is null ? status.ExitCode != 0 : status.ExitCode == 0 || !text.Contains(expectedError, StringComparison.Ordinal))
             throw new InvalidOperationException($"{info.FileName} exited with {status.ExitCode}, expected {expectedError ?? "success"}: {text}");
+        return output;
     }
     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException)
     {
