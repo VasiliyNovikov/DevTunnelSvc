@@ -41,7 +41,7 @@ jobs:
       - name: Check the standalone browser project and architecture gate fixtures
         if: matrix.rid == 'linux-x64'
         run: |
-          dotnet msbuild DevTunnelSvc/BrowserSsh/DevTunnelSvc.BrowserSsh.csproj -t:ValidateArchitecture -p:Configuration=Release
+          dotnet build DevTunnelSvc/BrowserSsh/DevTunnelSvc.BrowserSsh.csproj -c Release
           dotnet eng/test-architecture.cs
       - name: Run Release tests
         if: matrix.rid != 'linux-x64'
@@ -110,12 +110,12 @@ jobs:
       - id: guard
         run: dotnet eng/guard.cs
       - uses: actions/setup-go@v6
-        if: steps.guard.outputs.viewers == 'true'
+        if: ${{ !cancelled() && steps.guard.outputs.viewers == 'true' }}
         with:
           go-version: '1.26.8'
           cache-dependency-path: DevTunnelSvc/Relay/BrowserSsh/go.sum
       - name: Exercise both SSH clients and preview without deploying
-        if: steps.guard.outputs.viewers == 'true'
+        if: ${{ !cancelled() && steps.guard.outputs.viewers == 'true' }}
         shell: bash
         run: |
           if [ ! -x /usr/sbin/sshd ]; then sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends openssh-server; fi

@@ -5,9 +5,9 @@
 #:include QualityPolicy.cs
 using System.Xml.Linq;
 
-var added = GitChanges.Parse("--- a/a.cs\n+++ b/a.cs\n@@ -1 +1 @@\n-old\n+new\n@@ -7,0 +8,2 @@\n+++i;\n+last\n").ToArray();
-if (!added.SequenceEqual([(1, "new"), (8, "++i;"), (9, "last")]))
-    throw new InvalidDataException("Changed lines must use the destination's coordinates and exclude diff headers.");
+var lines = GitChanges.Parse("--- a/a.cs\n+++ b/a.cs\n@@ -1 +1 @@\n-old\n+new\n@@ -7,0 +8,2 @@\n+++i;\n+last\n").ToArray();
+if (!lines.SequenceEqual([new GitChanges.ChangedLine(1, "old", Removed: true), new(1, "new"), new(8, "++i;"), new(9, "last")]))
+    throw new InvalidDataException("Use original coordinates for deletions, destination coordinates for additions and exclude diff headers.");
 
 var baseline = XElement.Load(Path.Combine(Repository.Root, Repository.BaselineFile));
 var proposed = new XElement(baseline);
@@ -24,11 +24,17 @@ foreach (var (file, line) in new[]
 {
     ("test.cs", "[Ignore(\"waiting\")]"), ("sample.cs", "#pragma warning disable CA1502"),
     ("x.cs", "[ExcludeFromCodeCoverage]"), ("code.cs", "// Stryker disable once all"),
+    ("test.cs", "Assert.Inconclusive(\"flaky\");"), ("sample.cs", "/* Stryker disable all */"),
+    (".globalconfig", "dotnet_diagnostic.CA1502.severity = suggestion"),
     (".editorconfig", "dotnet_diagnostic.CA2016.severity = none"), ("x.props", "<NoWarn>CS1000</NoWarn>"),
     ("app.csproj", "<ExcludeByFile>foo</ExcludeByFile>"), ("stryker-config.json", "\"ignore-methods\": []")
 })
     if (!QualityPolicy.Inspect(file) || QualityPolicy.Risk(file, line) is null)
         throw new InvalidDataException($"Missed a quality exception in {file}: {line}");
+if (QualityPolicy.Risk("build.props", "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>", removed: true) is null ||
+    QualityPolicy.Risk("tests.csproj", "<ThresholdType>line,branch</ThresholdType>", removed: true) is null ||
+    QualityPolicy.Risk(".globalconfig", "dotnet_diagnostic.CA1506.severity = warning", removed: true) is null)
+    throw new InvalidDataException("Removing an enabled gate must be reported.");
 if (QualityPolicy.Risk("test.cs", "// [Ignore] is not permitted") != null ||
     QualityPolicy.Risk("example.cs", "var example = \"// Stryker disable once all\";") != null ||
     !QualityPolicy.AffectsViewers("DevTunnelSvc/BrowserSsh/Terminal.cs") || QualityPolicy.AffectsViewers("README.md"))

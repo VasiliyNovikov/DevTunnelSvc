@@ -11,7 +11,6 @@ using Microsoft.CodeAnalysis.CodeMetrics;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.MSBuild;
 
-var projectFiles = new[] { Repository.Project(Repository.NativeHost), Repository.Project("Relay") };
 var report = Repository.ReportPath("metrics");
 File.Delete(report);
 var maxSourceLines = Repository.Threshold("maxMethodSourceLines");
@@ -19,8 +18,9 @@ var maxExecutableLines = Repository.Threshold("maxMethodExecutableLines");
 
 // Also enforce the four SDK analyzer thresholds when this check runs outside CI.
 using var workspace = MSBuildWorkspace.Create(new Dictionary<string, string> { ["Configuration"] = "Release" });
-foreach (var projectFile in projectFiles)
+foreach (var projectFile in Repository.Measured.Select(Repository.Project))
 {
+    if (workspace.CurrentSolution.Projects.Any(p => p.FilePath == projectFile)) continue;
     var build = await Process.RunAsync("dotnet", ["build", projectFile, "-c", "Release"]);
     if (build.ExitCode != 0) return build.ExitCode;
     await workspace.OpenProjectAsync(projectFile);

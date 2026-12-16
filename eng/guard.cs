@@ -11,36 +11,51 @@ if (args.Length > 1)
     return 2;
 }
 
-var changes = new GitChanges(args.SingleOrDefault() ?? Environment.GetEnvironmentVariable("QUALITY_BASE"));
-var reasons = GitChanges.Git("log", "--format=%(trailers:key=Quality-Exception,valueonly)", $"{changes.Base}..HEAD");
-var failures = 0;
-CheckProjects();
-foreach (var file in changes.Files)
-{
-    if (file == Repository.BaselineFile)
-    {
-        var before = XElement.Parse(GitChanges.Git("show", $"{changes.Base}:{file}"));
-        var after = XElement.Parse(GitChanges.Git("show", $"HEAD:{file}"));
-        foreach (var gate in QualityPolicy.Relaxed(before, after)) Flag($"{file}:{gate}", "weaker threshold");
-    }
-    if (!QualityPolicy.Inspect(file)) continue;
-    foreach (var (number, text) in changes.AddedLines(file))
-        if (QualityPolicy.Risk(file, text) is { } risk) Flag($"{file}:{number}", risk);
-}
+var revision = args.SingleOrDefault() ?? (Environment.GetEnvironmentVariable("GITHUB_REF_TYPE") == "tag"
+    ? GitChanges.ReleaseBase() : Environment.GetEnvironmentVariable("QUALITY_BASE"));
+var changes = new GitChanges(revision);
 var viewers = changes.Files.Any(QualityPolicy.AffectsViewers);
 Console.WriteLine($"Compared HEAD with {changes.Base}. Browser verification required: {viewers}.");
 if (viewers && Environment.GetEnvironmentVariable("GITHUB_OUTPUT") is { Length: > 0 } output)
     File.AppendAllText(output, "viewers=true\n");
+
+const string trailers = "--format=%(trailers:key=Quality-Exception,valueonly)";
+var range = $"{changes.Base}..HEAD";
+var corrections = GitChanges.Git("log", trailers, range);
+var failures = 0;
+CheckProjects();
+foreach (var sha in GitChanges.Git("rev-list", "--first-parent", range).Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+{
+    var commit = new GitChanges(sha + "^", sha);
+    var reasons = GitChanges.Git("show", "--no-patch", trailers, sha);
+    foreach (var (key, risk) in Exceptions(commit))
+    {
+        var justified = HasReason(reasons, key) || HasReason(corrections, $"{sha}:{key}");
+        Console.Error.WriteLine($"{sha}:{key}: {risk}. " + (justified ? "Review the Quality-Exception justification."
+            : $"Justify in a follow-up commit trailer: Quality-Exception: {sha}:{key} <reason>"));
+        if (!justified) failures++;
+    }
+}
 return failures == 0 ? 0 : 1;
 
-void Flag(string key, string risk)
+static bool HasReason(string trailers, string key) => trailers.Split('\n').Any(line =>
+    line.StartsWith(key + " ", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(line[(key.Length + 1)..]));
+
+static IEnumerable<(string Key, string Risk)> Exceptions(GitChanges commit)
 {
-    var prefix = key + " ";
-    var justified = reasons.Split('\n').Any(line =>
-        line.StartsWith(prefix, StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(line[prefix.Length..]));
-    Console.Error.WriteLine($"{key}: {risk}. " + (justified ? "Review the Quality-Exception justification."
-        : $"Restore the gate or add a commit trailer: Quality-Exception: {key} <reason>"));
-    if (!justified) failures++;
+    foreach (var file in commit.Files)
+    {
+        if (file == Repository.BaselineFile)
+        {
+            var before = XElement.Parse(GitChanges.Git("show", $"{commit.Base}:{file}"));
+            var after = XElement.Parse(GitChanges.Git("show", $"{commit.Head}:{file}"));
+            foreach (var gate in QualityPolicy.Relaxed(before, after)) yield return ($"{file}:{gate}", "weaker threshold");
+        }
+        if (!QualityPolicy.Inspect(file)) continue;
+        foreach (var line in commit.Lines(file))
+            if (QualityPolicy.Risk(file, line.Text, line.Removed) is { } risk)
+                yield return ($"{file}:{(line.Removed ? "old-" : "")}{line.Number}", risk);
+    }
 }
 
 static void CheckProjects()
