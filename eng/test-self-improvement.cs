@@ -1,10 +1,18 @@
 #!/usr/bin/env dotnet
 #:property PublishAot=false
+#:property CopilotSkipCliDownload=true
+#:package Microsoft.Copilot.SDK
 #:include Repository.cs
 #:include GitChanges.cs
 #:include FixtureFiles.cs
 #:include ImprovementGit.cs
+#:include ImprovementModels.cs
 #:include ImprovementAgent.cs
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.Copilot.Rpc;
+
+_ = new ModelProfiles(File.ReadAllText(Path.Combine(Repository.Root, ModelProfiles.FileName)));
 
 const string success = "\n{\"type\":\"result\",\"exitCode\":0}";
 const string review = """
@@ -114,8 +122,116 @@ try
     var binary = controller.Worktree(PathIn("binary"), final);
     File.WriteAllBytes(Path.Combine(binary.Root, "README.md"), [0, 1, 2]);
     Reject<InvalidDataException>(() => binary.Commit(final, "Not reviewable as text"));
+
+    CheckModels(controller.Worktree(PathIn("models"), final), scratch.FullName);
 }
 finally { FixtureFiles.DeleteGitFixture(scratch); }
+
+static void CheckModels(ImprovementGit tree, string scratch)
+{
+    const string initial = """
+        {
+          "implement": {"model":"gpt-6.9-astra","reasoningEffort":"max","longContext":true},
+          "review": {"model":"claude-opus-5.5","reasoningEffort":"max","longContext":true},
+          "report": {"model":"gpt-4-report","reasoningEffort":"high","longContext":false},
+          "resolve": {"model":"gpt-5-merge","reasoningEffort":"max","longContext":true}
+        }
+        """;
+    Directory.CreateDirectory(Path.Combine(tree.Root, "eng"));
+    var path = Path.Combine(tree.Root, ModelProfiles.FileName);
+    File.WriteAllText(path, initial);
+    File.WriteAllText(Path.Combine(tree.Root, ".gitignore"), "/artifacts/\n");
+    tree.Git("add", "-A");
+    tree.Git("commit", "-m", "Configure roles");
+    var parent = tree.Head;
+    var baseline = tree.Profiles(parent);
+    Reject<InvalidDataException>(() => _ = new ModelProfiles(initial.Replace("claude-opus-5.5", "gpt-6.9-astra")));
+    Reject<InvalidDataException>(() => _ = new ModelProfiles(initial.Replace("\"resolve\"", "\"extra\"")));
+    Reject<JsonException>(() => _ = new ModelProfiles(initial.Replace("\"report\":", "\"report\":null,\"report\":")));
+
+    var catalog = new ModelCatalog([
+        Listing("gpt-4-report"), Listing("gpt-5-merge"), Listing("gpt-6.9-astra"), Listing("gpt-6.10-astra", "Azure OpenAI"),
+        Listing("gpt-7-astra", enabled: false), Listing("gpt-8-astra", max: false), Listing("gpt-9-astra", longContext: false),
+        Listing("gpt-10-astra", "Anthropic"), Listing("gpt-8-other"), Listing("gpt-11-other"), Listing("claude-opus-5.5", "Anthropic"),
+        new Model
+        {
+            Id = "claude-opus-6", Name = "New Opus", Vendor = "Anthropic", SupportedReasoningEfforts = ["max"],
+            Billing = new() { TokenPrices = new() { LongContext = new() } }
+        }
+    ]);
+    var summary = Path.Combine(scratch, "summary");
+    ImprovementAgent Agent(Func<ProcessStartInfo, string> run) => new(tree, summary, baseline, catalog, run);
+    var report = Agent(start => Reply(start, "gpt-4-report", "NO_CHANGE", readOnly: true, effort: "high", context: "default"));
+    if (report.Audit(reportOnly: true, revision: false) || tree.Git("status", "--porcelain").Length != 0)
+        throw new InvalidDataException("Report mode must not apply model upgrades.");
+    var implement = Agent(start => Reply(start, "gpt-6.9-astra", "NO_CHANGE", readOnly: false));
+    if (!implement.Audit(reportOnly: false, revision: false) || !tree.Commit(parent, "Models only"))
+        throw new InvalidDataException("A model-only upgrade must reach review even without product changes.");
+    var candidate = tree.Profiles(tree.Head);
+    if (candidate[Role.Implement].Model != "gpt-6.10-astra" || candidate[Role.Review].Model != "claude-opus-6" ||
+        candidate[Role.Report] != baseline[Role.Report] || candidate.Upgrade(catalog, null) != File.ReadAllText(path))
+        throw new InvalidDataException("Choose the newest eligible release numerically within each family, without churn.");
+    var reviewer = Agent(start => Reply(start, "claude-opus-5.5", "APPROVED", readOnly: true));
+    var resolver = Agent(start => Reply(start, "gpt-5-merge", "RESOLVED", readOnly: false));
+    if (!reviewer.Review(Path.Combine(scratch, "feedback")) || !resolver.Resolve(["README.md"]))
+        throw new InvalidDataException("A candidate must not select its own agents.");
+
+    CheckNominations(tree, scratch, catalog);
+    Reject<InvalidDataException>(() => candidate.VerifyUpgrade(baseline));
+    Reject<InvalidDataException>(() => baseline.VerifyUpgrade(new ModelProfiles(initial.Replace("\"max\"", "\"low\""))));
+    var reviewed = tree.Head;
+    File.Delete(path);
+    Reject<InvalidDataException>(() => tree.Commit(reviewed, "Remove model policy"));
+}
+
+static void CheckNominations(ImprovementGit tree, string scratch, ModelCatalog catalog)
+{
+    const string choice = """{"implement":{"model":"gpt-11-other","evidence":"Catalog designates a stronger successor."}}""";
+    var parent = tree.Head;
+    var baseline = tree.Profiles(parent);
+    foreach (var invalid in new[] { "claude-opus-6", "gpt-7-astra", "gpt-12-unknown", "gpt-6.9-astra", "gpt-8-other" })
+        Reject<InvalidDataException>(() => baseline.Upgrade(catalog, choice.Replace("gpt-11-other", invalid)));
+    Reject<InvalidDataException>(() => baseline.Upgrade(catalog, choice.Replace("Catalog designates a stronger successor.", "")));
+
+    var summary = Path.Combine(scratch, "nominations");
+    var proposer = new ImprovementAgent(tree, summary, baseline, catalog, start =>
+    {
+        if (!start.ArgumentList.Contains($"--allow-tool=write({ModelProfiles.Choices})"))
+            throw new InvalidDataException("The implementer must be able to submit a model nomination.");
+        File.WriteAllText(Path.Combine(tree.Root, ModelProfiles.Choices), choice);
+        return Reply(start, "gpt-6.10-astra", "READY", readOnly: false);
+    });
+    if (!proposer.Audit(reportOnly: false, revision: false) || !tree.Commit(parent, "Family switch"))
+        throw new InvalidDataException("Missing model nomination.");
+    var cross = tree.Profiles(tree.Head);
+    if (cross[Role.Implement].Model != "gpt-11-other" || cross[Role.Review] != baseline[Role.Review])
+        throw new InvalidDataException("A justified family choice applies only to its nominated role.");
+
+    var retry = tree.Worktree(Path.Combine(scratch, "withdraw"), parent);
+    retry.Git("cherry-pick", "--no-commit", tree.Head);
+    var revision = new ImprovementAgent(retry, summary, baseline, catalog,
+        start => Reply(start, "gpt-6.10-astra", "NO_CHANGE", readOnly: false));
+    if (!revision.Audit(reportOnly: false, revision: true) || retry.Commit(parent, "Withdraw"))
+        throw new InvalidDataException("Dropping a disputed nomination must restore the existing family without an empty commit.");
+}
+
+static Model Listing(string id, string vendor = "OpenAI", bool enabled = true, bool max = true, bool longContext = true) => new()
+{
+    Id = id, Name = id, Vendor = vendor,
+    Policy = new() { State = enabled ? ModelPolicyState.Enabled : ModelPolicyState.Disabled },
+    SupportedReasoningEfforts = max ? ["high", "max"] : ["high"],
+    SupportedContextTiers = longContext ? ["long_context"] : ["default"]
+};
+
+static string Reply(ProcessStartInfo start, string model, string text, bool readOnly, string effort = "max", string context = "long_context")
+{
+    var args = start.ArgumentList;
+    string Option(string key) => args[args.IndexOf(key) + 1];
+    if (Option("--model") != model || Option("--reasoning-effort") != effort || Option("--context") != context ||
+        args.Contains("--deny-tool=write") != readOnly || args.Contains("--deny-tool=shell") != readOnly)
+        throw new InvalidDataException("Wrong role profile or tool permissions.");
+    return JsonSerializer.Serialize(new { type = "assistant.message", data = new { content = text } }) + success;
+}
 
 static void Reject<T>(Action action) where T : Exception
 {

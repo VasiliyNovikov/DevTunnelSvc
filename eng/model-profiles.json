@@ -1,0 +1,22 @@
+{
+  "implement": {
+    "model": "gpt-6.3-astra",
+    "reasoningEffort": "max",
+    "longContext": true
+  },
+  "review": {
+    "model": "claude-opus-5.5",
+    "reasoningEffort": "max",
+    "longContext": true
+  },
+  "report": {
+    "model": "gpt-6.3-astra",
+    "reasoningEffort": "max",
+    "longContext": true
+  },
+  "resolve": {
+    "model": "gpt-6.3-astra",
+    "reasoningEffort": "max",
+    "longContext": true
+  }
+}

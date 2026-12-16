@@ -58,6 +58,8 @@ Keep tests isolated and safe to run concurrently. Use temporary state, unique pi
 
 ## Mandatory agent review
 
+For automated Self-improvement, follow the [role and model upgrade policy](docs/quality.md#model-profiles). Never use a proposed profile to review its own promotion.
+
 After implementing any change, including documentation or configuration, the root agent must automatically start an independent review. Do not wait for a user request.
 
 1. Select the most capable available model from a different vendor than the root agent's (for example, Anthropic for an OpenAI root agent or vice versa). Choose reasoning effort and context length based on the complexity of the changes, favoring higher effort and longer context.

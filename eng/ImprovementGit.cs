@@ -7,6 +7,20 @@ internal sealed class ImprovementGit(string root)
 
     internal string Git(params string[] args) => GitChanges.Git(["-C", Root, .. args]);
 
+    internal ModelProfiles Profiles(string revision) => new(Git("show", $"{revision}:{ModelProfiles.FileName}"));
+
+    internal bool UpdateProfiles(ModelProfiles baseline, ModelCatalog catalog)
+    {
+        if (Git("diff", "--name-only", "--", ModelProfiles.FileName).Length != 0)
+            throw new InvalidDataException("Only the controller may write model profiles.");
+        var choices = Path.Combine(Root, ModelProfiles.Choices);
+        var updated = baseline.Upgrade(catalog, File.Exists(choices) ? File.ReadAllText(choices) : null);
+        var path = Path.Combine(Root, ModelProfiles.FileName);
+        if (File.ReadAllText(path) == updated) return false;
+        File.WriteAllText(path, updated);
+        return true;
+    }
+
     internal ImprovementGit Worktree(string path, string commit)
     {
         Git("worktree", "add", "--detach", path, commit);
@@ -59,9 +73,14 @@ internal sealed class ImprovementGit(string root)
         for (var i = 0; i < changes.Length - 1; i += 2)
         {
             var modes = changes[i].Split(' ');
+            if (changes[i + 1] == ModelProfiles.FileName && modes[0] == ":100644" && modes[1] == "100644")
+            {
+                Profiles(parent).VerifyUpgrade(Profiles(candidate));
+                continue;
+            }
             if (modes[0] is not (":000000" or ":100644") || modes[1] is not ("000000" or "100644") ||
                 !Editable(changes[i + 1]))
-                throw new InvalidDataException("Automatic changes are limited to ordinary source, test and documentation files.");
+                throw new InvalidDataException("Automatic changes are limited to ordinary source, tests, documentation and model upgrades.");
         }
         Git("diff", "--check", parent, candidate);
     }

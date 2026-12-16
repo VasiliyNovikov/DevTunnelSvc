@@ -1,8 +1,11 @@
 #!/usr/bin/env dotnet
 #:property PublishAot=false
+#:property CopilotSkipCliDownload=true
+#:package Microsoft.Copilot.SDK
 #:include Repository.cs
 #:include GitChanges.cs
 #:include ImprovementGit.cs
+#:include ImprovementModels.cs
 #:include ImprovementAgent.cs
 using System.Diagnostics;
 using System.Globalization;
@@ -16,10 +19,13 @@ if (Required("GITHUB_REF") != "refs/heads/main" || main.Head != parent)
 var temp = Required("RUNNER_TEMP");
 var tree = Path.Combine(temp, "improvement");
 var summary = Required("GITHUB_STEP_SUMMARY");
+// A proposal cannot select its own reviewer, revision writer or conflict resolver.
+var profiles = main.Profiles(parent);
 
 if (args is ["propose"])
 {
-    var proposal = Required("GITHUB_EVENT_NAME") == "repository_dispatch" ? Resume() : Audit();
+    var models = await ModelCatalog.DiscoverAsync(Required("GITHUB_TOKEN"), temp);
+    var proposal = Required("GITHUB_EVENT_NAME") == "repository_dispatch" ? Resume(models) : Audit(models);
     if (proposal is not null && proposal.Head != parent)
         Output("candidate", proposal.Save(parent, Path.Combine(temp, "candidate.bundle")));
     else File.AppendAllText(summary, "No changes to publish.\n");
@@ -36,7 +42,8 @@ switch (args)
             throw new InvalidDataException("Validation needs a clean checkout of the proposed commit.");
         break;
     case ["review"]:
-        var reviewer = new ImprovementAgent(main.Worktree(tree, candidate), summary);
+        var reviewer = new ImprovementAgent(main.Worktree(tree, candidate), summary, profiles,
+            await ModelCatalog.DiscoverAsync(Required("GITHUB_TOKEN"), temp), Copilot);
         var approved = reviewer.Review(Path.Combine(temp, "findings.txt"));
         // Don't spend the full mutation run on a commit that is already stale after the audit.
         if (!approved) Output("decision", "revise");
@@ -49,31 +56,26 @@ switch (args)
         throw new ArgumentException("Expected propose, review, checkout or publish.");
 }
 
-ImprovementGit? Audit()
+ImprovementGit? Audit(ModelCatalog models)
 {
     var draft = main.Worktree(tree, parent);
-    var agent = new ImprovementAgent(draft, summary);
+    var agent = new ImprovementAgent(draft, summary, profiles, models, Copilot);
     File.WriteAllText(Path.Combine(agent.Evidence, "tracked.txt"), draft.Git("ls-files"));
     CollectEvidence(agent.Evidence);
     var reportOnly = bool.Parse(Required("REVIEW_ONLY"));
-    if (!agent.Audit(reportOnly, revision: false))
-    {
-        if (draft.Git("status", "--porcelain").Length != 0 || draft.Head != parent)
-            throw new InvalidDataException("Copilot reported no changes but modified the checkout.");
-        return null;
-    }
-    return Commit(draft, parent);
+    return agent.Audit(reportOnly, revision: false) ? Commit(draft, parent, allowWithdrawal: false) : null;
 }
 
-ImprovementGit Commit(ImprovementGit draft, string start)
+ImprovementGit? Commit(ImprovementGit draft, string start, bool allowWithdrawal)
 {
     var message = $"Apply reviewed maintenance from run {Required("GITHUB_RUN_ID")}\n\n" +
         "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>";
-    if (!draft.Commit(start, message)) throw new InvalidDataException("Copilot reported changes without producing a patch.");
-    return draft;
+    if (draft.Commit(start, message)) return draft;
+    if (allowWithdrawal) return null;
+    throw new InvalidDataException("Copilot reported changes without producing a patch.");
 }
 
-ImprovementGit? Resume()
+ImprovementGit? Resume(ModelCatalog models)
 {
     using var trigger = JsonDocument.Parse(File.ReadAllBytes(Required("GITHUB_EVENT_PATH")));
     var payload = trigger.RootElement.GetProperty("client_payload");
@@ -95,14 +97,15 @@ ImprovementGit? Resume()
     main.Load(Path.Combine(checkpoint, "candidate.bundle"), previous, sha);
     if (main.Contains(parent, sha)) return null;
     var draft = main.Worktree(tree, revise ? previous : sha);
-    var agent = new ImprovementAgent(draft, summary);
+    var agent = new ImprovementAgent(draft, summary, profiles, models, Copilot);
     if (revise)
     {
         draft.Git("cherry-pick", "--no-commit", sha);
         Gh("run", "download", run, "-n", "feedback-" + sha, "-D", agent.Evidence);
         if (!agent.Audit(reportOnly: false, revision: true))
             throw new InvalidDataException("Review findings were not addressed.");
-        Commit(draft, previous);
+        var profilesOnly = main.Git("diff", "--name-only", previous, sha).TrimEnd() == ModelProfiles.FileName;
+        if (Commit(draft, previous, allowWithdrawal: profilesOnly) == null) return null;
         if (draft.Git("diff", "--name-only", sha, "HEAD").Length == 0)
             throw new InvalidDataException("The revision is identical to the rejected proposal.");
     }
@@ -163,6 +166,14 @@ static void CollectEvidence(string directory)
     }
     if (reports.Count != 0)
         File.WriteAllText(Path.Combine(directory, "unavailable.txt"), $"No recent unexpired reports for {string.Join(", ", reports)}.");
+}
+
+static string Copilot(ProcessStartInfo start)
+{
+    var result = Process.RunAndCaptureText(start);
+    if (result.ExitStatus.ExitCode != 0)
+        throw new InvalidOperationException($"Copilot failed ({result.ExitStatus.ExitCode}). Check Copilot access, model availability and budget.");
+    return result.StandardOutput;
 }
 
 static string Gh(params string[] args)
