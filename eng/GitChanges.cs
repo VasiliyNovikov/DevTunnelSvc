@@ -19,16 +19,10 @@ internal sealed class GitChanges
 
     internal static string ReleaseBase()
     {
-        // Don't retrospectively require trailers on commits made before the guard existed.
-        var first = Git("log", "--first-parent", "--reverse", "--format=%H", "HEAD", "--", "eng/guard.cs").Split('\n')[0].Trim();
-        var tags = Git("rev-list", "--no-walk", "--tags=v*").Split('\n', StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal);
-        var history = Git("rev-list", "--first-parent", "HEAD").Split('\n', StringSplitOptions.TrimEntries);
-        foreach (var sha in history)
-        {
-            if (sha != history[0] && tags.Contains(sha)) return sha;
-            if (sha == first) return sha + "^";
-        }
-        throw new InvalidDataException("Cannot determine the start of release verification.");
+        // A failed release leaves a tag. Only the introduction of this policy is a trustworthy lower bound.
+        var first = Git("rev-list", "--first-parent", "--reverse", "HEAD", "--", "eng/guard.cs").Split('\n')[0].Trim();
+        if (first.Length == 0) throw new InvalidDataException("Cannot determine the start of release verification.");
+        return first + "^";
     }
 
     internal IEnumerable<ChangedLine> Lines(string path) =>

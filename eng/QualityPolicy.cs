@@ -5,13 +5,20 @@ internal static class QualityPolicy
 {
     internal static bool Inspect(string path) => Path.GetExtension(path) is
         ".cs" or ".csproj" or ".props" or ".targets" or ".editorconfig" or ".globalconfig" or ".runsettings" ||
-        path.EndsWith("stryker-config.json", StringComparison.Ordinal);
+        path.EndsWith("stryker-config.json", StringComparison.Ordinal) || path == ".github/workflows/ci.yml";
 
     internal static string? Risk(string path, string text, bool removed = false)
     {
         var line = text.TrimStart();
+        if (path == ".github/workflows/ci.yml")
+        {
+            if (removed && Matches(@"^(mutation|policy|needs):|\bdotnet\s+(eng/(test-)?(quality|guard|architecture|metrics|duplication)\.cs\b|format\b.*--verify-no-changes)"))
+                return "changed CI gate";
+            if (!removed && Matches(@"^continue-on-error:\s*(?!false\b)\S|\|\|\s*true\b")) return "ignored CI failure";
+            return null;
+        }
         if (removed)
-            return Matches(@"^dotnet_.*\.severity\s*=\s*(error|warning)\b|<(TreatWarningsAsErrors|EnableNETAnalyzers|AnalysisMode|Threshold\w*|RunAnalyzers\w*)\b")
+            return Matches(@"^dotnet_.*\.severity\s*=\s*(error|warning)\b|<(TreatWarningsAsErrors|EnableNETAnalyzers|AnalysisMode|Threshold\w*|RunAnalyzers\w*)\b|CA15(01|02|05|06)\(|<AdditionalFiles\b.*_MetricsConfig")
                 ? "changed gate configuration" : null;
         if (path.EndsWith(".cs", StringComparison.Ordinal))
         {
@@ -27,6 +34,15 @@ internal static class QualityPolicy
         return null;
 
         bool Matches(string pattern) => Regex.IsMatch(line, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    internal static bool PreservesDependencies(string original, IEnumerable<GitChanges.ChangedLine> changes)
+    {
+        const string needs = "needs:";
+        static string[] Jobs(string line) => line.TrimStart()[needs.Length..].Split([',', ' ', '[', ']'], StringSplitOptions.RemoveEmptyEntries);
+        return original.TrimStart().StartsWith(needs, StringComparison.Ordinal) && changes.Any(line =>
+            !line.Removed && line.Text.TrimStart().StartsWith(needs, StringComparison.Ordinal) &&
+            !Jobs(original).Except(Jobs(line.Text), StringComparer.Ordinal).Any());
     }
 
     internal static IEnumerable<string> Relaxed(XElement before, XElement after)

@@ -52,9 +52,13 @@ static IEnumerable<(string Key, string Risk)> Exceptions(GitChanges commit)
             foreach (var gate in QualityPolicy.Relaxed(before, after)) yield return ($"{file}:{gate}", "weaker threshold");
         }
         if (!QualityPolicy.Inspect(file)) continue;
-        foreach (var line in commit.Lines(file))
-            if (QualityPolicy.Risk(file, line.Text, line.Removed) is { } risk)
-                yield return ($"{file}:{(line.Removed ? "old-" : "")}{line.Number}", risk);
+        var lines = commit.Lines(file).ToArray();
+        foreach (var line in lines)
+        {
+            if (QualityPolicy.Risk(file, line.Text, line.Removed) is not { } risk) continue;
+            if (line.Removed && QualityPolicy.PreservesDependencies(line.Text, lines)) continue;
+            yield return ($"{file}:{(line.Removed ? "old-" : "")}{line.Number}", risk);
+        }
     }
 }
 

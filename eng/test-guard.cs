@@ -35,6 +35,14 @@ if (QualityPolicy.Risk("build.props", "<TreatWarningsAsErrors>true</TreatWarning
     QualityPolicy.Risk("tests.csproj", "<ThresholdType>line,branch</ThresholdType>", removed: true) is null ||
     QualityPolicy.Risk(".globalconfig", "dotnet_diagnostic.CA1506.severity = warning", removed: true) is null)
     throw new InvalidDataException("Removing an enabled gate must be reported.");
+const string workflow = ".github/workflows/ci.yml";
+const string dependencies = "needs: [test, mutation]";
+if (!QualityPolicy.Inspect(workflow) || QualityPolicy.Risk(workflow, "run: dotnet eng/metrics.cs", removed: true) is null ||
+    QualityPolicy.Risk(workflow, "continue-on-error: true") is null || QualityPolicy.Risk(workflow, dependencies, removed: true) is null ||
+    QualityPolicy.PreservesDependencies(dependencies, [new(1, "needs: [test, policy]")]) ||
+    !QualityPolicy.PreservesDependencies(dependencies, [new(1, "needs: [test, policy, mutation]")]) ||
+    QualityPolicy.Risk("Directory.Build.targets", "CA1502(Method): $(maxMethodCyclomaticComplexity);", removed: true) is null)
+    throw new InvalidDataException("Detect lost CI gates and analyzer wiring without blocking additional prerequisites.");
 if (QualityPolicy.Risk("test.cs", "// [Ignore] is not permitted") != null ||
     QualityPolicy.Risk("example.cs", "var example = \"// Stryker disable once all\";") != null ||
     !QualityPolicy.AffectsViewers("DevTunnelSvc/BrowserSsh/Terminal.cs") || QualityPolicy.AffectsViewers("README.md"))
