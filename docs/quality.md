@@ -1,0 +1,38 @@
+# Quality gates
+
+Follow the [worktree, review and push rules](../AGENTS.md). Run from the repository root using the [native build and disposable Linux setup](testing.md). Use the same checks as [CI](../.github/workflows/ci.yml). No global .NET tools are required. Run formatting after a build or restore.
+
+```shell
+dotnet eng/guard.cs origin/main
+dotnet eng/quality.cs coverage
+dotnet eng/metrics.cs
+dotnet eng/duplication.cs
+dotnet eng/test-duplication.cs
+dotnet eng/test-architecture.cs
+dotnet eng/test-arguments.cs
+dotnet eng/test-guard.cs
+dotnet eng/quality.cs mutation
+dotnet format whitespace DevTunnelSvc.slnx --no-restore --verify-no-changes
+```
+
+## Change review
+
+`eng/guard.cs` compares committed changes to the specified revision. CI checks each commit in the push or PR. Tags recheck all commits since the guard's introduction, including failed releases. The line-based checks flag common suppressions, ignored tests, exclusions, test selection and relaxed thresholds. They supplement human and agent review; they cannot prove that an arbitrary build edit preserves verification.
+
+Remove an unintended exception. Otherwise document each reason in the introducing commit's trailer `Quality-Exception: <key> <reason>`, using the reported file:line or baseline key. For a corrective commit use `Quality-Exception: <sha>:<key> <reason>` with the full original SHA. Recheck the keys after rebase. Reasons remain visible to reviewers and do not waive actual tests or thresholds.
+
+Edit [code-metrics-baseline.props](../code-metrics-baseline.props) to change numeric thresholds. MSBuild and engineering scripts read the same literal integers; CI never rewrites them. Review baseline changes explicitly. The production build generates the analyzers' `CodeMetricsConfig.txt` under `obj/`.
+
+## Scope and diagnostics
+
+- **Architecture:** `DTS001` rejects unexpected direct project references; `DTS002` keeps Windows-specific packages in the Windows host. See the [dependency rules](../ARCHITECTURE.md#dependency-direction). Keep all production projects in the solution and `Repository.Components` except the standalone BrowserSsh. CI builds it separately and runs [both viewer implementations](testing.md#browser-viewers) on affected changes.
+- **Coverage:** line and branch coverage must each meet their minimum across Core, RelayProtocol, Relay and the native host combined. All four must be measured. Exclude only the framework-generated JSON serializers and native interop stubs, not handwritten code.
+- **CRAP:** no method may exceed `crapMethodThreshold`. Coverage must match production methods; total CRAP load must be zero. The Linux analysis includes Windows source, even though the Windows host has no Linux coverage.
+- **Mutation:** the aggregate detected/valid ratio must meet `detectedMutants / validMutants` without rounding. Every file with valid mutants needs a kill and empty runs fail. `mutationReportHigh` only colors the report.
+- **Duplication:** no repeated non-overlapping sequence of `minCloneTokens` or more identical C# tokens within or across production, Windows, tests and `eng/`. The [AuthBridge rule](https://github.com/VasiliyNovikov/AuthBridge/blob/e06413cd564f62da46bf656a0365dd679fac2763/duplication.cs) uses Roslyn with `WINDOWS` defined. Select platform-specific test files in the test project rather than hiding files behind `#if !WINDOWS`. Using directives, comments and whitespace don't count; identifiers and literals must match exactly. Hidden directories and build/test outputs are skipped. Extract shared behavior instead of adding exclusions or raising the threshold.
+- **Maintainability:** production builds enforce Roslyn complexity, inheritance, coupling and maintainability limits. `eng/metrics.cs` also caps source and executable lines per declared method. It runs on Linux and Windows x64 and includes BrowserSsh.
+- **Argument names:** `DTS003` checks handwritten production calls to repository APIs. Name literal `bool` and `bool?` flags (`Forward(host: true)`). For multiple `int` port parameters name the argument unless its identifier or member already matches the parameter (`LocalPort: clientListenPort`).
+
+Inspect `artifacts/coverage/` for Cobertura XML and CRAP JSON, `artifacts/metrics/report.json` for symbol measurements, `artifacts/duplication/report.json` for copy locations and `artifacts/mutation/<component>/reports/` for Stryker HTML and JSON. GitHub Actions uploads Linux x64 reports as `code-quality` and `mutation`.
+
+The conventions and gates adapt [AuthBridge's contributor guidelines](https://github.com/VasiliyNovikov/AuthBridge/blob/f2b94d2a5aec4db6fd622a4b134941e40273b319/AGENTS.md).

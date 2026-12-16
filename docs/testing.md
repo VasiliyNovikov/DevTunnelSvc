@@ -1,0 +1,44 @@
+# Building and testing
+
+Run from the repository root with the .NET 11 SDK. The solution selects the native platform; build and run Windows code on Windows and Linux code on Linux. See the [architecture map](../ARCHITECTURE.md) for relevant tests and [quality gates](quality.md) for the pre-push checks.
+
+```shell
+dotnet build DevTunnelSvc.slnx
+dotnet test DevTunnelSvc.slnx --configuration Release
+dotnet test DevTunnelSvc.slnx --filter "FullyQualifiedName=DevTunnelSvc.Tests.CliTests.UnknownArgumentFails"
+```
+
+## Isolation
+
+Keep the default suite independent of live tunnels, fixed ports, GitHub credentials and the desktop. Test the SDK with real SSH peers on loopback and substitute HTTP responses for GitHub and tunnel management. Use a substitute clipboard, temporary credential directories and synthetic tokens.
+
+Wire real per-user resources (control pipe, state directory and local CLI actions) only in `Main` and public production overloads. Internals used by tests must take them as required arguments: Stryker can remove the left operand of `testValue ?? realDefault`, driving the developer's running service or overwriting their saved sign-in.
+
+Tests and engineering drivers must support simultaneous runs under the same user. Use worktree-local outputs or unique temporary directories, unique pipes and isolated state. Bind loopback listeners to port `0` when possible. Use `TestPorts.Reserve()` for ports handed to another listener or reused after restart. Coordinate only inherently shared resources such as Windows foreground focus, not whole suites. Clean up only resources your run owns. Run affected tests concurrently in two worktrees when changing test infrastructure.
+
+## Disposable Linux
+
+On Windows, use `wslc run --rm` with `mcr.microsoft.com/dotnet/sdk:11.0`. Mount the checkout read-only and build a clean copy of the intended commit inside the container; never share Windows `bin` or `obj`. A linked worktree's `.git` file is not the Git object database. Mount the main checkout read-only, clone it with `--no-hardlinks` inside the container and check out the proposed SHA explicitly. Verify `git rev-parse HEAD` and an empty `git status --porcelain` before testing.
+
+In the disposable environment provide `openssh-server`, `ssh-keygen`, `/run/sshd` and `tmux` for the terminal-sharing case. Set `DEVTUNNELSVC_TEST_SSHD=1` for the real forwarding and recovery fixture as CI does. It uses temporary keys, separate client homes and a loopback-only daemon. Never use developer keys or a live server.
+
+## Browser viewers
+
+Normal solution tests omit `RelayBrowserTests.cs`. Follow the [CI policy job](../.github/workflows/ci.yml) for the actual filters and [viewer prerequisites](../README.md#enable-browser-access). Use disposable Linux with the SSH fixture, Go and PowerShell. Build matching assets before the tests and set `-p:RelayBrowserTests=true` on both build and test:
+
+```shell
+dotnet eng/relay-assets.cs --terminal --preview
+dotnet build DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true
+pwsh DevTunnelSvc.Tests/bin/Linux/Release/net11.0/playwright.ps1 install --with-deps chromium --only-shell
+dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter 'FullyQualifiedName~DashboardChoosesTrafficUnitsPerTunnel|FullyQualifiedName~GeckoLoadsApplication|FullyQualifiedName~GhosttyConnects'
+dotnet eng/relay-assets.cs --terminal-dotnet
+dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter 'FullyQualifiedName~GhosttyConnects'
+```
+
+The second asset build replaces the terminal implementation. Do not run both asset builds concurrently in one checkout. The viewer job never deploys.
+
+## Installers, UI and updates
+
+- Test the shipped, SDK-independent bootstrap scripts with `dotnet eng/test-install.cs`, not a C# reimplementation. It runs Windows PowerShell 5.1 (`powershell.exe`, not `pwsh`) or POSIX `sh` with isolated homes and offline substitutes for downloads, registry writes, hardware queries and service commands. Load test cmdlets into the PowerShell session running the installer; parent mocks cannot intercept child commands.
+- On Windows, `dotnet eng\demo.cs` exercises the interactive tray using a fake service. Keep its entry point out of shipped builds.
+- Run `dotnet eng\test-update.cs` on Windows for offline forced, automatic and tray updates across two published bundle layouts, including failed installs and restarts. Exercise real SCM lifecycle and cross-identity updates **only** on a disposable hosted Windows runner.

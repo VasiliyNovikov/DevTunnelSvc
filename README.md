@@ -438,4 +438,4 @@ For SSH relays in this mode, an administrator provisions `known_hosts` and dedic
 
 **Return to sign-in startup:** `devtunnelsvc service disable` stops and unregisters the service and resumes your original per-user state. It doesn't copy back credentials or mappings. The private instance directory remains in place; to clear the service's grants and mappings, run `devtunnelsvc logout` **before** disabling. Enabling again creates a new private instance.
 
-For build, test and release instructions, see [AGENTS.md](AGENTS.md).
+For contributors: [working rules](AGENTS.md), [architecture](ARCHITECTURE.md), [build and test](docs/testing.md), [quality checks](docs/quality.md) and [releases](docs/releases.md).
