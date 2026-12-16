@@ -256,7 +256,9 @@ internal sealed class FixtureCli(string image, string state, string bundles)
         try
         {
             Run(["stop"]);
-            if (!service.WaitForExit(10_000)) throw new TimeoutException("Isolated service did not stop.");
+            // The shutdown reply precedes WinUI teardown. Allow the same grace period as UpdateHandoff.
+            if (!service.WaitForExit(30_000))
+                throw new TimeoutException($"Isolated service PID {pid} did not stop.\nApplication log:\n{File.ReadAllText(Path.Combine(state, "app.log"))}");
         }
         finally { Terminate(service, entireTree: false); }
     }

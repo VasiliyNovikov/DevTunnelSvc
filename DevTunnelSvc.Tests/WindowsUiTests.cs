@@ -290,7 +290,7 @@ public sealed class WindowsUiTests
     {
         // WinUI has one Application per process and needs the executable's activation manifest,
         // not vstest's. The same fixture is interactive when started without --test.
-        var result = await Process.RunAndCaptureTextAsync(Dotnet(Path.Combine("eng", "demo.cs"), "--test"));
+        var result = await RunDotnetAsync(Path.Combine("eng", "demo.cs"), "--test");
         Assert.AreEqual(0, result.ExitStatus.ExitCode, result.StandardOutput + result.StandardError);
         Assert.Contains("Isolated WinUI tray passed.", result.StandardOutput);
     }
@@ -302,8 +302,8 @@ public sealed class WindowsUiTests
         try
         {
             // --version cannot contact the user's service, even if the OS guard regresses.
-            var result = await Process.RunAndCaptureTextAsync(Dotnet("run", "--project", Path.Combine("DevTunnelSvc", "Linux", "DevTunnelSvc.Linux.csproj"),
-                "--artifacts-path", artifacts.FullName, "--no-launch-profile", "--", "--version"));
+            var result = await RunDotnetAsync("run", "--project", Path.Combine("DevTunnelSvc", "Linux", "DevTunnelSvc.Linux.csproj"),
+                "--artifacts-path", artifacts.FullName, "--no-launch-profile", "--", "--version");
             Assert.AreEqual(1, result.ExitStatus.ExitCode, result.StandardOutput + result.StandardError);
             Assert.Contains("This DevTunnelSvc executable requires Linux.", result.StandardError);
         }
@@ -313,16 +313,41 @@ public sealed class WindowsUiTests
     [TestMethod]
     public async Task LinuxSolutionConfigurationIsRejectedOnWindows()
     {
-        var result = await Process.RunAndCaptureTextAsync(Dotnet("msbuild", "DevTunnelSvc.slnx", "-nologo", "-t:ValidateSolutionConfiguration", "-p:Platform=Linux"));
+        var result = await RunDotnetAsync("msbuild", "DevTunnelSvc.slnx", "-nologo", "-t:ValidateSolutionConfiguration", "-p:Platform=Linux");
         Assert.AreNotEqual(0, result.ExitStatus.ExitCode);
         Assert.Contains("The Linux solution configuration requires a Linux host.", result.StandardOutput + result.StandardError);
     }
 
-    private static ProcessStartInfo Dotnet(params string[] args)
+    private static async Task<(ProcessExitStatus ExitStatus, string StandardOutput, string StandardError)> RunDotnetAsync(params string[] args)
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "DevTunnelSvc.slnx"))) root = root.Parent;
         Assert.IsNotNull(root);
-        return new ProcessStartInfo("dotnet", args) { WorkingDirectory = root.FullName, RedirectStandardOutput = true, RedirectStandardError = true };
+
+        // A reused build worker can keep an inherited pipe open after dotnet exits. Capture to
+        // private files so the test waits only for its command, not other worktrees' builds.
+        using var output = Capture();
+        using var error = Capture();
+        var start = new ProcessStartInfo("dotnet", args)
+        {
+            WorkingDirectory = root.FullName,
+            CreateNoWindow = true,
+            StandardOutputHandle = output.SafeFileHandle,
+            StandardErrorHandle = error.SafeFileHandle
+        };
+        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        var status = await Process.RunAsync(start, limit.Token);
+        if (status.Canceled) throw new TimeoutException($"Timed out running dotnet {string.Join(' ', args)}.");
+        return (status, Read(output), Read(error));
+
+        static FileStream Capture() => new(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()),
+            FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose);
+
+        static string Read(FileStream file)
+        {
+            file.Position = 0;
+            using var reader = new StreamReader(file, leaveOpen: true);
+            return reader.ReadToEnd();
+        }
     }
 }
