@@ -90,6 +90,16 @@ For local Linux testing on Windows, use a disposable WSLC container (`wslc run -
 - Prefer a few focused MSTest cases at the behavior boundary: CLI output and exit status, port mappings, and connection lifetime. Extend existing test classes when the behavior belongs there. Keep the default suite independent of live tunnels, GitHub credentials, and fixed local ports.
 - Use LF for text files. Split methods by responsibility rather than removing whitespace or comments to pass a gate.
 
+## Mandatory agent review
+
+After implementing any change, including documentation or configuration, the root agent must automatically start an independent review. Do not wait for a user request.
+
+1. Select the most capable available model from a different vendor than the root agent's (for example, Anthropic for an OpenAI root agent or vice versa). Choose reasoning effort and context length based on the complexity of the changes, favoring higher effort and longer context.
+2. Launch a fresh, read-only review subagent with a clean context. Give it the task requirements and the full current change set, including new files, without passing along the implementation conversation or previous reviews.
+3. Evaluate every finding, fix all actionable issues, and validate the fixes. If anything changes, repeat from step 1 for the entire updated change set, not just the fixes.
+
+There is no round limit. Only push or report completion when a review of the final changes leaves no actionable findings. If genuinely blocked, including when no eligible cross-vendor reviewer is available, stop and report the blocker and any unresolved findings rather than bypassing review.
+
 ## Quality gates
 
 **Before pushing, run `dotnet eng/quality.cs coverage` on the commit being pushed in a clean Linux x64 checkout.** Do not push unless it passes, even for Windows-only changes. On Windows, use `wslc run --rm` to run the check in the [disposable .NET 11 SDK container](#build-and-test). The CRAP gate scores WinUI methods against Linux coverage; passing Windows tests or Roslyn metrics is not a substitute.
