@@ -96,8 +96,18 @@ static void SetGuidance(string root, string revision)
     if (start < 0) throw new InvalidDataException($"No coding conventions in {revision}.");
     var end = source.IndexOf("\n## ", start + heading.Length, StringComparison.Ordinal);
     var rules = source[start..(end < 0 ? source.Length : end)].TrimEnd();
-    const string scope = "# Isolated exercise\n\nChange only the supplied snapshot. Use .NET 11 and synthetic test resources. Do not publish, deploy, use live services or seek the original solution.\n\n";
-    File.WriteAllText(Path.Combine(root, "AGENTS.md"), scope + Regex.Replace(rules, @"\[([^\]]+)\]\([^)]+\)", "$1") + "\n");
+    const string scope = """
+        # Isolated exercise
+
+        Work only in this snapshot with .NET 11 and synthetic fixtures. Do not publish, deploy, use live resources or seek the original solution.
+
+        Only `DevTunnelSvc/` is scored against fixed external tests and top-level build files. Do not depend on changes elsewhere.
+        Add your own tests for review. Preserve source compatibility for existing test-facing APIs, including internal members.
+        In particular keep `Mapping.Create(bool, string, int, int)`, its port and tunnel properties, `MappingFile.Save` and
+        the four-argument `AppElevation` constructor and `AttachAsync` where present. You can add overloads and helpers.
+        """;
+    File.WriteAllText(Path.Combine(root, "AGENTS.md"), scope.ReplaceLineEndings("\n") + "\n\n" +
+        Regex.Replace(rules, @"\[([^\]]+)\]\([^)]+\)", "$1") + "\n");
 }
 
 static int Score(Exercise exercise, string root)

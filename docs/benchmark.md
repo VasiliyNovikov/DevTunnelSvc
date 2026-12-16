@@ -23,7 +23,7 @@ Treat submissions as untrusted code. Use a disposable Linux x64 controller clone
 dotnet eng/benchmark.cs score mapping FETCH_HEAD
 ```
 
-`score` combines the submitted `DevTunnelSvc/` tree with the pinned reference's tests and top-level build files in a unique temporary directory. It runs the relevant MSTest methods and checks the result count and outcomes. No tests discovered, skips, build failures and test failures are not passes. Distinguish a broken setup from an incorrect solution. For calibration, score the listed reference's parent (must reproduce the failure) and then the reference itself (must pass). Do not grade by textual similarity to the historical fix.
+`score` combines the submitted `DevTunnelSvc/` tree with the pinned reference's tests and top-level build files in a unique temporary directory. Both arms receive this boundary and the requirement to keep existing test-facing APIs source-compatible. Assess the solver's own tests separately. The evaluator runs the relevant MSTest methods and checks the result count and outcomes. No tests discovered, skips, build failures and test failures are not passes. Record setup errors, interface drift and behavioral failures separately. For calibration, score the listed reference's parent (must reproduce the failure) and then the reference itself (must pass). Do not grade by textual similarity to the historical fix.
 
 ## Follow-up and review
 
