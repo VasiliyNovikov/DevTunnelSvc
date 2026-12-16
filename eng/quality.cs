@@ -33,10 +33,13 @@ static int Coverage(string root)
         return tests;
 
     var coverage = XDocument.Load(cobertura).Root!;
-    foreach (var assembly in new[] { "devtunnelsvc", "DevTunnelSvc.Core", "DevTunnelSvc.RelayProtocol", "DevTunnelSvc.Relay" })
+    foreach (var project in Repository.Measured)
+    {
+        var assembly = project == Repository.NativeHost ? "devtunnelsvc" : $"DevTunnelSvc.{project}";
         if (!coverage.Descendants("package").Any(p => (string?)p.Attribute("name") == assembly &&
             p.Descendants("line").Any(line => (int)line.Attribute("hits")! > 0)))
             throw new InvalidDataException($"Cobertura did not measure {assembly}.");
+    }
 
     var result = Dotnet(root, "tool", "run", "dotnet-crap", "--", "analyze",
         Repository.Source, "--coverage", cobertura,
@@ -60,7 +63,7 @@ static int Mutation(string root)
     var floor = percent.ToString(CultureInfo.InvariantCulture);
     var high = Math.Max(percent, Repository.Threshold("mutationReportHigh", 100)).ToString(CultureInfo.InvariantCulture);
     int detected = 0, valid = 0;
-    foreach (var component in new[] { "Core", Repository.NativeHost, "RelayProtocol", "Relay" })
+    foreach (var component in Repository.Measured)
     {
         var directory = Path.Combine(output, component);
         var json = Path.Combine(directory, "reports", "mutation-report.json");

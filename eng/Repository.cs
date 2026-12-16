@@ -11,6 +11,8 @@ internal static class Repository
     internal static string Root => Directory.GetParent((string)AppContext.GetData("EntryPointFileDirectoryPath")!)!.FullName;
     internal static string Source => Path.Combine(Root, "DevTunnelSvc");
     internal static string NativeHost => OperatingSystem.IsWindows() ? "Windows" : "Linux";
+    internal static IEnumerable<string> Components => ["Core", "Linux", "Windows", "RelayProtocol", "Relay"];
+    internal static IEnumerable<string> Measured => Components.Where(c => c is not ("Linux" or "Windows") || c == NativeHost);
     internal static string Project(string component) => Path.Combine(Source, component, $"DevTunnelSvc.{component}.csproj");
 
     internal static int Threshold(string name, int max = int.MaxValue)

@@ -116,6 +116,8 @@ There is no round limit. Only push or report completion when a review of the fin
 
 Edit [code-metrics-baseline.props](code-metrics-baseline.props) to change a numeric quality threshold. MSBuild and the engineering scripts read the same literal integers; CI never rewrites them. The production build generates the Roslyn analyzers' `CodeMetricsConfig.txt` under `obj/`. Review baseline changes explicitly.
 
+Run `dotnet eng/guard.cs <base-revision>` against committed changes. CI checks the whole push or PR for new suppressions, ignored tests, measurement exclusions and relaxed thresholds. Remove the exception or document each intentional one in a commit trailer `Quality-Exception: <key> <reason>` using the exact file:line or baseline key reported by the guard. This does not waive the actual gates. Keep all production projects in the solution and `Repository.Components` except the standalone BrowserSsh project. For viewer changes, CI builds both clients and runs the browser fixtures without deploying.
+
 Run the same checks as CI from the repository root. No global .NET tools are required. Run formatting after a build or restore.
 
 ```shell
@@ -123,6 +125,8 @@ dotnet eng/quality.cs coverage
 dotnet eng/metrics.cs
 dotnet eng/duplication.cs
 dotnet eng/test-duplication.cs
+dotnet eng/test-architecture.cs
+dotnet eng/test-guard.cs
 dotnet eng/quality.cs mutation
 dotnet format whitespace DevTunnelSvc.slnx --no-restore --verify-no-changes
 ```

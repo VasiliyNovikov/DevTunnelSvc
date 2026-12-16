@@ -1,0 +1,35 @@
+#!/usr/bin/env dotnet
+#:property PublishAot=false
+#:include Repository.cs
+#:include GitChanges.cs
+#:include QualityPolicy.cs
+using System.Xml.Linq;
+
+var added = GitChanges.Parse("--- a/a.cs\n+++ b/a.cs\n@@ -1 +1 @@\n-old\n+new\n@@ -7,0 +8,2 @@\n+++i;\n+last\n").ToArray();
+if (!added.SequenceEqual([(1, "new"), (8, "++i;"), (9, "last")]))
+    throw new InvalidDataException("Changed lines must use the destination's coordinates and exclude diff headers.");
+
+var baseline = XElement.Load(Path.Combine(Repository.Root, Repository.BaselineFile));
+var proposed = new XElement(baseline);
+void Change(string key, int delta) => proposed.Descendants(key).Single().SetValue(Repository.Threshold(key) + delta);
+Change("maxMethodSourceLines", -1);
+Change("minBranchCoverage", -1);
+Change("minCloneTokens", 1);
+Change("validMutants", 1);
+Change("mutationReportHigh", -1);
+if (!QualityPolicy.Relaxed(baseline, proposed).Order(StringComparer.Ordinal).SequenceEqual(["minBranchCoverage", "minCloneTokens", "mutation"]))
+    throw new InvalidDataException("Check threshold direction, exact mutation fraction and report-only values.");
+
+foreach (var (file, line) in new[]
+{
+    ("test.cs", "[Ignore(\"waiting\")]"), ("sample.cs", "#pragma warning disable CA1502"),
+    ("x.cs", "[ExcludeFromCodeCoverage]"), ("code.cs", "// Stryker disable once all"),
+    (".editorconfig", "dotnet_diagnostic.CA2016.severity = none"), ("x.props", "<NoWarn>CS1000</NoWarn>"),
+    ("app.csproj", "<ExcludeByFile>foo</ExcludeByFile>"), ("stryker-config.json", "\"ignore-methods\": []")
+})
+    if (!QualityPolicy.Inspect(file) || QualityPolicy.Risk(file, line) is null)
+        throw new InvalidDataException($"Missed a quality exception in {file}: {line}");
+if (QualityPolicy.Risk("test.cs", "// [Ignore] is not permitted") != null ||
+    QualityPolicy.Risk("example.cs", "var example = \"// Stryker disable once all\";") != null ||
+    !QualityPolicy.AffectsViewers("DevTunnelSvc/BrowserSsh/Terminal.cs") || QualityPolicy.AffectsViewers("README.md"))
+    throw new InvalidDataException("Unexpected suppression or browser test scope.");
