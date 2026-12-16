@@ -22,8 +22,24 @@ internal static class BrowserAlgorithms
         UseOnly(config.AuthenticationMethods, AuthenticationMethods.PublicKey);
         UseOnly(config.KeyExchangeAlgorithms, new P256());
         UseOnly(config.EncryptionAlgorithms, new AesCtr());
-        UseOnly(config.PublicKeyAlgorithms, new Ed25519ClientKey(), new VaultRsa());
+        UseOnly(config.PublicKeyAlgorithms, new Ed25519ClientKey(), VaultRsa.Sha512, VaultRsa.Sha256);
         return config;
+    }
+
+    internal static VaultRsa? SelectLoginAlgorithm(SshClientSession session)
+    {
+        if (session.ProtocolExtensions?.GetValueOrDefault(SshProtocolExtensionNames.ServerSignatureAlgorithms) is not { } names)
+            return VaultRsa.Sha512;
+        var supported = names.Split(',');
+        if (supported.Contains(Rsa.RsaWithSha512, StringComparer.Ordinal)) return VaultRsa.Sha512;
+        if (!supported.Contains(Rsa.RsaWithSha256, StringComparer.Ordinal)) return null;
+
+        // The SDK signs with the first algorithm matching the key format (ssh-rsa).
+        // Reorder this session only, keeping both host algorithms available for rekey.
+        var algorithms = session.Config.PublicKeyAlgorithms;
+        algorithms.Remove(VaultRsa.Sha512);
+        algorithms.Add(VaultRsa.Sha512);
+        return VaultRsa.Sha256;
     }
 
     private static void UseOnly<T>(ICollection<T> defaults, params T[] supported)

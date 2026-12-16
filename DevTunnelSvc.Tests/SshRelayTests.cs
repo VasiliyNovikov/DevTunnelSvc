@@ -136,7 +136,7 @@ internal sealed class LoopbackSshd : IDisposable
         return ((IPEndPoint)reservation.LocalEndpoint).Port;
     }
 
-    internal async Task StartAsync(CancellationToken ct, string? terminalKey = null, string hostKeyType = "ed25519")
+    internal async Task StartAsync(CancellationToken ct, string? terminalKey = null, string hostKeyType = "ed25519", string? loginAlgorithm = null)
     {
         var hostKeys = root.CreateSubdirectory("host/.ssh").FullName;
         var clientKeys = root.CreateSubdirectory("client/.ssh").FullName;
@@ -159,6 +159,7 @@ internal sealed class LoopbackSshd : IDisposable
             StrictModes no
             AllowUsers {Environment.UserName}
             AuthenticationMethods publickey
+            {(loginAlgorithm is null ? "" : $"PubkeyAcceptedAlgorithms {loginAlgorithm}")}
             PasswordAuthentication no
             KbdInteractiveAuthentication no
             UsePAM yes

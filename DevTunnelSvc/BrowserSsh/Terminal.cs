@@ -88,8 +88,17 @@ internal static partial class Terminal
     }
 }
 
-internal static class BrowserSession
+internal sealed class BrowserSession() : SshClientSession(BrowserAlgorithms.Create(), new TraceSource("BrowserSsh", SourceLevels.Off))
 {
+    private readonly TaskCompletionSource authenticationReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    protected override async Task HandleMessageAsync(SshMessage message, CancellationToken cancellation)
+    {
+        await base.HandleMessageAsync(message, cancellation);
+        // EXT_INFO can arrive after ConnectAsync. Wait for the user-auth service before selecting the one login signature.
+        if (message is ServiceAcceptMessage { ServiceName: "ssh-userauth" }) authenticationReady.TrySetResult();
+    }
+
     internal static async Task Main(string[] args)
     {
         try { await ConnectAsync(new Uri(args[0])); }
@@ -110,11 +119,11 @@ internal static class BrowserSession
         var ct = lifetime.Token;
         using var stream = new RelayStream();
         var greeting = await stream.ConnectAsync(url, ct);
-        using var session = new SshClientSession(BrowserAlgorithms.Create(), new TraceSource("BrowserSsh", SourceLevels.Off));
+        using var session = new BrowserSession();
         session.Closed += (_, _) => lifetime.Cancel();
         await session.ConnectAsync(stream, ct);
         var host = await VerifyHostAsync(session, greeting.Fingerprint, ct);
-        if (!await SignInAsync(session, stream, greeting, host, ct))
+        if (!await session.SignInAsync(stream, greeting, host, ct))
         {
             Terminal.Failed("SSH sign-in failed. Check the username and authorized public key.");
             return;
@@ -148,17 +157,34 @@ internal static class BrowserSession
         finally { session.Authenticating -= CheckHost; }
     }
 
-    private static async Task<bool> SignInAsync(SshClientSession session, RelayStream stream, SshGreeting greeting, string host, CancellationToken ct)
+    private async Task<bool> SignInAsync(RelayStream stream, SshGreeting greeting, string host, CancellationToken ct)
     {
-        var id = session.SessionId ?? throw new CryptographicException("Missing SSH session ID.");
-        var reply = await stream.SignAsync(new(id, host, Rsa.RsaWithSha512), ct);
+        using var key = new VaultRsa.Key();
+        key.SetPublicKeyBytes(greeting.PublicKey);
+        var credentials = new SshClientCredentials(greeting.Username, key)
+        {
+            PrivateKeyProvider = (_, token) => SignLoginAsync(stream, key, host, token)
+        };
+        return await AuthenticateClientAsync(credentials, ct);
+    }
+
+    private async Task<IKeyPair?> SignLoginAsync(RelayStream stream, VaultRsa.Key key, string host, CancellationToken ct)
+    {
+        await authenticationReady.Task.WaitAsync(ct);
+        var algorithm = BrowserAlgorithms.SelectLoginAlgorithm(this);
+        if (algorithm is null)
+        {
+            Terminal.Failed("The SSH server does not support RSA SHA-2 login signatures.");
+            return null;
+        }
+        var id = SessionId ?? throw new CryptographicException("Missing SSH session ID.");
+        var reply = await stream.SignAsync(new(id, host, algorithm.Name), ct);
         if (reply is not { Error: null, Signature: { } signature })
         {
             Terminal.Failed(reply.Error ?? "Missing SSH login signature.");
-            return false;
+            return null;
         }
-        using var key = new VaultRsa.Key(signature);
-        key.SetPublicKeyBytes(greeting.PublicKey);
-        return await session.AuthenticateClientAsync(new SshClientCredentials(greeting.Username, key), ct);
+        key.LoginSignature = signature;
+        return key;
     }
 }

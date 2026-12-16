@@ -163,14 +163,16 @@ public sealed partial class RelayTests
     });
 
     [TestMethod]
-    [DataRow("ed25519")]
-    [DataRow("rsa")]
-    public Task GhosttyConnectsToOpenSshWithAServerSideSigner(string hostKeyType) => WithViewerAssetsAsync(async (relay, vault) =>
+    [DataRow("ed25519", null)]
+    [DataRow("rsa", "rsa-sha2-512")]
+    [DataRow("ed25519", "rsa-sha2-256")]
+    public Task GhosttyConnectsToOpenSshWithAServerSideSigner(string hostKeyType, string? loginAlgorithm) => WithViewerAssetsAsync(async (relay, vault) =>
     {
         if (!OperatingSystem.IsLinux() || Environment.GetEnvironmentVariable("DEVTUNNELSVC_TEST_SSHD") != "1")
             Assert.Inconclusive("The real SSH terminal requires the disposable Linux sshd fixture.");
         using var sshd = new LoopbackSshd();
-        await sshd.StartAsync(relay.Token, $"ssh-rsa {Convert.ToBase64String(vault.PublicKey)}\n", hostKeyType);
+        vault.Key.KeySize = 3072;
+        await sshd.StartAsync(relay.Token, $"ssh-rsa {Convert.ToBase64String(vault.PublicKey)}\n", hostKeyType, loginAlgorithm);
         var machine = await relay.MachineAsync();
         await using var route = await machine.OpenAsync(Mapping.Create(true, Tunnel, 2222, sshd.Port), relay.Token);
         await WithPageAsync(relay, async page =>
@@ -189,9 +191,14 @@ public sealed partial class RelayTests
             Assert.AreEqual(0, vault.Signatures);
             Assert.IsEmpty(relay.Profiles.Read(42).Hosts);
 
-            trust = true;
-            await page.GetByRole(AriaRole.Link, new() { Name = "Reconnect" }).ClickAsync();
-            await page.Locator("#Username").FillAsync(Environment.UserName);
+            async Task ReconnectAsync()
+            {
+                await page.GetByRole(AriaRole.Link, new() { Name = "Reconnect" }).ClickAsync();
+                await page.Locator("#Username").FillAsync(Environment.UserName);
+                await OpenViewerAsync(page, relay.Origin);
+                await page.Locator("body[data-ready]").WaitForAsync();
+            }
+
             await page.AddInitScriptAsync("""
                 Object.defineProperty(window, 'relayTerminal', { configurable: true, set(ui) {
                     window.received = '';
@@ -206,8 +213,8 @@ public sealed partial class RelayTests
                     Object.defineProperty(window, 'relayTerminal', { configurable: true, value: ui });
                 }});
                 """);
-            await OpenViewerAsync(page, relay.Origin);
-            await page.Locator("body[data-ready]").WaitForAsync();
+            trust = true;
+            await ReconnectAsync();
             await CheckZoomAsync(page, "window.relayTerminal.cols");
             var previous = await page.EvaluateAsync<int>("window.relayTerminal.cols");
             await page.SetViewportSizeAsync(930, 520);
@@ -216,6 +223,11 @@ public sealed partial class RelayTests
             await page.Keyboard.PressAsync("Enter");
             await page.Locator("body[data-echo]").WaitForAsync();
             Assert.AreEqual(1, vault.Signatures);
+
+            // A new session must negotiate the login signature again, even with a pinned host.
+            trust = false;
+            await ReconnectAsync();
+            Assert.AreEqual(2, vault.Signatures);
         });
     });
 
