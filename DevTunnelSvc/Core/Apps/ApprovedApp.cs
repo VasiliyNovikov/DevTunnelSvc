@@ -8,18 +8,30 @@ internal sealed class ApprovedApp(AppGrant grant, IAppEndpoint endpoint, IDispos
 {
     private readonly CancellationTokenSource lifetime = new();
     private Task serving = Task.CompletedTask;
+    private volatile bool workerAttached;
     internal AppGrant Grant => grant;
-    internal bool Attached => !serving.IsCompleted;
+    internal bool Attached => workerAttached;
 
     internal void Attach(ControlPipe address, Action<NamedPipeServerStream> verify, Action<string> report)
     {
         if (Attached) throw new InvalidOperationException("The previous app attachment is still closing.");
         var ct = lifetime.Token;
+        workerAttached = true;
         serving = AppEndpoint.RunSessionAsync(async () =>
         {
-            using var control = await ConnectAsync(address, verify, ct).ConfigureAwait(false);
-            await ControlServer.WriteReplyAsync(control, new(Success: true, endpoint.Fingerprint), ct);
-            await ServeAsync(control, address, verify, report, ct);
+            NamedPipeServerStream? control = null;
+            try
+            {
+                control = await ConnectAsync(address, verify, ct).ConfigureAwait(false);
+                await ControlServer.WriteReplyAsync(control, new(Success: true, endpoint.Fingerprint), ct);
+                await ServeAsync(control, address, verify, report, ct);
+            }
+            finally
+            {
+                // EOF acknowledges detach. A restart or upgrade can arrive before this task returns.
+                workerAttached = false;
+                control?.Dispose();
+            }
         }, report);
     }
 
