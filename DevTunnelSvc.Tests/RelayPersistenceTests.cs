@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Relay;
+using DevTunnelSvc.RelayClient;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DevTunnelSvc.Tests;
@@ -95,30 +96,51 @@ public sealed partial class RelayTests
         Assert.AreEqual(0L, relay.Registry.Allocate(42, "active", ensure: false).Bytes);
     }
 
-    [TestMethod]
-    public async Task StorageFailureCannotAcknowledgeAPublicationOrStrandTheLease()
+    private static async Task WithRelaySiteAsync(Func<LoopbackRelay, RelayTunnelProvider, TcpListener, Task> exercise)
     {
         await using var relay = await LoopbackRelay.StartAsync();
-        var registry = relay.Registry;
-        var host = PublishPort(relay, "site", 80);
-        var route = registry.Capture(42, "site", 80);
+        using var site = new TcpListener(IPAddress.Loopback, 0);
+        site.Start();
+        await exercise(relay, await relay.MachineAsync(), site);
+    }
+
+    [TestMethod]
+    public Task StorageOutageDefersHistoryWithoutDroppingLiveRoutesOrPreventingReconnection() =>
+        WithRelaySiteAsync(async (relay, machine, site) =>
+    {
+        var peer = await relay.MachineAsync();
+        var ct = relay.Token;
+        await using var original = await machine.OpenAsync(Host(site), ct);
+        var local = Client(relay);
+        await using var client = await peer.OpenAsync(local, ct);
         var directory = relay.TunnelDirectory;
         var held = directory + ".held";
         Directory.Move(directory, held);
         try
         {
-            Assert.AreEqual(503, Assert.ThrowsExactly<RelayError>(() => registry.Publish(host.Session, host.Id, 443)).Status);
-            Assert.ThrowsExactly<RelayError>(() => registry.Allocate(42, "other", ensure: false));
-            Assert.IsTrue(registry.List(42) is [{ Ports: [80] }]);
+            var rejected = await Assert.ThrowsExactlyAsync<RelayRequestException>(() => machine.CreateAsync("other", ct));
+            Assert.AreEqual(HttpStatusCode.ServiceUnavailable, rejected.StatusCode);
+            await using (await machine.OpenAsync(Host(site, 443), ct))
+                Assert.IsTrue(relay.Registry.List(42) is [{ Ports: [443, 8080] }]);
+            Assert.IsTrue(relay.Registry.List(42) is [{ Ports: [8080] }]);
+            Assert.IsFalse(original.ConnectionLost.IsCompleted);
+            await VerifyAsync(site, local, ct);
+            await WaitForConnectionsAsync(relay);
+            await original.DisposeAsync();
+            await client.ConnectionLost.WaitAsync(ct);
             relay.Clock.Advance(TimeSpan.FromSeconds(10));
-            registry.Release(host);
-            Assert.IsTrue(route.Withdrawn.IsCancellationRequested);
+            await using (await machine.OpenAsync(Host(site, 22), ct))
+                Assert.IsTrue(relay.Registry.List(42) is [{ Ports: [22] }]);
+            await relay.WaitForUnhostedAsync();
         }
         finally { Directory.Move(held, directory); }
         var expiry = relay.Clock.GetUtcNow().AddDays(14);
         await relay.RestartAsync();
-        Assert.AreEqual(expiry, relay.Registry.List(42).Single().ExpiresAt);
-    }
+        var restored = relay.Registry.List(42).Single();
+        Assert.AreEqual(expiry, restored.ExpiresAt);
+        Assert.AreEqual(6L, restored.Bytes);
+        Assert.IsTrue(restored.PortTraffic is [{ Port: 22 }]);
+    });
 
     [TestMethod]
     public async Task InvalidCatalogCannotReassignAnAccountOrInjectInvalidPorts()
@@ -149,12 +171,9 @@ public sealed partial class RelayTests
     }
 
     [TestMethod]
-    public async Task WithdrawnPortResumesItsOwnTrafficWithoutBecomingAnOfflineRoute()
+    public Task WithdrawnPortResumesItsOwnTrafficWithoutBecomingAnOfflineRoute() =>
+        WithRelaySiteAsync(async (relay, machine, app) =>
     {
-        await using var relay = await LoopbackRelay.StartAsync();
-        var machine = await relay.MachineAsync();
-        using var app = new TcpListener(IPAddress.Loopback, 0);
-        app.Start();
         var ct = relay.Token;
         await using (await machine.OpenAsync(Host(app), ct))
         {
@@ -184,7 +203,7 @@ public sealed partial class RelayTests
         var published = (await CatalogRowAsync(relay)).GetProperty("portTraffic").EnumerateArray().Single();
         Assert.AreEqual(80, published.GetProperty("port").GetInt32());
         Assert.AreEqual(12L, published.GetProperty("bytes").GetInt64());
-    }
+    });
 
     private static async Task<JsonElement> CatalogRowAsync(LoopbackRelay relay)
     {

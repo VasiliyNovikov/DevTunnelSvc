@@ -85,13 +85,13 @@ public sealed partial class TunnelRegistry
             if (tunnels.TryGetValue((user, name), out var existing))
             {
                 if (!ensure) throw new RelayError(409, "This tunnel already exists.");
-                if (existing.Host is null) existing.Save(IdleDeadline);
+                if (existing.Host is null) existing.UpdateHost(null, IdleDeadline);
                 return existing.Snapshot();
             }
             if (Full(user)) throw RelayError.Full();
-            var deadline = IdleDeadline;
-            var tunnel = new Allocation(new(1, user, name, deadline, [], []), traffic, store);
-            tunnel.Save(deadline);
+            var saved = new SavedTunnel(1, user, name, IdleDeadline, [], []);
+            if (store?.TrySave(saved) == false) throw RelayError.Storage();
+            var tunnel = new Allocation(saved, traffic, store);
             tunnels.Add((user, name), tunnel);
             return tunnel.Snapshot();
         }
@@ -129,7 +129,8 @@ public sealed partial class TunnelRegistry
             var tunnel = Find(session.User, name);
             if (tunnel.Expired(clock.GetUtcNow())) throw RelayError.Missing();
             if (tunnel.Host is not null) throw new RelayError(409, "A host is already connected to this tunnel.");
-            var host = tunnel.Claim(session, IdleDeadline);
+            var host = new HostLease(tunnel, session);
+            tunnel.UpdateHost(host, IdleDeadline);
             hosts.Add(host.Id, host);
             return host;
         }
@@ -140,7 +141,7 @@ public sealed partial class TunnelRegistry
         lock (gate)
         {
             if (!hosts.Remove(host.Id)) return;
-            host.Tunnel.Release(IdleDeadline);
+            host.Tunnel.UpdateHost(null, IdleDeadline);
         }
         host.Dispose();
     }
@@ -158,8 +159,8 @@ public sealed partial class TunnelRegistry
             var host = Owner(session, id);
             if (host.Ports.ContainsKey(port)) return;
             if (host.Ports.Count >= RelayApi.PortLimit) throw RelayError.Full();
-            host.Tunnel.Save(IdleDeadline, [.. host.Ports.Keys.Append(port).Order()]);
             host.Ports.Add(port, new());
+            host.Tunnel.UpdateHost(host, IdleDeadline);
         }
     }
 
@@ -169,9 +170,8 @@ public sealed partial class TunnelRegistry
         lock (gate)
         {
             var host = Owner(session, id);
-            if (!host.Ports.TryGetValue(port, out removed!)) throw RelayError.Missing();
-            if (host.Ports.Count > 1) host.Tunnel.Save(IdleDeadline, [.. host.Ports.Keys.Where(p => p != port).Order()]);
-            host.Ports.Remove(port);
+            if (!host.Ports.Remove(port, out removed!)) throw RelayError.Missing();
+            host.Tunnel.UpdateHost(host, IdleDeadline);
         }
         removed.Dispose();
     }

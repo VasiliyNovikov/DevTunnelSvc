@@ -40,33 +40,16 @@ internal sealed class Allocation(SavedTunnel saved, Counter<long> traffic, Tunne
                 [.. display.Select(port => new RelayPortTraffic(port, portBytes.GetValueOrDefault(port)))]);
     }
 
-    internal void Save(DateTimeOffset until, int[]? ports = null)
+    internal void UpdateHost(HostLease? host, DateTimeOffset until)
     {
         lock (writes)
         {
-            if (!TrySave(until, ports ?? lastPorts)) throw RelayError.Storage();
+            Host = host;
             deadline = until;
-            lastPorts = ports ?? lastPorts;
-        }
-    }
-
-    internal HostLease Claim(RelaySession session, DateTimeOffset until)
-    {
-        lock (writes)
-        {
-            Save(until);
-            return Host = new(this, session);
-        }
-    }
-
-    internal void Release(DateTimeOffset until)
-    {
-        lock (writes)
-        {
-            // Losing the disk must never keep a dead lease alive. Retry at the next checkpoint.
-            Host = null;
-            deadline = until;
-            TrySave(until, lastPorts);
+            if (host is { Ports.Count: > 0 }) lastPorts = [.. host.Ports.Keys.Order()];
+            // Storage failure must not reject a live route change or strand a dead lease.
+            // Keep the current state and retry at the next checkpoint.
+            SaveSnapshot(until);
         }
     }
 
@@ -84,21 +67,19 @@ internal sealed class Allocation(SavedTunnel saved, Counter<long> traffic, Tunne
         lock (writes)
         {
             // An active lease needs a recent deadline even if it carries no traffic before a crash.
-            if (!forgotten && (Host is not null || dirty)) TrySave(Expires ?? until, lastPorts);
+            if (!forgotten && (Host is not null || dirty)) SaveSnapshot(Expires ?? until);
         }
     }
 
-    private bool TrySave(DateTimeOffset until, int[] ports)
+    private void SaveSnapshot(DateTimeOffset until)
     {
-        if (store is null) return true;
+        if (store is null) return;
         SavedTunnel snapshot;
         lock (totals)
         {
-            snapshot = new(1, User, Name, until, ports, new(portBytes));
+            snapshot = new(1, User, Name, until, lastPorts, new(portBytes));
             dirty = false;
         }
-        if (store.TrySave(snapshot)) return true;
-        dirty = true;
-        return false;
+        if (!store.TrySave(snapshot)) dirty = true;
     }
 }
