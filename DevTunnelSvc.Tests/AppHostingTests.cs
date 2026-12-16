@@ -488,6 +488,39 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
+    [DataRow("before-shell")]
+    [DataRow("close-channel")]
+    [DataRow("after-exit")]
+    public async Task PeerCloseReleasesTheSshSessionWithoutStoppingTheHost(string stage)
+    {
+        using var deadline = AppDeadline();
+        var ct = deadline.Token;
+        var key = AuthorizeTestKey();
+        await using var endpoint = new AppEndpoint(HostedApp.FromCli(InteractiveProgram), Access());
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var connecting = LoginAsync(port, key, KnownHosts(port), ct);
+        using var socket = await listener.AcceptTcpClientAsync(ct);
+        using var shutdown = new CancellationTokenSource();
+        var serving = AppEndpoint.RunSessionAsync(() => endpoint.ServeAsync(socket.GetStream(), shutdown.Token), events.Enqueue);
+        try
+        {
+            using var peer = await connecting;
+            if (stage != "before-shell")
+            {
+                using var terminal = await StartTerminalAsync(peer, ct);
+                if (stage == "after-exit") await FinishAsync(terminal, "b", 2, ct);
+            }
+            // Closing a running channel alone must stop its PTY, even if the SSH connection stays open.
+            if (stage != "close-channel") peer.Dispose();
+            await serving.WaitAsync(ct);
+            Assert.IsEmpty(events);
+        }
+        finally { await shutdown.CancelAsync(); await serving; }
+    }
+
+    [TestMethod]
     public async Task AppExitLetsTheClientFinishTheSshExchangeWithoutOpeningAnotherTerminal()
     {
         using var deadline = AppDeadline();
