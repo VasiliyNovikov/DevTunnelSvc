@@ -40,7 +40,7 @@ public sealed class LinuxPlatformTests
             suggest 1 au
             suggest 2 auto-update en
             suggest 2 update --f --check
-            suggest 4 host-app relay/lab/demo:22 --mode i
+            suggest 4 host-app lab/demo:22 --mode i
             suggest 1 __
             suggest 2 update --update-worker
             """;

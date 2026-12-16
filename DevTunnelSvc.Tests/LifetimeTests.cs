@@ -75,6 +75,27 @@ public sealed class LifetimeTests : IDisposable
             Cli.Credentials, HttpStub.OfflineRelay, cancellation ?? pipe.Token, tray);
 
     [TestMethod]
+    public async Task FirstStartCompletesASkippedUpgradeBeforeRestoringMappings()
+    {
+        var path = Path.Combine(directory.FullName, "mappings.json");
+        StateFile.WriteAtomically(path, """
+            {"version":1,"mappings":[{"kind":"connect","tunnel":"relay/lab/web","tunnelPort":80,"localPort":5080}]}
+            """u8.ToArray());
+        using var pipe = new TestPipe(10);
+        var service = RunService(pipe);
+        try
+        {
+            var status = await pipe.SendAsync(new("status"));
+            Assert.Contains("connect:lab/web:80", status);
+            Assert.Contains("localhost:5080 -> lab/web:80", status);
+            Assert.DoesNotContain("relay/", File.ReadAllText(path));
+            await pipe.SendAsync(new("shutdown"));
+            await service;
+        }
+        finally { await pipe.StopAsync(service); }
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task SignInSurvivesServiceRecreationButLogoutSurvivesItToo(bool cancelFirstService)

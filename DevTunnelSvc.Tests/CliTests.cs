@@ -98,12 +98,12 @@ public sealed class CliTests
         Assert.Contains("SSH_PORT", help.Output);
         Assert.Contains("authorized_keys", help.Output);
         Assert.Contains("Independent terminal", help.Output);
-        const string mapping = "relay/lab/blue-tunnel:8022:10022";
+        const string mapping = "lab/blue-tunnel:8022:10022";
         var missing = await Cli.CaptureAsync(["host-app", mapping, "--", $"missing-{Guid.NewGuid():N}"]);
         Assert.Contains("PATH", missing.Error);
         var invalid = await Cli.CaptureAsync(["host-app", mapping, "--", Environment.ProcessPath!, "arg\0suffix"]);
         Assert.Contains("arguments", invalid.Error);
-        var port = await Cli.CaptureAsync(["host-app", "relay/lab/blue-tunnel:8022:invalid", "--", Environment.ProcessPath!]);
+        var port = await Cli.CaptureAsync(["host-app", "lab/blue-tunnel:8022:invalid", "--", Environment.ProcessPath!]);
         Assert.Contains("TARGET_PORT", port.Error);
     }
 
@@ -176,14 +176,14 @@ public sealed class CliTests
     [DataRow("service run")]
     [DataRow("service stop")]
     [DataRow("service --help")]
-    [DataRow("stop host:relay/lab/blue-tunnel")]
+    [DataRow("stop host:lab/blue-tunnel")]
     [DataRow("unhost")]
     [DataRow("regions")]
     [DataRow("create web --server lab --region euw")]
     [DataRow("server add lab https://relay.invalid --key key")]
     [DataRow("server add lab https://relay.invalid --port 22")]
-    [DataRow("host relay/lab/web:80 --protocol http")]
-    [DataRow("connect relay/lab/web:80 --protocol auto")]
+    [DataRow("host lab/web:80 --protocol http")]
+    [DataRow("connect lab/web:80 --protocol auto")]
     public async Task RemovedOrMisusedCommandsFailWithoutContactingTheService(string command)
     {
         var result = await Cli.CaptureAsync(command.Split(' '));
@@ -242,8 +242,8 @@ public sealed class CliTests
     }
 
     [TestMethod]
-    [DataRow("host relay/lab/blue-tunnel --tunnel-port 8080 --target-port 3000")]
-    [DataRow("connect relay/lab/blue-tunnel:8080 --listen-port=5000")]
+    [DataRow("host lab/blue-tunnel --tunnel-port 8080 --target-port 3000")]
+    [DataRow("connect lab/blue-tunnel:8080 --listen-port=5000")]
     public async Task RemovedPortOptionsPointToTheMappingSyntax(string command)
     {
         using var errors = new StringWriter();
@@ -254,19 +254,17 @@ public sealed class CliTests
     [TestMethod]
     [DataRow("host", "lab/blue-tunnel:8422", 8422)]
     [DataRow("host", "lab/blue-tunnel:8422:22", 22)]
-    [DataRow("host", "relay/lab/blue-tunnel:8422:22", 22)]
-    [DataRow("connect", "relay/lab/blue-tunnel:8422", 8422)]
     [DataRow("connect", "lab/blue-tunnel:8422", 8422)]
     [DataRow("connect", "lab/blue-tunnel:8422:18422", 18422)]
-    public Task BothTunnelSpellingsSendTheSameV3MappingAndPorts(string command, string mapping, int localPort) =>
+    public Task MappingsNameTheTunnelPortAndOptionallyTheLocalPort(string command, string mapping, int localPort) =>
         AssertSendsAsync([command, mapping], new(command, "relay/lab/blue-tunnel", 8422, localPort));
 
     [TestMethod]
-    [DataRow("host", "relay/lab/blue-tunnel", "Expected TUNNEL:PORT[:TARGET_PORT]")]
-    [DataRow("connect", "relay/lab/blue-tunnel:8080:5000:1", "Expected TUNNEL:PORT[:LISTEN_PORT]")]
-    [DataRow("host", "relay/lab/blue-tunnel:ssh", "Expected TUNNEL:PORT[:TARGET_PORT]")]
-    [DataRow("connect", "relay/lab/blue-tunnel:8080:-5000", "Expected TUNNEL:PORT[:LISTEN_PORT]")]
-    [DataRow("host", "relay/lab/blue-tunnel:8080:70000", "between 1 and 65535")]
+    [DataRow("host", "lab/blue-tunnel", "Expected TUNNEL:PORT[:TARGET_PORT]")]
+    [DataRow("connect", "lab/blue-tunnel:8080:5000:1", "Expected TUNNEL:PORT[:LISTEN_PORT]")]
+    [DataRow("host", "lab/blue-tunnel:ssh", "Expected TUNNEL:PORT[:TARGET_PORT]")]
+    [DataRow("connect", "lab/blue-tunnel:8080:-5000", "Expected TUNNEL:PORT[:LISTEN_PORT]")]
+    [DataRow("host", "lab/blue-tunnel:8080:70000", "between 1 and 65535")]
     [DataRow("connect", "web:0", "between 1 and 65535")]
     [DataRow("host", "blue-tunnel.use2:8080", "or SERVER/NAME")]
     [DataRow("connect", "ssh/lab/web:8080", "or SERVER/NAME")]
@@ -275,6 +273,9 @@ public sealed class CliTests
     [DataRow("disconnect", "connect:blue-tunnel.use2:8080", "or SERVER/NAME")]
     [DataRow("connect", "lab/:8080", "lowercase")]
     [DataRow("host", "bad.alias/web:8080", "lowercase")]
+    [DataRow("host", "relay/lab/web:8080", "or SERVER/NAME")]
+    [DataRow("connect", "relay/lab/web:8080:5000", "or SERVER/NAME")]
+    [DataRow("unhost", "host:relay/lab/web:8080", "or SERVER/NAME")]
     [DataRow("delete", "relay/relay/lab/web", "or SERVER/NAME")]
     public async Task MalformedMappingsFailBeforeSendingARequest(string command, string mapping, string error)
     {
@@ -286,7 +287,7 @@ public sealed class CliTests
 
     [TestMethod]
     [DataRow("unhost", "lab/blue-tunnel:8080", "unhost", "host:relay/lab/blue-tunnel:8080")]
-    [DataRow("unhost", "host:relay/lab/blue-tunnel:8080", "unhost", "host:relay/lab/blue-tunnel:8080")]
+    [DataRow("unhost", "host:lab/blue-tunnel:8080", "unhost", "host:relay/lab/blue-tunnel:8080")]
     [DataRow("disconnect", "lab/blue-tunnel:8080", "disconnect-tunnel-port", "connect:relay/lab/blue-tunnel:8080")]
     [DataRow("unhost", "connect:lab/blue-tunnel:8080", "unhost", "connect:relay/lab/blue-tunnel:8080")]
     public Task RemovalCommandsAddTheirMappingPrefixWhenOmitted(string command, string mapping, string request, string name) =>

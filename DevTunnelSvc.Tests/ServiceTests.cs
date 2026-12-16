@@ -8,6 +8,7 @@ using DevTunnelSvc.Platform;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
+using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Tests;
 
@@ -228,7 +229,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
     [TestMethod]
     public async Task PendingRestoreDoesNotBlockStatusAndCanBeStoppedBeforeThePeerAppears()
     {
-        var map = Mapping.Create(false, "relay/lab/blue-tunnel", 8080, 5000);
+        var map = Mapping.Create(false, "lab/blue-tunnel", 8080, 5000);
         mappings.Save([map]);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await backend.Get("lab").Login.ReplaceAsync(new("test-token"), limit.Token);
@@ -254,7 +255,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
     [TestMethod]
     public async Task OfflineRestoreReportsFailureThenRetriesTheSameRoute()
     {
-        var map = Mapping.Create(true, "relay/lab/blue-tunnel", 8080, 3000);
+        var map = Mapping.Create(true, "lab/blue-tunnel", 8080, 3000);
         var relay = new TestSession(map);
         var attempts = 0;
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -402,7 +403,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
     public async Task AnOlderCliDisconnectsByListenPortWithoutRemovingAnotherMapping(string json, string action)
     {
         // An older CLI names the first mapping by its listen port, 5000, which is the other mapping's tunnel port.
-        var other = Mapping.Create(false, "relay/lab/blue-tunnel", 5000, 6000);
+        var other = Mapping.Create(false, "lab/blue-tunnel", 5000, 6000);
         await using var service = await SignedInServiceAsync("test-token", Connect, new("connect", other.Tunnel.ToString(), other.TunnelPort, other.LocalPort));
         using var frame = ReleasedContract.ControlFrame(json);
         var legacy = await ControlServer.ReadRequestAsync(frame, CancellationToken.None);
@@ -446,11 +447,12 @@ public sealed partial class ServiceTests : IAsyncDisposable
                 {"kind":"connect","tunnel":"relay/lab/web","tunnelPort":8080,"localPort":5100}
             ]}
             """u8.ToArray());
+        UpdateMigrations.Run(stateDirectory.FullName, RecordEvent);
         var routes = mappings.Read();
         Assert.HasCount(2, routes);
         Assert.AreEqual("lab/web:8080 -> localhost:3100", routes.Single(m => m.Host).Route);
         Assert.AreEqual("localhost:5100 -> lab/web:8080", routes.Single(m => !m.Host).Route);
-        var kept = ReleasedContract.ReadStateV1(path).GetProperty("mappings").EnumerateArray().ToArray();
+        var kept = ReadMappingsV2(path).EnumerateArray().ToArray();
         Assert.HasCount(2, kept);
         Assert.IsTrue(kept.All(m => m.GetProperty("tunnel").GetString() == "lab/web"));
         var host = kept.Single(m => m.GetProperty("kind").GetString() == "host");
@@ -459,8 +461,15 @@ public sealed partial class ServiceTests : IAsyncDisposable
         CollectionAssert.AreEquivalent(routes, mappings.Read());
     }
 
+    private static JsonElement ReadMappingsV2(string path)
+    {
+        var file = JsonElement.Parse(File.ReadAllBytes(path));
+        Assert.AreEqual(2, file.GetProperty("version").GetInt32());
+        return file.GetProperty("mappings");
+    }
+
     [TestMethod]
-    public void UpgradeRewritesRelayOnlyMappingsOnceWithoutChangingAliasesPortsOrApprovals()
+    public async Task InstalledRefreshRewritesRelayOnlyMappingsOnceWithoutChangingAliasesPortsOrApprovals()
     {
         var path = Path.Combine(stateDirectory.FullName, "mappings.json");
         StateFile.WriteAtomically(path, """
@@ -470,15 +479,34 @@ public sealed partial class ServiceTests : IAsyncDisposable
                 {"kind":"connect","tunnel":"relay/relay/web","tunnelPort":443,"localPort":5443}
             ]}
             """u8.ToArray());
-        var restored = mappings.Read();
-        var saved = ReleasedContract.ReadStateV1(path).GetProperty("mappings");
+        using var updating = InstanceLease.Acquire(stateDirectory.FullName);
+        Assert.ThrowsExactly<InvalidDataException>(() => mappings.Read());
+        await UpdateInstallation.FinishInstallAsync(Path.Combine(stateDirectory.FullName, "installed"), stateDirectory.FullName,
+            (_, _, _) => Task.CompletedTask, refreshOnly: true, CancellationToken.None);
+        var saved = ReadMappingsV2(path);
         Assert.AreEqual("lab/terminal", saved[0].GetProperty("tunnel").GetString());
         Assert.AreEqual("b22e23ba-dba0-430f-ac1e-683b95301276", saved[0].GetProperty("approvalId").GetString());
         Assert.AreEqual("relay/web", saved[1].GetProperty("tunnel").GetString());
+        var restored = mappings.Read();
         Assert.AreEqual("lab/terminal:8022 -> localhost:10022 (elevated SSH app)", restored.Single(m => m.Host).Route);
         Assert.AreEqual("localhost:5443 -> relay/web:443", restored.Single(m => !m.Host).Route);
         Directory.CreateDirectory(path + ".pending");
+        UpdateMigrations.Run(stateDirectory.FullName, RecordEvent);
         CollectionAssert.AreEqual(restored, mappings.Read());
+    }
+
+    [TestMethod]
+    public void FailedMigrationKeepsTheReleasedFileForRetry()
+    {
+        var path = Path.Combine(stateDirectory.FullName, "mappings.json");
+        const string released = """{"version":1,"mappings":[{"kind":"host","tunnel":"relay/lab/web","tunnelPort":80,"localPort":3000}]}""";
+        StateFile.WriteAtomically(path, System.Text.Encoding.UTF8.GetBytes(released));
+        Directory.CreateDirectory(path + ".pending");
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => UpdateMigrations.Run(stateDirectory.FullName, RecordEvent));
+        Assert.AreEqual(released, File.ReadAllText(path));
+        Directory.Delete(path + ".pending");
+        UpdateMigrations.Run(stateDirectory.FullName, RecordEvent);
+        Assert.AreEqual("host:lab/web:80", mappings.Read().Single().Name);
     }
 
     [TestMethod]
@@ -492,6 +520,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
                  "approvalId":"b22e23ba-dba0-430f-ac1e-683b95301276","portProtocol":"auto"}
             ]}
             """u8.ToArray());
+        UpdateMigrations.Run(stateDirectory.FullName, RecordEvent);
         await using (var service = CreateService(backend))
         {
             var status = LocalStatus.Parse(await service.ExecuteAsync(new(LocalStatus.Command), CancellationToken.None));
@@ -504,11 +533,12 @@ public sealed partial class ServiceTests : IAsyncDisposable
     [TestMethod]
     public async Task ClientMappingsSavedPerListenPortRestoreOncePerTunnelPort()
     {
-        mappings.Save([Mapping.Create(false, "relay/lab/blue-tunnel", 8080, 5000)]);
-        File.WriteAllText(Path.Combine(stateDirectory.FullName, "mappings.json"), """
+        StateFile.WriteAtomically(Path.Combine(stateDirectory.FullName, "mappings.json"), """
             {"version":1,"mappings":[{"kind":"connect","tunnel":"relay/lab/blue-tunnel","tunnelPort":8080,"localPort":5000},
             {"kind":"connect","tunnel":"relay/lab/blue-tunnel","tunnelPort":8080,"localPort":5001}]}
-            """);
+            """u8.ToArray());
+        UpdateMigrations.Run(stateDirectory.FullName, RecordEvent);
+        Assert.HasCount(1, mappings.Read());
         await using var service = CreateService(backend);
         var status = await service.ExecuteAsync(new("status"), CancellationToken.None);
         Assert.Contains("localhost:5000 -> lab/blue-tunnel:8080", status);
@@ -517,7 +547,9 @@ public sealed partial class ServiceTests : IAsyncDisposable
     }
 
     [TestMethod]
-    [DataRow("""{"version":2,"mappings":[]}""")]
+    [DataRow("""{"version":3,"mappings":[]}""")]
+    [DataRow("""{"version":2,"mappings":[{"kind":"host","tunnel":"relay/lab/web","tunnelPort":80,"localPort":80}]}""")]
+    [DataRow("""{"version":2,"mappings":[{"kind":"connect","tunnel":"lab/web","tunnelPort":443,"localPort":443},{"kind":"connect","tunnel":"lab/web","tunnelPort":443,"localPort":5443}]}""")]
     [DataRow("""{"version":1,"mappings":[null]}""")]
     [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"old.use2","tunnelPort":80,"localPort":80},{"kind":"connect","tunnel":"relay/bad.alias/web","tunnelPort":80,"localPort":5000}]}""")]
     [DataRow("""{"version":1,"mappings":[{"kind":"typo","tunnel":"relay/lab/blue-tunnel","tunnelPort":8080,"localPort":3000}]}""")]
@@ -528,10 +560,14 @@ public sealed partial class ServiceTests : IAsyncDisposable
     [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"relay/lab/web","tunnelPort":8080,"localPort":3000},{"kind":"host","tunnel":"lab/web","tunnelPort":8080,"localPort":3001}]}""")]
     public void InvalidSavedMappingsNeverStartAPartialService(string json)
     {
-        mappings.Save([Mapping.Create(true, "relay/lab/blue-tunnel", 8080, 3000)]);
         var path = Path.Combine(stateDirectory.FullName, "mappings.json");
-        File.WriteAllText(path, json);
-        Assert.Contains("mappings.json", Assert.ThrowsExactly<InvalidDataException>(() => mappings.Read()).Message);
+        StateFile.WriteAtomically(path, System.Text.Encoding.UTF8.GetBytes(json));
+        var error = Assert.ThrowsExactly<InvalidDataException>(() =>
+        {
+            UpdateMigrations.Run(stateDirectory.FullName, RecordEvent);
+            mappings.Read();
+        });
+        Assert.Contains("mappings.json", error.Message);
         Assert.AreEqual(json, File.ReadAllText(path));
     }
 
@@ -613,7 +649,6 @@ public sealed partial class ServiceTests : IAsyncDisposable
             Assert.Contains("unhost", (await Run("server", "remove")).Error);
             Assert.Contains("second", (await Run("server", "default", "second")).Output);
             Assert.Contains("already exists", (await Run("host", "lab/web:8080")).Error);
-            Assert.Contains("already exists", (await Run("host", "relay/lab/web:8080")).Error);
             Assert.Contains("host:second/web", (await Run("host", "web:8080:4000")).Output);
             Assert.Contains("host:second/web", (await Run("unhost", "host:web:8080")).Output);
             Assert.AreEqual("lab/web", mappings.Read().Single().Tunnel.ToString());
@@ -660,8 +695,9 @@ public sealed partial class ServiceTests : IAsyncDisposable
     [DataRow(null, 8080, 5000)]
     [DataRow("blue-tunnel", 8080, 5000)]
     [DataRow("blue-tunnel.invalid!", 8080, 5000)]
-    [DataRow("relay/lab/blue-tunnel", 65536, 5000)]
-    [DataRow("relay/lab/blue-tunnel", 8080, 0)]
+    [DataRow("relay/lab/blue-tunnel", 8080, 5000)]
+    [DataRow("lab/blue-tunnel", 65536, 5000)]
+    [DataRow("lab/blue-tunnel", 8080, 0)]
     public void InvalidPortOrTunnelIdentifierCannotReachTheRelay(string? id, int tunnelPort, int listenPort)
     {
         Assert.ThrowsExactly<ArgumentException>(() => Mapping.Create(false, id, tunnelPort, listenPort));

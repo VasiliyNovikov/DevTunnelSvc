@@ -79,13 +79,19 @@ internal sealed class ManagedMaintenance(ManagedInstance instance, HttpClient ht
         {
             if (previous is { HasExited: false }) throw new IOException("Waiting for the previous worker to exit.");
             return UpdateWorker.AcquireLease(image, installed, instance.State);
-        }, () => Task.CompletedTask);
+        }, () => MigrateAsync(installed));
         var automatic = request.Command == "automatic";
         var flow = request.Command == "apply" ? null : new UpdateHandoff((r, t) => Control.SendAsync(r, instance.Pipe, t),
             () => UpdateHandoff.StartInstalledAsync(installed, ServiceLifetime.ExitCodeAsync, log.Write, ControlCommand, instance.Owner),
             log.Write, automatic ? request.ServicePid : null)
         { SelectedPid = request.ServicePid };
         return await new ReleaseUpdate(http, flow).RunAsync(CliApplication.Version, target, checkOnly: false, ct, request.Tunnel);
+    }
+
+    private async Task MigrateAsync(string installed)
+    {
+        var code = await UpdateHandoff.RefreshInstalledAsync(installed, [ControlCommand, instance.Owner, "migrate"], ServiceLifetime.ExitCodeAsync);
+        if (code != 0) throw new InvalidOperationException($"The installed service migration exited with code {code}.");
     }
 
     private static Process? PinWorker(Request request)

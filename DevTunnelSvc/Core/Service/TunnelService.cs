@@ -22,12 +22,7 @@ internal sealed class TunnelService : IAsyncDisposable
         this.elevation = elevation;
         this.mappings = mappings;
         this.writeEvent = writeEvent;
-        foreach (var map in mappings.Read())
-        {
-            // Before v0.1.23, several client mappings could share a tunnel port. Restore only the first.
-            if (sessions.ContainsKey(map.Name)) writeEvent("Skipped a saved client mapping that repeats a tunnel port.");
-            else sessions.Add(map.Name, Track(map));
-        }
+        foreach (var map in mappings.Read()) sessions.Add(map.Name, Track(map));
     }
 
     // The local control server serializes commands; relay sessions continue independently.
@@ -81,7 +76,7 @@ internal sealed class TunnelService : IAsyncDisposable
         "server-remove" => () => RemoveServerAsync(request.Server, ct),
         "server-list" => () => Task.FromResult(relays.Registered()),
         "list" or "relay-list" => async () => TunnelSummary.FormatTable(await relays.Get(request.Server).ListAsync(ct)),
-        "delete" => () => DeleteAsync(TunnelKey.Parse(request.Tunnel), ct),
+        "delete" => () => DeleteAsync(TunnelKey.Parse(request.TunnelName), ct),
         _ => throw new ArgumentException("Unknown service command."),
     };
 
@@ -112,7 +107,7 @@ internal sealed class TunnelService : IAsyncDisposable
 
     private Task<string> PrepareElevationAsync(Request request)
     {
-        var map = Mapping.Create(host: true, request.Tunnel, request.TunnelPort, request.LocalPort);
+        var map = Mapping.Create(host: true, request.TunnelName, request.TunnelPort, request.LocalPort);
         if (elevation is null) throw new InvalidOperationException("Elevation requires the signed-in Windows per-user service.");
         _ = relays.Get(map.Tunnel.Server);
         CheckDuplicate(map, renewing: true);

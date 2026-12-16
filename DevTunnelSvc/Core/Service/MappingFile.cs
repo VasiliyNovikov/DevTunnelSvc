@@ -1,25 +1,18 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
 
-internal sealed record SavedMapping(string Kind, string Tunnel, int TunnelPort, int LocalPort,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null) : AppSelection
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+internal sealed record SavedMapping(string Kind, string Tunnel, int TunnelPort, int LocalPort) : AppSelection
 {
     // An elevated mapping only stores the locator. Older services must not treat it as a plain forward.
     internal static SavedMapping From(Mapping map) =>
         new(map.Kind, map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { ApprovalId = map.ApprovalId, App = map.App };
 
-    internal Mapping ToMapping()
-    {
-        if (Kind is not ("host" or "connect" or "host-app" or "host-elevated-app"))
-            throw new InvalidDataException("Invalid saved mapping kind.");
-        // Older relay hosts (including hosted apps) could explicitly save the raw TCP default.
-        if (PortProtocol is not null && (Kind == "connect" || PortProtocol != "auto"))
-            throw new InvalidDataException("Invalid saved relay protocol.");
-        return CreateMapping(Kind, Tunnel, TunnelPort, LocalPort);
-    }
+    internal Mapping ToMapping() => CreateMapping(Kind, Tunnel, TunnelPort, LocalPort);
 }
 
 internal sealed record SavedMappings(int Version, SavedMapping[] Mappings);
@@ -31,40 +24,35 @@ internal sealed partial class MappingJson : JsonSerializerContext;
 
 internal sealed class MappingFile(string stateDirectory)
 {
-    private const int Version = 1, MaxBytes = 256 * 1024;
+    private const int Version = 2, MaxBytes = 256 * 1024;
     private readonly string path = Path.Combine(stateDirectory, "mappings.json");
 
-    internal Mapping[] Read()
+    internal Mapping[] Read() => Read(MappingJson.Default.SavedMappings, Decode) ?? [];
+
+    internal Mapping[]? Read<T>(JsonTypeInfo<T> type, Func<T, Mapping[]?> decode) where T : class
     {
         StateFile.EnsureDirectory(stateDirectory);
-        SavedMappings? saved;
-        Mapping[] maps;
         try
         {
-            saved = StateFile.ReadPrivateJson(path, MappingJson.Default.SavedMappings, MaxBytes,
+            var saved = StateFile.ReadPrivateJson(path, type, MaxBytes,
                 "Saved mappings must have mode 0600.", "Saved mappings exceed the storage limit.");
-            if (saved?.Version != Version) throw new InvalidDataException("Unsupported mapping file version.");
-            maps = Decode(saved.Mappings);
+            var maps = decode(saved ?? throw new InvalidDataException("Missing mapping file contents."));
+            if (maps is not null && maps.DistinctBy(map => map.Name).Count() != maps.Length)
+                throw new InvalidDataException("Duplicate saved mapping name.");
+            return maps;
         }
-        catch (FileNotFoundException) { return []; }
+        catch (FileNotFoundException) { return null; }
         catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidDataException)
         {
             throw new InvalidDataException($"Cannot restore mappings from {path}: {ex.Message}", ex);
         }
-        // Migrate both retired entries and renamed tunnels only after validating the entire file.
-        if (!saved.Mappings.Select(entry => entry.Tunnel).SequenceEqual(maps.Select(map => map.Tunnel.ToString())))
-            Save(maps);
-        return maps;
     }
 
-    private static Mapping[] Decode(SavedMapping[] entries)
+    private static Mapping[] Decode(SavedMappings saved)
     {
-        if (entries.Contains(null)) throw new InvalidDataException("Empty mapping entry.");
-        var maps = entries.Where(entry => !TunnelKey.IsRetired(entry.Tunnel)).Select(entry => entry.ToMapping()).ToArray();
-        // Before v0.1.23, client mappings were named by listen port, so several may share a name; the service restores one.
-        var hosts = maps.Where(m => m.Host).ToArray();
-        if (hosts.DistinctBy(m => m.Name).Count() != hosts.Length) throw new InvalidDataException("Duplicate saved mapping name.");
-        return maps;
+        if (saved.Version != Version) throw new InvalidDataException("Unsupported mapping file version.");
+        if (saved.Mappings.Contains(null)) throw new InvalidDataException("Empty mapping entry.");
+        return [.. saved.Mappings.Select(entry => entry.ToMapping())];
     }
 
     internal void Save(IEnumerable<Mapping> mappings)

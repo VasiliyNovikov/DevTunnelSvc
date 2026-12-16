@@ -38,7 +38,7 @@ public sealed class TrayMenuTests
             var listing = client.Queries.ListTunnels(pipe.Token);
             await entered.Task.WaitAsync(pipe.Token);
             Assert.AreEqual("status", await pipe.SendAsync(new("status")));
-            pendingList.SetResult(new([new("relay/lab/web", 1, 0, null, [443, 8080])], "Another relay is offline."));
+            pendingList.SetResult(new([new("lab/web", 1, 0, null, [443, 8080])], "Another relay is offline."));
             var report = await listing;
             Assert.IsTrue(report.Tunnels.Single().TunnelPorts.SequenceEqual([443, 8080]));
             Assert.AreEqual("Another relay is offline.", report.Error);
@@ -80,7 +80,7 @@ public sealed class TrayMenuTests
     {
         using var pipe = new TestPipe(5);
         using var server = pipe.Listen();
-        var tunnel = new TunnelSummary("relay/lab/sample", 1, 0, null, [8080]);
+        var tunnel = new TunnelSummary("lab/sample", 1, 0, null, [8080]);
         var reader = new TrayStatusReader(pipe.Name, _ => Task.FromResult(new TunnelListing([tunnel], "Other relay offline.")), _ => { });
         var result = new TaskCompletionSource<(TunnelSummary, string?)>();
         var open = reader.ShowAsync(_ => new((rows, warning) => result.SetResult((rows.Single(), warning)), CancellationToken.None), pipe.Token);
@@ -179,7 +179,7 @@ public sealed class TrayMenuTests
         using var pipe = new TestPipe(10);
         List<LocalStatus> local = [];
         List<string> cloud = [];
-        var tunnel = new TunnelSummary("relay/lab/blue", null, 2, null, [8080]);
+        var tunnel = new TunnelSummary("lab/blue", null, 2, null, [8080]);
         var offline = false;
         using var menu = ManageMenu(pipe, _ => offline ? throw new IOException("offline") : Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (report, _) =>
         {
@@ -188,7 +188,7 @@ public sealed class TrayMenuTests
         });
         using var server = pipe.Listen();
         var signedOut = JsonSerializer.Serialize(new LocalStatus(false, []), StatusJson.Default.LocalStatus);
-        var active = new LocalMappingStatus(true, "relay/lab/blue", 8080, 3000, "Connected");
+        var active = new LocalMappingStatus(true, "lab/blue", 8080, 3000, "Connected");
         var signedIn = JsonSerializer.Serialize(new LocalStatus(true, [active]), StatusJson.Default.LocalStatus);
         foreach (var reply in new Reply[] { new(true, signedOut), new(false, "Cannot read status."), new(true, signedIn), new(true, signedIn) })
         {
@@ -204,7 +204,7 @@ public sealed class TrayMenuTests
         Assert.IsFalse(local[0].SignedIn);
         Assert.IsTrue(local[2].SignedIn);
         Assert.AreEqual(active, local[2].Mappings.Single());
-        Assert.AreEqual("relay/lab/blue|Could not list tunnels: offline", string.Join('|', cloud));
+        Assert.AreEqual("lab/blue|Could not list tunnels: offline", string.Join('|', cloud));
     }
 
     [TestMethod]
@@ -213,7 +213,7 @@ public sealed class TrayMenuTests
         using var pipe = new TestPipe(10);
         using var server = pipe.Listen();
         TrayMappingChange? connect = null;
-        var tunnel = new TunnelSummary("relay/lab/sample", 1, 0, null, [443]);
+        var tunnel = new TunnelSummary("lab/sample", 1, 0, null, [443]);
         using var menu = ManageMenu(pipe, _ => Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (_, submit) =>
         {
             connect = submit;

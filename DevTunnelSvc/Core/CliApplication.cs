@@ -66,7 +66,8 @@ internal sealed class CliApplication(IHostPlatform platform)
     {
         Task<string> Send(Request request, CancellationToken ct) => platform.SendAsync(request, ct);
         var actions = new LocalActions(LoginAsync, (options, ct) => (platform.NativeUpdate ?? UpdateAsync)(options, ct),
-            ct => ServiceLifetime.StartAsync(platform.ProbeBeforeLaunch, t => Send(new("status"), t), platform.LaunchServiceAsync, ct), InstallAsync,
+            ct => ServiceLifetime.StartAsync(platform.ProbeBeforeLaunch, t => Send(new("status"), t), platform.LaunchServiceAsync, ct),
+            (refresh, ct) => UpdateInstallation.FinishInstallAsync(ServiceLifetime.ApplicationExecutable(), InstanceLease.DefaultDirectory, platform.InstallAsync, refresh, ct),
             (log, ct) =>
             {
                 platform.RequireForegroundAllowed();
@@ -119,12 +120,6 @@ internal sealed class CliApplication(IHostPlatform platform)
 
     private Task<string> UpdateAsync(UpdateOptions options, CancellationToken ct) =>
         new CliUpdate(Http, Version, GetUpdateInstallation).RunAsync(options, ct);
-
-    private async Task<string> InstallAsync(bool refreshOnly, CancellationToken ct)
-    {
-        await platform.InstallAsync(ServiceLifetime.ApplicationExecutable(), refreshOnly, ct);
-        return refreshOnly ? "Startup registration checked." : "Installed for the current user. Run 'devtunnelsvc start'.";
-    }
 
     internal UpdateInstallation GetUpdateInstallation()
     {

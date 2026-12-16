@@ -322,7 +322,7 @@ public sealed class WindowsUiTests
                 $env:PATH = $env:COMPLETION_TEST_BIN
                 $env:PSModulePath = $env:COMPLETION_TEST_MODULES + ';' + "$PSHOME\Modules"
                 Import-Module DevTunnelSvc.Completion
-                foreach ($line in 'devtunnelsvc ''auto-update'' en', 'devtunnelsvc.exe host-app relay/lab/demo:22 --mode i',
+                foreach ($line in 'devtunnelsvc ''auto-update'' en', 'devtunnelsvc.exe host-app lab/demo:22 --mode i',
                     'echo ok; devtunnelsvc update --f --check', 'devtunnelsvc @context au') {
                     $cursor = $line.IndexOf(' --check')
                     if ($cursor -lt 0) { $cursor = $line.Length }

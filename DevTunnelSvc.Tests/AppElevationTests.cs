@@ -264,7 +264,7 @@ public sealed partial class ServiceTests
         await using var fixture = new ApprovalFixture(this);
         await fixture.WithApprovedAppAsync(worker => worker.ExecuteAsync(new("shutdown"), fixture.Token));
         var map = mappings.Read().Single();
-        foreach (var changed in new[] { map with { Tunnel = TunnelKey.Parse("relay/lab/other-tunnel") },
+        foreach (var changed in new[] { map with { Tunnel = TunnelKey.Parse("lab/other-tunnel") },
             map with { TunnelPort = 9876 }, map with { LocalPort = 0 } })
         {
             var denied = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => fixture.Client.AttachAsync(changed, fixture.Token));
@@ -318,7 +318,7 @@ public sealed partial class ServiceTests
         var running = true;
         var client = new AppElevation(helper, () => running, _ => throw new AssertFailedException("Restore cannot prompt."),
             () => throw new AssertFailedException("Restore cannot reread keys."));
-        var route = Mapping.Create(true, "relay/lab/blue-tunnel", 8022, 2222).WithApproval(Guid.NewGuid());
+        var route = Mapping.Create(true, "lab/blue-tunnel", 8022, 2222).WithApproval(Guid.NewGuid());
         using var listener = helper.Listen();
         var accepted = listener.WaitForConnectionAsync(ct);
         var attaching = client.AttachAsync(route, ct);

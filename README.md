@@ -53,8 +53,6 @@ Open a new shell and try `devtunnelsvc auto-update en<Tab>`. Suggestions come fr
 
 **Both machines:** replace the example URL with the HTTPS origin of a relay you trust. `server add` starts GitHub sign-in. Approve the relay OAuth App with the same account on both machines.
 
-On v0.1.45, register a named relay (`server add azure https://relay.example.net`) and use `relay/azure/web` instead of `web` below. Bare tunnel names work starting with v0.1.46.
-
 ```shell
 devtunnelsvc server add https://relay.example.net
 ```
@@ -91,7 +89,7 @@ devtunnelsvc unhost web:8080
 
 Use `--server NAME` with `login`, `create` and `list`. With `host`, `host-app`, `connect`, `unhost`, `disconnect` and `delete`, use `SERVER/NAME` to select a relay explicitly, for example `devtunnelsvc connect azure/web:8080:5000`.
 
-The older `relay/SERVER/NAME` spelling still works and is required for explicit relay selection through v0.1.46. On first startup after an update, the service automatically shortens saved names without changing the relay or ports.
+**Upgrading:** saved mappings are renamed automatically without changing the relay or ports. In your own commands and scripts, replace `relay/azure/web` with `azure/web`. The CLI no longer accepts the `relay/` prefix.
 
 Server names are local to each machine. Switching defaults never moves a saved mapping or sign-in. `server remove [NAME]` forgets the selected registration and credential after you remove its mappings. Removing the default promotes the next registration.
 
@@ -305,7 +303,7 @@ On upgrade, the first registered WebSocket relay becomes the default. Existing r
 
 Updates install only newer stable releases and verify the download's SHA-256 digest. If already current, no mode stops, starts, or reinstalls anything.
 
-After replacing the executable, the updater runs `devtunnelsvc install --refresh` **from the new installation**. This refreshes the arguments in an existing Windows sign-in entry or systemd `ExecStart` for that executable, without enabling startup, creating a missing entry, or taking over another installation. It also installs the [Windows PowerShell module](#windows-powershell-tab-completion) or [Linux completion files](#linux-tab-completion), even without a startup registration. You can run it manually after upgrading with an older updater.
+After replacing the executable, the updater runs `devtunnelsvc install --refresh` **from the new installation**. This migrates saved state and refreshes the arguments in an existing Windows sign-in entry or systemd `ExecStart` for that executable, without enabling startup, creating a missing entry, or taking over another installation. It also installs the [Windows PowerShell module](#windows-powershell-tab-completion) or [Linux completion files](#linux-tab-completion), even without a startup registration. You can run it manually after upgrading with an older updater.
 
 | `devtunnelsvc` command | Behavior |
 | --- | --- |

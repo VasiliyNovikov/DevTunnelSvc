@@ -97,6 +97,11 @@ internal static class ManagedServiceCommands
 
     private static async Task ControlServiceAsync(ManagedInstance managed, string operation)
     {
+        if (operation == "migrate")
+        {
+            UpdateMigrations.Run(managed.State, Console.Error.WriteLine);
+            return;
+        }
         if (operation == "start") await WindowsServiceRegistration.ChangeAsyncCore(managed.Name, start: true, CancellationToken.None);
         else if (operation != "status") throw new ArgumentException("Invalid service lifecycle operation.");
         await ServiceLifetime.StartAsync(checkExisting: false, t => Control.SendAsync(new("status"), managed.Pipe, t), _ => Task.CompletedTask, CancellationToken.None);

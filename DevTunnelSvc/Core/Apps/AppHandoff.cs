@@ -1,5 +1,5 @@
 using DevTunnelSvc.Service;
-using DevTunnelSvc.Tunnels;
+using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Apps;
 
@@ -28,7 +28,7 @@ internal static class AppHandoff
             for (var i = 0; i < header.Count; i++)
             {
                 var grant = await Control.ReadAsync(pipe, AppOfferJson.Default.AppGrant, ct);
-                if (TunnelKey.IsRetired(grant.Offer.Tunnel)) continue;
+                if (UpdateMigrations.RetiresApproval(grant)) continue;
                 var app = await adopt(grant, ct);
                 try { broker.Add(app); }
                 catch { await app.DisposeAsync(); throw; }

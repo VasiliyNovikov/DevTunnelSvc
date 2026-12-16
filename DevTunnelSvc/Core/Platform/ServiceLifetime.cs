@@ -22,6 +22,8 @@ internal static class ServiceLifetime
         try
         {
             using var instance = InstanceLease.Acquire(stateDirectory);
+            // Manual replacements and previous SCM workers can skip the installed update callback.
+            UpdateMigrations.Run(stateDirectory, events.Write);
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
             using var term = registerShutdown?.Invoke(lifetime);
             using var transport = createRelayTransport();

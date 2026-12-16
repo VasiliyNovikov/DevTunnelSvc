@@ -104,7 +104,13 @@ internal sealed record UpdateHandoff(Func<Request, CancellationToken, Task<strin
         if (result.Code != 0) throw new InvalidOperationException($"The installed '{result.Command}' command exited with code {result.Code}.");
     }
 
-    internal static async Task<int> RunInstalledAsync(string executable, string[] arguments, Func<ProcessStartInfo, CancellationToken, Task<int>> run,
+    internal static async Task<int> RefreshInstalledAsync(string executable, string[] arguments, Func<ProcessStartInfo, CancellationToken, Task<int>> run)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        return await RunInstalledAsync(executable, arguments, run, limit.Token);
+    }
+
+    private static async Task<int> RunInstalledAsync(string executable, string[] arguments, Func<ProcessStartInfo, CancellationToken, Task<int>> run,
         CancellationToken ct)
     {
         using var sink = File.OpenNullHandle();

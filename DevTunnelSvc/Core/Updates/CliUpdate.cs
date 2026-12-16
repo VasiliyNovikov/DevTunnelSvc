@@ -20,11 +20,18 @@ internal sealed record UpdateInstallation(string Image, string Directory, Contro
 
     private async Task RefreshStartupAsync(string installed)
     {
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var code = await UpdateHandoff.RunInstalledAsync(installed, ["install", "--refresh"], RunInstalled, limit.Token);
+        var code = await UpdateHandoff.RefreshInstalledAsync(installed, ["install", "--refresh"], RunInstalled);
         Log.Write($"Startup registration refresh exit code: {code}.");
         if (code != 0)
             throw new InvalidOperationException($"The new release is installed, but startup registration refresh exited with code {code}. Retry 'devtunnelsvc install --refresh'.");
+    }
+
+    internal static async Task<string> FinishInstallAsync(string executable, string directory,
+        Func<string, bool, CancellationToken, Task> register, bool refreshOnly, CancellationToken ct)
+    {
+        if (refreshOnly) UpdateMigrations.Run(directory, Console.Error.WriteLine);
+        await register(executable, refreshOnly, ct);
+        return refreshOnly ? "Startup registration checked." : "Installed for the current user. Run 'devtunnelsvc start'.";
     }
 }
 

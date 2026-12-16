@@ -6,24 +6,13 @@ namespace DevTunnelSvc.Tunnels;
 
 internal sealed record TunnelKey(string Server, string Id)
 {
-    public static TunnelKey Parse(string? value) => value?.Split('/') switch
-    {
-        [var server, var name] => Relay(server, name),
-        ["relay", var server, var name] => Relay(server, name),
-        _ => throw new ArgumentException("Expected a tunnel name or SERVER/NAME, for example azure/web.")
-    };
-
-    // Only discard the two retired ID formats during upgrades. A damaged relay ID is still an error.
-    internal static bool IsRetired(string value) => value.Split('/') is ["ssh", { Length: > 0 }, { Length: > 0 }] ||
-        (!value.Contains('/') && value.Split('.') is [{ Length: > 0 }, { Length: > 0 }]);
+    public static TunnelKey Parse(string? value) => value?.Split('/') is [var server, var name]
+        ? Relay(server, name) : throw new ArgumentException("Expected a tunnel name or SERVER/NAME, for example azure/web.");
 
     internal static TunnelKey Relay(string server, string id) => new(RequireName(server), RequireName(id));
 
     internal static string RequireName(string? name) => name is not null && RelayApi.IsName(name) ? name :
         throw new ArgumentException("Use 1-32 lowercase letters, digits or hyphens, starting with a letter or digit.");
-
-    // A v3 service or v1 approval helper may still be running the previous release.
-    internal string WireId => $"relay/{this}";
 
     public override string ToString() => $"{Server}/{Id}";
 }
@@ -39,7 +28,6 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
     internal string Role => Host ? "host" : "client";
     // The tunnel port identifies a mapping in either role, so a client maps each tunnel port to one listener.
     public string Name => NameOf(Host, Tunnel.ToString(), TunnelPort);
-    internal string WireName => NameOf(Host, Tunnel.WireId, TunnelPort);
     internal static string NameOf(bool host, string tunnel, int tunnelPort) => $"{(host ? HostPrefix : ClientPrefix)}{tunnel}:{tunnelPort}";
     private string AppLabel => ApprovalId.HasValue ? " (elevated SSH app)" : App is not null ? " (SSH app)" : "";
     public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}{AppLabel}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";

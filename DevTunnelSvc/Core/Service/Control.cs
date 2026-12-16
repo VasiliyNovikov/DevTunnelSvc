@@ -44,11 +44,13 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RelayOrigin { get; init; }
 
-    internal Mapping OpenMapping() => CreateMapping(Command, Tunnel, TunnelPort, LocalPort);
+    internal string? TunnelName => Control.TunnelName(Tunnel);
+
+    internal Mapping OpenMapping() => CreateMapping(Command, TunnelName, TunnelPort, LocalPort);
 
     // Normalize only the tunnel in ROLE:TUNNEL:PORT. The command determines which port it names.
     internal string? RemovalName => Tunnel?.Split(':') is [var role, var tunnel, var port]
-        ? $"{role}:{TunnelKey.Parse(tunnel)}:{port}" : null;
+        ? $"{role}:{Control.TunnelName(tunnel)}:{port}" : null;
 
     // Older services identified clients by listen port. Never let one disconnect the wrong mapping.
     internal static Request RemoveMapping(bool host, string mappingName) =>
@@ -64,6 +66,10 @@ internal static class Control
 {
     // Host and connect now create durable mappings, not just sessions for this service lifetime.
     internal const int ProtocolVersion = 3;
+    // The v3 control pipe and v1 approval helper share a fixed transport ID, not the CLI grammar.
+    internal static string TunnelId(TunnelKey tunnel) => $"relay/{tunnel}";
+    internal static string? TunnelName(string? id) => id?.Split('/') is ["relay", var server, var name] ? $"{server}/{name}" : id;
+
     internal static readonly string PipeName = "DevTunnelSvc-" +
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Environment.UserName)))[..20];
     internal const PipeOptions Options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;

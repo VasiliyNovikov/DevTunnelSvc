@@ -41,3 +41,9 @@ Install and refresh install completions even without a startup registration. Use
 Automatic updates are opt-in per user. The Windows tray and `auto-update enable` share the interruption warning and require explicit consent; disabling never prompts. The service persists the setting and checks immediately and every five minutes while enabled. The detached updater must verify the same instance is still opted in before stopping it and survive shutdown (a separate systemd user unit on Linux). Retry a failed install no earlier than the next poll; never enter a restart loop.
 
 Keep diagnostics bounded and free of credentials and mapping data. Exercise [update and installer fixtures](testing.md#installers-ui-and-updates) before shipping.
+
+## Upgrade migrations
+
+The **newly installed image** runs the scripts in `DevTunnelSvc/Core/Updates/Migrations/` in `UpdateMigrations` registration order. The per-user updater enters through `install --refresh`; the managed Windows updater invokes its own installed service image under its own identity. A manual replacement or an older SCM worker may skip that step, so startup runs the same scripts under the service lease before opening any mappings.
+
+Put each migration in a separate C# file compiled into the verified bundle, not an external script loaded from user state. Register its entry point once. Check the input schema, skip absent or already migrated data, and validate the full result before committing it atomically. The stored schema version is the checkpoint: interruption must leave either the original data or a complete, retryable upgrade. Use [released-format fixtures](testing.md#compatibility-fixtures) for success, failure and reruns. Retire a script by removing its registration, file and specific fixtures when its input version is no longer an upgrade source.

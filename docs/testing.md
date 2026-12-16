@@ -20,7 +20,7 @@ Never sleep and assume readiness. A real deadline should only bound a hung test.
 
 When changing a wire or storage contract, keep a synthetic payload in the shape emitted by a released version, independent of current serializers. Check the observable effect on today's reader and read critical fields from today's output independently. Permit compatible additions; do not assert property ordering or regenerate old inputs from today's records. Add a versioned fixture for intentional breaks and test rejection before side effects.
 
-`ServiceTests` covers v0.1.6 ephemeral hosts, v0.1.16 `stop`, v0.1.22 listen-port `disconnect`, v1 mapping migration, relay registration order and a v3 shutdown exchange. `AutoUpdateTests` covers the v0.1.44 consent and retry timestamp layout. Use synthetic examples only, never captured traffic, keys or real state.
+`ServiceTests` covers v0.1.6 ephemeral hosts, v0.1.16 `stop`, v0.1.22 listen-port `disconnect`, the [v1 to v2 mapping upgrade](releases.md#upgrade-migrations), relay registration order and a v3 shutdown exchange. `LifetimeTests` exercises startup after a skipped update callback. `AutoUpdateTests` covers the v0.1.44 consent and retry timestamp layout. Use synthetic examples only, never captured traffic, keys or real state.
 
 ## Isolation
 
