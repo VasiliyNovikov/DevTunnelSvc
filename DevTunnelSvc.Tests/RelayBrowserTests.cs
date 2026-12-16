@@ -5,7 +5,10 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Authentication;
+using System.Text;
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Relay;
+using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -163,6 +166,42 @@ public sealed partial class RelayTests
     });
 
     [TestMethod]
+    public Task GhosttyConnectsToHostedAppWithItsPublishedFingerprint() => WithViewerAssetsAsync(async (relay, vault) =>
+    {
+        var home = Directory.CreateTempSubdirectory("dts-browser-app-");
+        try
+        {
+            var folder = Path.Combine(home.FullName, ".ssh");
+            StateFile.EnsureDirectory(folder);
+            StateFile.WriteAtomically(Path.Combine(folder, "authorized_keys"),
+                Encoding.ASCII.GetBytes($"ssh-rsa {Convert.ToBase64String(vault.PublicKey)}\n"));
+            var access = new AppAccess(home.FullName, new(home.FullName), Cli.Credentials);
+            var app = HostedApp.FromCli(OperatingSystem.IsWindows()
+                ? [Path.Combine(Environment.SystemDirectory, "choice.exe"), "/M", "Hosted app"]
+                : ["/usr/bin/cat", "-n"]);
+            var map = Mapping.Create(true, Tunnel, 8022, relay.Ports.Reserve());
+            await using var route = await AppTunnel.OpenAsync(map, app, await relay.MachineAsync(), access, Console.WriteLine, relay.Token);
+            var fingerprint = ((AppTunnel)route).Fingerprint;
+            await WithPageAsync(relay, async page =>
+            {
+                await OpenSshAsync(page, relay.Origin, map.TunnelPort, "app",
+                    message => message.Contains(fingerprint, StringComparison.Ordinal));
+                await Assertions.Expect(page.Locator(".viewer-status")).ToHaveTextAsync("Connected", new() { Timeout = 15000 });
+                if (OperatingSystem.IsWindows())
+                    await page.WaitForFunctionAsync("() => window.received.includes('Hosted app')");
+                else
+                {
+                    await SendTerminalLineAsync(page, "hosted");
+                    await page.WaitForFunctionAsync("() => window.received.includes('1\\thosted')");
+                }
+                Assert.AreEqual(fingerprint, relay.Profiles.Read(42).Fingerprint("web", map.TunnelPort));
+                Assert.AreEqual(1, vault.Signatures);
+            });
+        }
+        finally { home.Delete(true); }
+    });
+
+    [TestMethod]
     [DataRow("ed25519", null)]
     [DataRow("rsa", "rsa-sha2-512")]
     [DataRow("ed25519", "rsa-sha2-256")]
@@ -177,16 +216,8 @@ public sealed partial class RelayTests
         await using var route = await machine.OpenAsync(Mapping.Create(true, Tunnel, 2222, sshd.Port), relay.Token);
         await WithPageAsync(relay, async page =>
         {
-            await page.Locator("a[href='/keys']").ClickAsync();
-            await page.Locator("#label").FillAsync("browser");
-            await page.Locator(".key-create button").ClickAsync();
-            await Assertions.Expect(page.Locator(".public-key")).ToContainTextAsync("ssh-rsa ");
-            await page.GotoAsync(relay.Origin.AbsoluteUri);
-            await SelectViewerAsync(page, relay.Origin, 2222, "ssh");
-            await page.Locator("#Username").FillAsync(Environment.UserName);
             var trust = false;
-            page.Dialog += async (_, dialog) => await (trust ? dialog.AcceptAsync() : dialog.DismissAsync());
-            await OpenViewerAsync(page, relay.Origin);
+            await OpenSshAsync(page, relay.Origin, 2222, Environment.UserName, _ => trust);
             await Assertions.Expect(page.Locator(".viewer-status.error")).ToHaveTextAsync("Host not trusted.", new() { Timeout = 30000 });
             Assert.AreEqual(0, vault.Signatures);
             Assert.IsEmpty(relay.Profiles.Read(42).Hosts);
@@ -196,32 +227,23 @@ public sealed partial class RelayTests
                 await page.GetByRole(AriaRole.Link, new() { Name = "Reconnect" }).ClickAsync();
                 await page.Locator("#Username").FillAsync(Environment.UserName);
                 await OpenViewerAsync(page, relay.Origin);
-                await page.Locator("body[data-ready]").WaitForAsync();
+                await page.WaitForFunctionAsync("() => window.received?.includes('Terminal ready')");
             }
 
-            await page.AddInitScriptAsync("""
-                Object.defineProperty(window, 'relayTerminal', { configurable: true, set(ui) {
-                    window.received = '';
-                    const render = ui.write;
-                    ui.write = data => {
-                        render(data);
-                        window.received += new TextDecoder().decode(data);
-                        if (window.received.includes('Terminal ready')) document.body.dataset.ready = 'true';
-                        const echoes = window.received.split('loopback');
-                        if (echoes.length >= 3 && echoes.at(-1).includes(`${ui.rows} ${ui.cols}`)) document.body.dataset.echo = 'true';
-                    };
-                    Object.defineProperty(window, 'relayTerminal', { configurable: true, value: ui });
-                }});
-                """);
             trust = true;
             await ReconnectAsync();
             await CheckZoomAsync(page, "window.relayTerminal.cols");
             var previous = await page.EvaluateAsync<int>("window.relayTerminal.cols");
             await page.SetViewportSizeAsync(930, 520);
             await page.WaitForFunctionAsync("width => window.relayTerminal.cols !== width", previous);
-            await page.Keyboard.TypeAsync("loopback");
-            await page.Keyboard.PressAsync("Enter");
-            await page.Locator("body[data-echo]").WaitForAsync();
+            await SendTerminalLineAsync(page, "loopback");
+            await page.WaitForFunctionAsync("""
+                () => {
+                    const ui = window.relayTerminal;
+                    const echoes = window.received.split('loopback');
+                    return echoes.length >= 3 && echoes.at(-1).includes(`${ui.rows} ${ui.cols}`);
+                }
+                """);
             Assert.AreEqual(1, vault.Signatures);
 
             // A new session must negotiate the login signature again, even with a pinned host.
@@ -230,6 +252,37 @@ public sealed partial class RelayTests
             Assert.AreEqual(2, vault.Signatures);
         });
     });
+
+    private static async Task SendTerminalLineAsync(IPage page, string text)
+    {
+        await page.Keyboard.TypeAsync(text);
+        await page.Keyboard.PressAsync("Enter");
+    }
+
+    private static async Task OpenSshAsync(IPage page, Uri origin, int port, string username, Func<string, bool> trust)
+    {
+        await page.Locator("a[href='/keys']").ClickAsync();
+        await page.Locator("#label").FillAsync("browser");
+        await page.Locator(".key-create button").ClickAsync();
+        await Assertions.Expect(page.Locator(".public-key")).ToContainTextAsync("ssh-rsa ");
+        await page.GotoAsync(origin.AbsoluteUri);
+        await SelectViewerAsync(page, origin, port, "ssh");
+        await page.Locator("#Username").FillAsync(username);
+        await page.AddInitScriptAsync("""
+            Object.defineProperty(window, 'relayTerminal', { configurable: true, set(ui) {
+                window.received = '';
+                const render = ui.write;
+                const decoder = new TextDecoder();
+                ui.write = data => {
+                    render(data);
+                    window.received += decoder.decode(data, { stream: true });
+                };
+                Object.defineProperty(window, 'relayTerminal', { configurable: true, value: ui });
+            }});
+            """);
+        page.Dialog += async (_, dialog) => await (trust(dialog.Message) ? dialog.AcceptAsync() : dialog.DismissAsync());
+        await OpenViewerAsync(page, origin);
+    }
 
     private static async Task SelectViewerAsync(IPage page, Uri origin, int port, string protocol)
     {
