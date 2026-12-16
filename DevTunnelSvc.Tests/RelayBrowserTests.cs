@@ -180,7 +180,7 @@ public sealed partial class RelayTests
                 ? [Path.Combine(Environment.SystemDirectory, "choice.exe"), "/M", "Hosted app"]
                 : ["/usr/bin/cat", "-n"]);
             var map = Mapping.Create(true, Tunnel, 8022, relay.Ports.Reserve());
-            await using var route = await AppTunnel.OpenAsync(map, app, await relay.MachineAsync(), access, Console.WriteLine, relay.Token);
+            await using var route = await AppTunnel.OpenAsync(map, await relay.MachineAsync(), new AppEndpoint(app, access), Console.WriteLine, relay.Token);
             var fingerprint = ((AppTunnel)route).Fingerprint;
             await WithPageAsync(relay, async page =>
             {
