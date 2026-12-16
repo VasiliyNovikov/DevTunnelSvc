@@ -102,7 +102,7 @@ For local Linux testing on Windows, use a disposable WSLC container (`wslc run -
 - Prefer the BCL and the official Dev Tunnels SDK over new runtime dependencies. Use `System.CommandLine` for subcommands; keep forwarding and service logic out of command handlers.
 - Keep protocol and settings types compatible with Native AOT. Use a source-generated `System.Text.Json` context for wire types and version incompatible changes so that an older CLI cannot misinterpret a service response.
 - Prefer a few focused MSTest cases at the behavior boundary: CLI output and exit status, port mappings, and connection lifetime. Extend existing test classes when the behavior belongs there. Keep the default suite independent of live tunnels, GitHub credentials, and fixed local ports.
-- Use LF for text files. Keep useful whitespace and comments.
+- Use LF for text files. Split methods by responsibility rather than removing whitespace or comments to pass a gate.
 
 ## Mandatory agent review
 
