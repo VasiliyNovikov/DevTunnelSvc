@@ -1,0 +1,372 @@
+using System.IO.Pipes;
+using System.Security.Cryptography;
+using DevTunnelSvc.Apps;
+using DevTunnelSvc.Service;
+using DevTunnelSvc.Tunnels;
+using Tmds.Ssh;
+
+namespace DevTunnelSvc.Tests;
+
+public sealed partial class ServiceTests
+{
+    // Real broker, SSH and terminal paths, but no UAC, desktop, live service or privileged processes.
+    private sealed class ApprovalFixture : IAsyncDisposable
+    {
+        private readonly ControlPipe pipe = new("elev-" + Guid.NewGuid().ToString("N")[..12]);
+        private readonly ServiceTests test;
+        private readonly CancellationTokenSource deadline = AppDeadline(30);
+        private CancellationTokenSource? lifetime;
+        private Task? serving;
+        private readonly System.Collections.Concurrent.ConcurrentBag<MemoryStream> pins = [];
+        internal int Launches { get; private set; }
+        internal int Reviews { get; private set; }
+        internal string? LastReview { get; private set; }
+        internal bool Decline { get; set; }
+        internal bool FailUpdate { get; set; }
+        internal TaskCompletionSource? PauseUpdate { get; set; }
+        internal int Transfers { get; private set; }
+        internal int LiveApprovals => pins.Count(p => p.CanRead);
+        internal CancellationToken Token => deadline.Token;
+        internal AppElevation Client { get; }
+        internal bool Running => serving is { IsCompleted: false };
+        private AppBroker? successor;
+
+        internal ApprovalFixture(ServiceTests test)
+        {
+            this.test = test;
+            Client = new(pipe, () => Running, Launch, () => AppAccess.ReadKeys(new(test.stateDirectory.FullName)));
+        }
+
+        internal TunnelService Worker(bool fail = false) => test.AppService(fail: fail, elevation: Client);
+
+        internal Task<(int Code, string Output, string Error)> HostAsync(TunnelService worker, int port, int tunnelPort = 8080) =>
+            Cli.CaptureAsync(["host-app", $"blue-tunnel.use2:{tunnelPort}:{port}", "--elevated", "--", .. InteractiveProgram],
+                worker.ExecuteAsync, Cli.NoLocalActions with { Elevation = Client });
+
+        internal async Task<int> WithApprovedAppAsync(Func<TunnelService, Task> finish)
+        {
+            var port = LoopbackSshd.FreePort();
+            await using var service = Worker();
+            await SignInAsync(service, "fixture");
+            var result = await HostAsync(service, port);
+            Assert.AreEqual(0, result.Code, result.Error);
+            await finish(service);
+            return port;
+        }
+
+        internal AppBroker Broker() => new(pipe, (_, pid) => Assert.AreEqual(Environment.ProcessId, pid), ConfirmAsync, test.events.Enqueue);
+
+        private Task Launch(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            Launches++;
+            lifetime = CancellationTokenSource.CreateLinkedTokenSource(Token);
+            serving = RunAsync(lifetime.Token);
+            return Task.CompletedTask;
+        }
+
+        private async Task RunAsync(CancellationToken ct)
+        {
+            var broker = Broker();
+            var version = "1.0.0";
+            do
+            {
+                successor = null;
+                using (var listener = pipe.Listen())
+                    await broker.RunAsync(listener, version, PrepareAsync, ct);
+                if (successor is null) return;
+                broker = successor;
+                version = "2.0.0";
+                Transfers++;
+            } while (!ct.IsCancellationRequested);
+        }
+
+        private Task<ApprovedApp> ConfirmAsync(AppOffer offer, CancellationToken ct)
+        {
+            Reviews++;
+            var grant = new AppGrant(Guid.NewGuid(), offer, Convert.ToHexString(SHA256.HashData("fixture"u8)));
+            LastReview = offer.Review("test account", grant.Digest);
+            if (Decline) throw new OperationCanceledException("Review declined.");
+            return AcceptAsync(grant, ct);
+        }
+
+        internal Task<ApprovedApp> AcceptAsync(AppGrant grant, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var keys = grant.Offer.ApprovedKeys();
+            var auth = new AppAccess(test.stateDirectory.FullName, Cli.Credentials, () => keys);
+            var pin = new MemoryStream();
+            pins.Add(pin);
+            return Task.FromResult(new ApprovedApp(grant, new AppEndpoint(grant.Offer.App, auth), pin));
+        }
+
+        private async Task<TransferApprovals> PrepareAsync(CancellationToken ct)
+        {
+            if (PauseUpdate is not null) await PauseUpdate.Task.WaitAsync(ct);
+            return TransferAsync;
+        }
+
+        private async Task TransferAsync(AppGrant[] grants, CancellationToken token)
+        {
+            using var link = new TestPipe(10);
+            using var sending = link.Listen();
+            using var receiving = new ControlPipe(link.Name).Open();
+            await Task.WhenAll(sending.WaitForConnectionAsync(token), receiving.ConnectAsync(token));
+            var replacement = Broker();
+            var receive = AppHandoff.ReceiveAsync(receiving, "2.0.0", replacement, AcceptAsync, token);
+            if (FailUpdate)
+            {
+                await Control.WriteAsync(sending, new ApprovalTransfer(1, "wrong-version", grants.Length), AppOfferJson.Default.ApprovalTransfer, token);
+                await receive;
+                Assert.Fail("Accepted a handoff for a different version.");
+            }
+            await Task.WhenAll(receive, AppHandoff.SendAsync(sending, "2.0.0", grants, token));
+            successor = replacement;
+        }
+
+        internal async Task WaitAsync(Func<bool> condition)
+        {
+            while (!condition())
+            {
+                if (serving is { IsFaulted: true }) await serving;
+                await Task.Delay(15, Token);
+            }
+        }
+
+        internal async Task CrashAsync()
+        {
+            if (lifetime is null) return;
+            await lifetime.CancelAsync();
+            try { await serving!; }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            lifetime.Dispose();
+            lifetime = null;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await CrashAsync();
+            deadline.Dispose();
+        }
+    }
+
+    private static async Task WaitForStateAsync(TunnelService service, string expected, CancellationToken ct)
+    {
+        while (!(await service.ExecuteAsync(new("status"), ct)).Contains(expected, StringComparison.Ordinal))
+            await Task.Delay(15, ct);
+    }
+
+    private static async Task UseApprovedTerminalAsync(int port, string identity, string known, CancellationToken ct)
+    {
+        using var ssh = await LoginAsync(port, identity, known, ct);
+        using var terminal = await StartTerminalAsync(ssh, ct);
+        await FinishAsync(terminal, "a", 1, ct);
+    }
+
+    [TestMethod]
+    public async Task ElevatedAppsReviewEveryMappingAndRetainOnlyApprovedKeysAcrossStopAndStart()
+    {
+        await using var helper = new ApprovalFixture(this);
+        var port = LoopbackSshd.FreePort();
+        var identity = Path.Combine(stateDirectory.FullName, "approved.pem");
+        File.Copy(AuthorizeTestKey(), identity);
+        string known;
+        await using (var worker = helper.Worker())
+        {
+            await SignInAsync(worker, "fixture");
+            var result = await helper.HostAsync(worker, port);
+            Assert.AreEqual(0, result.Code, result.Error);
+            Assert.Contains("elevated SSH app", result.Output);
+            Assert.Contains("ssh-rsa SHA256:", helper.LastReview!);
+            Assert.Contains(Path.GetFileName(InteractiveProgram[0]), helper.LastReview!);
+            known = KnownHosts(port);
+            var second = await helper.HostAsync(worker, LoopbackSshd.FreePort(), 8081);
+            Assert.AreEqual(0, second.Code, second.Error);
+            Assert.AreEqual(2, helper.Reviews);
+            Assert.AreEqual(1, helper.Launches);
+            using var ssh = await LoginAsync(port, identity, known, helper.Token);
+            using var open = await StartTerminalAsync(ssh, helper.Token);
+            await worker.ExecuteAsync(new("shutdown"), helper.Token);
+            await helper.WaitAsync(() => open.ExecutionAborted.IsCancellationRequested);
+        }
+        AssertPortFree(port);
+        var persisted = File.ReadAllText(Path.Combine(stateDirectory.FullName, "mappings.json"));
+        Assert.DoesNotContain(Path.GetFileName(InteractiveProgram[0]), persisted);
+        Assert.DoesNotContain("ssh-rsa", persisted);
+        Assert.IsTrue(mappings.Read().All(m => m.ApprovalId.HasValue && m.App is null));
+        var added = AuthorizeTestKey();
+        await using var restored = helper.Worker();
+        await WaitForStateAsync(restored, "8080  Connected", helper.Token);
+        await Assert.ThrowsAsync<SshException>(() => LoginAsync(port, added, known, helper.Token));
+        await UseApprovedTerminalAsync(port, identity, known, helper.Token);
+        await restored.ExecuteAsync(Request.RemoveMapping(true, "blue-tunnel.use2:8080"), helper.Token);
+        AssertPortFree(port);
+        Assert.AreEqual(1, helper.LiveApprovals);
+        await restored.ExecuteAsync(new("logout"), helper.Token);
+        await helper.WaitAsync(() => !helper.Running);
+        Assert.AreEqual(0, helper.LiveApprovals);
+        Assert.AreEqual(1, helper.Launches);
+    }
+
+    [TestMethod]
+    public async Task LostHelperLeavesThePortClosedUntilTheHostApprovesAgain()
+    {
+        await using var fixture = new ApprovalFixture(this);
+        AuthorizeTestKey();
+        var port = await fixture.WithApprovedAppAsync(async service =>
+        {
+            await fixture.CrashAsync();
+            await WaitForStateAsync(service, "Awaiting elevation", fixture.Token);
+        });
+        AssertPortFree(port);
+        var previousId = mappings.Read().Single().ApprovalId;
+        await using var restarted = fixture.Worker();
+        await WaitForStateAsync(restarted, "Awaiting elevation", fixture.Token);
+        Assert.AreEqual(1, fixture.Launches);
+        fixture.Decline = true;
+        Assert.Contains("declined", (await fixture.HostAsync(restarted, port)).Error);
+        Assert.AreEqual(previousId, mappings.Read().Single().ApprovalId);
+        AssertPortFree(port);
+        fixture.Decline = false;
+        var renewed = await fixture.HostAsync(restarted, port);
+        Assert.AreEqual(0, renewed.Code, renewed.Error);
+        Assert.AreNotEqual(previousId, mappings.Read().Single().ApprovalId);
+        Assert.AreEqual(2, fixture.Launches);
+        Assert.AreEqual(3, fixture.Reviews);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task HelperUpdateHandsOffInMemoryOrRetainsOriginalApproval(bool fail)
+    {
+        await using var fixture = new ApprovalFixture(this) { FailUpdate = fail };
+        var identity = AuthorizeTestKey();
+        var target = await fixture.WithApprovedAppAsync(service =>
+            service.ExecuteAsync(new("shutdown-for-update", ServicePid: Environment.ProcessId), fixture.Token));
+        var known = KnownHosts(target);
+        File.Delete(AuthorizedKeys);
+        await fixture.Client.NotifyVersionAsync("2.0.0", fixture.Token);
+        await fixture.WaitAsync(() => fail ? events.Any(e => e.Contains("Helper update failed", StringComparison.Ordinal)) : fixture.Transfers == 1);
+        await using var fresh = fixture.Worker();
+        await WaitForStateAsync(fresh, "Connected", fixture.Token);
+        await UseApprovedTerminalAsync(target, identity, known, fixture.Token);
+        Assert.AreEqual(1, fixture.LiveApprovals);
+        Assert.AreEqual(1, fixture.Reviews);
+        Assert.AreEqual(1, fixture.Launches);
+    }
+
+    [TestMethod]
+    public async Task ElevatedAppGrantCannotMoveToAnotherRouteOrBeReattachedAfterRevocation()
+    {
+        AuthorizeTestKey();
+        await using var fixture = new ApprovalFixture(this);
+        await fixture.WithApprovedAppAsync(worker => worker.ExecuteAsync(new("shutdown"), fixture.Token));
+        var map = mappings.Read().Single();
+        foreach (var changed in new[] { map with { Tunnel = TunnelKey.Parse("other-tunnel.use2") },
+            map with { TunnelPort = 9876 }, map with { LocalPort = 0 } })
+        {
+            var denied = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => fixture.Client.AttachAsync(changed, fixture.Token));
+            Assert.Contains("refused", denied.Message);
+        }
+        await fixture.Client.RevokeAsync(map, fixture.Token);
+        var expired = await Assert.ThrowsExactlyAsync<ApprovalRequiredException>(() => fixture.Client.AttachAsync(map, fixture.Token));
+        Assert.Contains("Awaiting elevation", expired.Message);
+        Assert.AreEqual(0, fixture.LiveApprovals);
+    }
+
+    [TestMethod]
+    public async Task HelperHonorsRevocationWhileAReplacementIsDownloading()
+    {
+        await using var helper = new ApprovalFixture(this) { PauseUpdate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var ct = helper.Token;
+        AuthorizeTestKey();
+        await helper.WithApprovedAppAsync(async service =>
+        {
+            await helper.Client.NotifyVersionAsync("1.0.0", ct);
+            var busy = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => helper.Client.NotifyVersionAsync("2.0.0", ct));
+            Assert.Contains("busy", busy.Message);
+            await service.ExecuteAsync(new("shutdown"), ct);
+        });
+        var map = mappings.Read().Single();
+        await helper.Client.NotifyVersionAsync("2.0.0", ct);
+        var pending = await Assert.ThrowsExactlyAsync<IOException>(() => helper.Client.AttachAsync(map, ct));
+        Assert.Contains("updating", pending.Message);
+        await helper.Client.RevokeAsync(map, ct);
+        helper.PauseUpdate.SetResult();
+        await helper.WaitAsync(() => helper.Transfers == 1);
+        await Assert.ThrowsExactlyAsync<ApprovalRequiredException>(() => helper.Client.AttachAsync(map, ct));
+        Assert.AreEqual(0, helper.LiveApprovals);
+    }
+
+    [TestMethod]
+    [DataRow(0, 1)]
+    [DataRow(1, -1)]
+    [DataRow(1, 33)]
+    public async Task HelperRejectsAnInvalidHandoffBeforeOpeningAnyApp(int protocol, int count)
+    {
+        await using var helper = new ApprovalFixture(this);
+        using var wire = new MemoryStream();
+        var header = new ApprovalTransfer(protocol, "2.0.0", count);
+        await Control.WriteAsync(wire, header, AppOfferJson.Default.ApprovalTransfer, helper.Token);
+        wire.Position = 0;
+        var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+            AppHandoff.ReceiveAsync(wire, header.Target, helper.Broker(), helper.AcceptAsync, helper.Token));
+        Assert.Contains("Invalid approval handoff", error.Message);
+        Assert.AreEqual(0, helper.LiveApprovals);
+    }
+
+    [TestMethod]
+    public async Task HelperNeverTransfersToAnUnreadyPeer()
+    {
+        using var link = new TestPipe(8);
+        using var server = link.Listen();
+        using var peer = new ControlPipe(link.Name).Open();
+        await Task.WhenAll(peer.ConnectAsync(link.Token), server.WaitForConnectionAsync(link.Token));
+        var transfer = AppHandoff.SendAsync(server, "2.0.0", [], link.Token);
+        _ = await Control.ReadAsync(peer, AppOfferJson.Default.ApprovalTransfer, link.Token);
+        await Control.WriteReplyAsync(peer, new(true, "not-ready"), link.Token);
+        var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(() => transfer);
+        Assert.Contains("not ready", error.Message);
+    }
+
+    [TestMethod]
+    public void AppReviewRequiresValidKeysAndACompatibleOffer()
+    {
+        var app = HostedApp.FromCli(InteractiveProgram);
+        var empty = new AppOffer("blue-tunnel.use2", 8022, 8023, app, [], AppOffer.CurrentVersion);
+        Assert.Contains("SSH keys", Assert.ThrowsExactly<InvalidDataException>(() => empty.Validate()).Message);
+        Assert.Contains("protocol", Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Version = 0 }).Validate()).Message);
+        AuthorizeTestKey();
+        var key = AppAccess.ReadKeys(new(stateDirectory.FullName)).Single();
+        Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Keys = [key, null!] }).Validate());
+        Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Keys = [.. Enumerable.Repeat(key, 13)] }).Validate());
+        Assert.Contains("encoding", Assert.ThrowsExactly<InvalidDataException>(() => (key with { Algorithm = "ssh-ed25519" }).Describe()).Message);
+        Assert.ThrowsExactly<InvalidDataException>(() => (key with { Blob = "invalid!" }).Describe());
+        Assert.ThrowsExactly<InvalidDataException>(() => (key with { Algorithm = "unsupported" }).Describe());
+    }
+
+    [TestMethod]
+    public async Task AppElevationFailsClosedBeforePublicationOrWhenTheWorkerChanges()
+    {
+        await using var fixture = new ApprovalFixture(this);
+        var port = LoopbackSshd.FreePort();
+        await using var unavailable = CreateService(backend);
+        Assert.Contains("per-user service", (await fixture.HostAsync(unavailable, port)).Error);
+        await using var worker = fixture.Worker(fail: true);
+        await SignInAsync(worker, "fixture");
+        Assert.Contains("authorized_keys", (await fixture.HostAsync(worker, port)).Error);
+        Assert.AreEqual(0, fixture.Launches);
+        AuthorizeTestKey();
+        Assert.Contains("permission denied", (await fixture.HostAsync(worker, port)).Error);
+        await fixture.WaitAsync(() => fixture.LiveApprovals == 0);
+        var invalid = Host with { Command = "host-elevated-app", ApprovalId = Guid.NewGuid(), ServicePid = -1 };
+        var changed = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => worker.ExecuteAsync(invalid, fixture.Token));
+        Assert.Contains("service changed", changed.Message);
+        Assert.ThrowsExactly<ArgumentException>(() => (invalid with { App = HostedApp.FromCli(InteractiveProgram) }).OpenMapping());
+        Assert.ThrowsExactly<ArgumentException>(() => (invalid with { ApprovalId = Guid.Empty }).OpenMapping());
+        Assert.ThrowsExactly<ArgumentException>(() => (invalid with { PortProtocol = "https" }).OpenMapping());
+        AssertNoMappings(backend);
+        AssertPortFree(port);
+    }
+}

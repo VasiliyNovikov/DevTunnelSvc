@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Security.Principal;
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
@@ -200,6 +201,51 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    public async Task AppApprovalUsesTheSystemBootstrapWithoutPassingACommandOrKeyOnTheCommandLine()
+    {
+        var owner = new SecurityIdentifier("S-1-5-21-10-20-30-1004");
+        var info = WindowsServiceSetup.AppBroker(owner);
+        Assert.AreEqual("runas", info.Verb);
+        Assert.AreEqual(Environment.SystemDirectory, info.WorkingDirectory);
+        var script = info.ArgumentList[^1];
+        Assert.EndsWith($"-OwnerSid '{owner.Value}' -AppBroker", script);
+        Assert.DoesNotContain("authorized_keys", script);
+        // Parse, but never run, the embedded administrator bootstrap in the supported PowerShell version.
+        var parse = new ProcessStartInfo(info.FileName, (string[])["-NoProfile", "-NonInteractive", "-Command",
+            "$errors=$null; $null=[Management.Automation.Language.Parser]::ParseInput($env:REVIEW_SCRIPT,[ref]$null,[ref]$errors); if ($errors) { $errors.Message; exit 1 }"])
+        { RedirectStandardOutput = true, RedirectStandardError = true };
+        parse.Environment["REVIEW_SCRIPT"] = script;
+        var result = await Process.RunAndCaptureTextAsync(parse);
+        Assert.AreEqual(0, result.ExitStatus.ExitCode, result.StandardOutput + result.StandardError);
+    }
+
+    [TestMethod]
+    public async Task ApprovalPipesCheckWindowsSessionAndPeerProcessOnEachConnection()
+    {
+        var me = WindowsServiceRegistration.CurrentUser();
+        using var self = Process.GetCurrentProcess();
+        var pipe = new ManagedPipe($"app-pipe-test-{Guid.NewGuid():N}", me, me, self.SessionId);
+        Assert.IsFalse(ApprovalPipes.Exists(pipe.Name));
+        using var server = pipe.Listen();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var wait = server.WaitForConnectionAsync(timeout.Token);
+        Assert.IsTrue(ApprovalPipes.Exists(pipe.Name));
+        using var connected = await AppElevation.OpenAsync(pipe, timeout.Token);
+        await wait;
+        ApprovalPipes.VerifyClient(server, self.Id, self.SessionId);
+        ApprovalPipes.VerifyPredecessor(connected, self.Id);
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ApprovalPipes.VerifyServer(connected, self.SessionId + 1));
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ApprovalPipes.VerifyClient(server, self.Id + 1, self.SessionId));
+        Assert.ThrowsExactly<UnauthorizedAccessException>(() => ApprovalPipes.VerifyPredecessor(connected, self.Id + 1));
+        using var replacement = pipe.Listen(successor: true);
+        server.Dispose();
+        var next = replacement.WaitForConnectionAsync(timeout.Token);
+        using var afterHandoff = await AppElevation.OpenAsync(pipe, timeout.Token);
+        await next;
+        ApprovalPipes.VerifyServer(afterHandoff, self.SessionId);
+    }
+
+    [TestMethod]
     public async Task SwitchingBackWaitsForTheSelectedDesktopToClose()
     {
         var name = "dts-test-" + Guid.NewGuid().ToString("N");
@@ -349,5 +395,39 @@ public sealed class WindowsUiTests
             using var reader = new StreamReader(file, leaveOpen: true);
             return reader.ReadToEnd();
         }
+    }
+}
+
+public sealed partial class ServiceTests
+{
+    [TestMethod]
+    public async Task WindowsAppReviewLocksTheTrustedExecutableAndRefusesAChangedImageOnHandoff()
+    {
+        using var deadline = AppDeadline();
+        var ct = deadline.Token;
+        AuthorizeTestKey();
+        var keys = AppAccess.ReadKeys(new(stateDirectory.FullName));
+        var program = HostedApp.FromCli([.. InteractiveProgram, "quoted \"argument\"\nsecond line"]);
+        var offer = new AppOffer("blue-tunnel.use2", 8022, 10022, program, [.. keys], AppOffer.CurrentVersion);
+        var prompts = new List<string>();
+        var review = new WindowsAppReview(stateDirectory.FullName, Cli.Credentials, "approved user",
+            (text, _) => { prompts.Add(text); return Task.FromResult(true); });
+        await using var approved = await review.ReviewAsync(offer, ct);
+        var message = prompts.Single();
+        Assert.Contains("approved user", message);
+        Assert.Contains("choice.exe", message);
+        Assert.Contains("8022", message);
+        Assert.Contains("ssh-rsa SHA256:", message);
+        Assert.Contains(approved.Grant.Digest, message);
+        Assert.DoesNotContain("\nsecond line", message);
+        Assert.DoesNotContain(keys.Single().Blob, message);
+        Assert.AreEqual(Environment.SystemDirectory, approved.Grant.Offer.App.WorkingDirectory);
+        await using var replacement = await review.AdoptAsync(approved.Grant, ct);
+        Assert.AreEqual(1, prompts.Count);
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => review.AdoptAsync(approved.Grant with { Digest = "changed" }, ct));
+        var other = program with { Executable = Path.Combine(stateDirectory.FullName, "user-writable.exe") };
+        await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => review.ReviewAsync(offer with { App = other }, ct));
+        var deny = new WindowsAppReview(stateDirectory.FullName, Cli.Credentials, "test", (_, _) => Task.FromResult(false));
+        await Assert.ThrowsAsync<OperationCanceledException>(() => deny.ReviewAsync(offer, ct));
     }
 }

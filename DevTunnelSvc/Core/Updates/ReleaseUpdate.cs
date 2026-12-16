@@ -82,6 +82,13 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
 
     private async Task DownloadAndInstallAsync(ReleaseInfo release, ReleaseTarget target, CancellationToken ct)
     {
+        await DownloadImageAsync(release, target.Executable, false, ct);
+        // After replacement, even a cancelled caller owes the new binary its startup refresh.
+        await target.RefreshStartup();
+    }
+
+    internal async Task DownloadImageAsync(ReleaseInfo release, string executable, bool createNew, CancellationToken ct)
+    {
         var name = AssetName(OperatingSystem.IsWindows(), RuntimeInformation.ProcessArchitecture);
         var asset = release.Assets.SingleOrDefault(a => a.Name == name)
             ?? throw new InvalidDataException($"Release {release.TagName} has no {name} asset.");
@@ -89,9 +96,7 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
             HttpCompletionOption.ResponseHeadersRead, ct);
         response.EnsureSuccessStatusCode();
         using var stream = await response.Content.ReadAsStreamAsync(ct);
-        await InstallAsync(target.Executable, asset, stream, ct);
-        // After replacement, even a cancelled caller owes the new binary its startup refresh.
-        await target.RefreshStartup();
+        await InstallAsync(executable, asset, stream, createNew, ct);
     }
 
     internal static string AssetName(bool windows, Architecture architecture)
@@ -110,7 +115,7 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
         return latest > installed || (latest == installed && parts.Length > 1);
     }
 
-    private static async Task InstallAsync(string executable, ReleaseAsset asset, Stream input, CancellationToken ct)
+    private static async Task InstallAsync(string executable, ReleaseAsset asset, Stream input, bool createNew, CancellationToken ct)
     {
         var download = $"{executable}.{Guid.NewGuid():N}.download";
         var extracted = download + ".exe";
@@ -131,7 +136,9 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
                 }
             }
             ct.ThrowIfCancellationRequested();
-            Replace(executable, OperatingSystem.IsWindows() ? extracted : download);
+            var image = OperatingSystem.IsWindows() ? extracted : download;
+            if (createNew) File.Move(image, executable);
+            else Replace(executable, image);
         }
         finally { File.Delete(extracted); File.Delete(download); }
     }

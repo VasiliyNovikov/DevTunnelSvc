@@ -14,7 +14,7 @@ internal sealed record TunnelListing(IReadOnlyList<TunnelSummary> Tunnels, strin
 }
 
 internal sealed class TunnelProviders(ICloudTunnelProvider cloud, Func<bool> signedIn, SshServers servers,
-    Func<SshServer, ITunnelProvider> ssh, RelayServers? relays = null, AppAccess? appAccess = null)
+    Func<SshServer, ITunnelProvider> ssh, RelayServers? relays = null, AppAccess? appAccess = null, AppElevation? elevation = null)
 {
     internal SshServers Servers => servers;
     internal RelayServers Relays => relays ?? throw new InvalidOperationException("Relay support is not configured.");
@@ -28,13 +28,24 @@ internal sealed class TunnelProviders(ICloudTunnelProvider cloud, Func<bool> sig
         return key.Server is null ? Cloud : ssh(servers.Get(key.Server));
     }
 
-    internal Task<ILiveTunnel> OpenAsync(Mapping map, Action<string> writeEvent, CancellationToken ct)
+    internal async Task<ILiveTunnel> OpenAsync(Mapping map, Action<string> writeEvent, CancellationToken ct)
     {
         var provider = For(map.Tunnel);
-        if (map.App is null) return provider.OpenAsync(map, ct);
-        if (appAccess is null) throw new InvalidOperationException("App hosting is not configured.");
-        return AppTunnel.OpenAsync(map with { App = null }, map.App, provider, appAccess, writeEvent, ct);
+        if (!map.HostsApp) return await provider.OpenAsync(map, ct);
+        var endpoint = map.ApprovalId.HasValue
+            ? await (elevation ?? throw new ApprovalRequiredException()).AttachAsync(map, ct)
+            : new AppEndpoint(map.App!, appAccess ?? throw new InvalidOperationException("App hosting is not configured."));
+        return await AppTunnel.OpenAsync(map.PortOnly(), provider, endpoint, writeEvent, ct);
     }
+
+    internal void RequireElevation(TunnelKey key)
+    {
+        if (elevation is null) throw new InvalidOperationException("Elevation requires the signed-in Windows per-user service.");
+        _ = For(key);
+    }
+
+    internal Task RevokeAsync(Mapping map, CancellationToken ct) => map.ApprovalId.HasValue && elevation is not null
+        ? elevation.RevokeAsync(map, ct) : Task.CompletedTask;
 
     // The original --server catalog requests carry an alias, not a provider. Mapping IDs also specify the provider.
     internal ITunnelProvider Named(string? alias)
@@ -67,8 +78,9 @@ internal sealed class TunnelProviders(ICloudTunnelProvider cloud, Func<bool> sig
     internal Task<string> RemoveAsync(string name, CancellationToken ct) => relays?.Find(name) is { } provider
         ? relays.RemoveAsync(provider, ct) : Task.FromResult(servers.Remove(name));
 
-    internal Task LogoutAsync() => HasRelays
-        ? Task.WhenAll(Relays.All.Select(p => p.Login.ReplaceAsync(null, CancellationToken.None))) : Task.CompletedTask;
+    internal Task LogoutAsync() => Task.WhenAll(
+        HasRelays ? Task.WhenAll(Relays.All.Select(p => p.Login.ReplaceAsync(null, CancellationToken.None))) : Task.CompletedTask,
+        elevation?.LogoutAsync() ?? Task.CompletedTask);
 
     internal async Task<TunnelListing> ListAsync(CancellationToken ct)
     {

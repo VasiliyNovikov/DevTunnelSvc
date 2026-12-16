@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Reflection;
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
@@ -14,7 +16,7 @@ internal static class ServiceLifetime
 
     internal static async Task RunAsync(TextWriter log, ControlPipe name, string stateDirectory, SshKeyHome home, AutoUpdateActions backgroundUpdates,
         CredentialProtection credentials, CancellationToken ct, TrayLifetime.Factory? createTray = null,
-        Func<CancellationTokenSource, IDisposable?>? registerShutdown = null, bool serveDesktop = false)
+        Func<CancellationTokenSource, IDisposable?>? registerShutdown = null, bool serveDesktop = false, AppElevation? elevation = null)
     {
         var events = new AppLog(stateDirectory, "service", log.WriteLine);
         events.Write($"Starting DevTunnelSvc {CliApplication.Version}.");
@@ -23,7 +25,7 @@ internal static class ServiceLifetime
             using var instance = InstanceLease.Acquire(stateDirectory);
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
             using var term = registerShutdown?.Invoke(lifetime);
-            await ServiceHost.RunAsync(name, stateDirectory, home, log, events.Write, backgroundUpdates, credentials, createTray, lifetime, serveDesktop);
+            await ServiceHost.RunAsync(name, stateDirectory, home, log, events.Write, backgroundUpdates, credentials, createTray, lifetime, serveDesktop, elevation);
         }
         catch (Exception ex) { events.Write($"Service failed: {AppLog.ErrorCode(ex)}"); throw; }
         events.Write("Service stopped.");
@@ -48,6 +50,7 @@ internal static class ServiceLifetime
         }
     }
 
+    internal static string ApplicationVersion => typeof(ServiceLifetime).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
     internal static string ApplicationExecutable() => RequireExecutable(Environment.ProcessPath);
 
     internal static string RequireExecutable(string? executable)

@@ -8,17 +8,19 @@ using Microsoft.Win32;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed record ManagedPipe(string PipeName, SecurityIdentifier ServiceSid, SecurityIdentifier OwnerSid) : ControlPipe(PipeName)
+internal sealed record ManagedPipe(string PipeName, SecurityIdentifier ServerSid, SecurityIdentifier OwnerSid, int? Session = null) : ControlPipe(PipeName)
 {
-    internal override NamedPipeServerStream Listen()
+    internal override NamedPipeServerStream Listen() => Listen(successor: false);
+
+    internal NamedPipeServerStream Listen(bool successor)
     {
         var acl = new PipeSecurity();
-        acl.SetOwner(ServiceSid);
+        acl.SetOwner(ServerSid);
         acl.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
-        acl.AddAccessRule(new(ServiceSid, PipeAccessRights.FullControl, AccessControlType.Allow));
-        acl.AddAccessRule(new(OwnerSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-        return NamedPipeServerStreamAcl.Create(Name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 0, 0, acl);
+        acl.AddAccessRule(new(ServerSid, PipeAccessRights.FullControl, AccessControlType.Allow));
+        if (OwnerSid != ServerSid) acl.AddAccessRule(new(OwnerSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        var options = successor ? PipeOptions.Asynchronous : PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance;
+        return NamedPipeServerStreamAcl.Create(Name, PipeDirection.InOut, Session.HasValue ? 2 : 1, PipeTransmissionMode.Byte, options, 0, 0, acl);
     }
 
     internal override NamedPipeClientStream Open() => new(".", Name, PipeAccessRights.ReadWrite, PipeOptions.Asynchronous,
@@ -26,8 +28,9 @@ internal sealed record ManagedPipe(string PipeName, SecurityIdentifier ServiceSi
 
     internal override void VerifyServer(NamedPipeClientStream pipe)
     {
-        if (!ServiceSid.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier))))
-            throw new UnauthorizedAccessException("Unexpected Windows Service pipe owner. No request was sent.");
+        if (!ServerSid.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier))))
+            throw new UnauthorizedAccessException("Unexpected Windows pipe owner. No request was sent.");
+        if (Session is int session) ApprovalPipes.VerifyServer(pipe, session);
     }
 }
 

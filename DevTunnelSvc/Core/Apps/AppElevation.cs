@@ -1,0 +1,81 @@
+using System.Globalization;
+using System.IO.Pipes;
+using DevTunnelSvc.Service;
+using DevTunnelSvc.Tunnels;
+
+namespace DevTunnelSvc.Apps;
+
+// Only an explicit CLI request can launch the helper. The worker never receives the command line or keys.
+internal sealed class AppElevation(ControlPipe broker, Func<bool> running, Func<CancellationToken, Task> launch,
+    Func<IReadOnlySet<AppPublicKey>> readKeys)
+{
+    internal async Task<string> PublishAsync(Mapping map, HostedApp app, Func<Request, CancellationToken, Task<string>> send, CancellationToken ct)
+    {
+        var tunnel = map.Tunnel.ToString();
+        var worker = await send(new("prepare-app-elevation", tunnel, map.TunnelPort, map.LocalPort), ct);
+        if (!int.TryParse(worker, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0)
+            throw new InvalidDataException("The service returned an invalid process ID. Elevation was not requested.");
+        var offer = new AppOffer(tunnel, map.TunnelPort, map.LocalPort, app, [.. readKeys()], AppOffer.CurrentVersion);
+        offer.Validate();
+        app.RequireAvailable();
+        if (!running()) await launch(ct);
+        var invitation = await CommandAsync(new("review"), ct);
+        using var review = await OpenAsync(Channel(invitation), ct);
+        await Control.WriteAsync(review, offer, AppOfferJson.Default.AppOffer, ct);
+        var id = Guid.ParseExact(await Control.ReadReplyAsync(review, ct), "N");
+        var request = new Request("host-elevated-app", tunnel, map.TunnelPort, map.LocalPort, ServicePid: pid) { ApprovalId = id };
+        var result = await send(request, ct);
+        await review.WriteAsync(new byte[] { 1 }, ct);
+        if (await Control.ReadReplyAsync(review, ct) != "published") throw new IOException("Approval did not commit.");
+        return result;
+    }
+
+    internal async Task<IAppEndpoint> AttachAsync(Mapping map, CancellationToken ct)
+    {
+        if (!running()) throw new ApprovalRequiredException();
+        var result = await CommandAsync(ForMap("attach", map), ct);
+        if (result == "expired") throw new ApprovalRequiredException();
+        if (result == "updating") throw new IOException("The elevated helper is updating.");
+        var name = Channel(result);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(8));
+        var control = await OpenAsync(name, limit.Token);
+        try { return new AppLink(control, name, await Control.ReadReplyAsync(control, limit.Token)); }
+        catch { control.Dispose(); throw; }
+    }
+
+    private ControlPipe Channel(string ticket) => broker.Child("-" + Guid.ParseExact(ticket, "N").ToString("N"));
+
+    private static Request ForMap(string operation, Mapping map) =>
+        new(operation, map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { ApprovalId = map.ApprovalId };
+
+    internal Task RevokeAsync(Mapping map, CancellationToken ct) =>
+        running() ? CommandAsync(ForMap("revoke", map), ct) : Task.CompletedTask;
+
+    internal Task LogoutAsync() => running() ? CommandAsync(new("logout"), CancellationToken.None) : Task.CompletedTask;
+
+    internal async Task NotifyVersionAsync(string version, CancellationToken ct)
+    {
+        if (!running()) return;
+        var status = await CommandAsync(new("version", Server: version), ct);
+        if (status == "busy")
+            throw new InvalidOperationException("The approval helper is busy. Stop the per-user service and retry 'install --refresh'.");
+        if (status is not ("current" or "upgrade" or "updating"))
+            throw new InvalidDataException("Unknown app helper update state.");
+    }
+
+    private Task<string> CommandAsync(Request request, CancellationToken ct) =>
+        Control.ExchangeAsync(request with { ServicePid = Environment.ProcessId }, broker, 15000, TimeSpan.FromSeconds(30), ct);
+
+    internal static async Task<NamedPipeClientStream> OpenAsync(ControlPipe endpoint, CancellationToken ct)
+    {
+        var client = endpoint.Open();
+        try
+        {
+            await client.ConnectAsync(5000, ct);
+            endpoint.VerifyServer(client);
+            return client;
+        }
+        catch { client.Dispose(); throw; }
+    }
+}

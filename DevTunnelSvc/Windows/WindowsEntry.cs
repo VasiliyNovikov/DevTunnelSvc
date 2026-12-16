@@ -17,7 +17,11 @@ internal sealed class WindowsEntry(HttpClient http, Func<WindowsServiceRegistrat
 
     internal async Task<int> RunAsync(string[] args)
     {
-        try { return await DispatchAsync(args); }
+        try
+        {
+            if (args is [WindowsAppBroker.Command, ..]) return await WindowsAppBroker.RunAsync(args, http);
+            return await DispatchAsync(args);
+        }
         catch (Exception ex) { Console.Error.WriteLine(AppLog.Detail(ex)); return 1; }
     }
 
@@ -25,7 +29,7 @@ internal sealed class WindowsEntry(HttpClient http, Func<WindowsServiceRegistrat
     {
         var platform = new WindowsPlatform(registration, _ => WindowsPlatform.LaunchAsync(ServiceLifetime.ApplicationExecutable(), i => Process.Start(i)!.Dispose()),
             () => new MappingFile(InstanceLease.DefaultDirectory).Read())
-        { ManagedUpdate = RunUpdateAsync };
+        { ManagedUpdate = RunUpdateAsync, AppElevation = WindowsAppBroker.Client() };
         if (ManagedServiceCommands.Matches(args))
             return await ManagedServiceCommands.InvokeAsync(args, http, platform.Credentials);
         var app = new CliApplication(platform);

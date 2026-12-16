@@ -1,6 +1,6 @@
 ﻿using System.CommandLine;
-using System.Reflection;
 using System.Diagnostics;
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
@@ -16,6 +16,7 @@ internal interface IHostPlatform
     ControlPipe Endpoint => new(Control.PipeName);
     Task<string> SendAsync(Request request, CancellationToken ct) => Control.SendAsync(request, Endpoint, ct);
     Func<UpdateOptions, CancellationToken, Task<string>>? NativeUpdate => null;
+    AppElevation? AppElevation => null;
     Task LaunchServiceAsync(CancellationToken ct);
     Task<string> StopAsync(Func<CancellationToken, Task<string>> stopForeground, CancellationToken ct) => stopForeground(ct);
     void RequireForegroundAllowed() { }
@@ -56,7 +57,7 @@ internal sealed class CliApplication(IHostPlatform platform)
           --version                       Print the embedded release version
         """;
 
-    internal static string Version => typeof(CliApplication).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+    internal static string Version => ServiceLifetime.ApplicationVersion;
     private static readonly HttpClient Http = GitHubOAuth.CreateClient();
 
     // Only the native entry points call this overload. Test callers supply their own pipe and actions.
@@ -70,13 +71,16 @@ internal sealed class CliApplication(IHostPlatform platform)
                 platform.RequireForegroundAllowed();
                 return RunServiceAsync(log, ct, createTray);
             }, platformCommands)
-        { Stop = ct => platform.StopAsync(t => Send(new("shutdown"), t), ct) };
+        {
+            Stop = ct => platform.StopAsync(t => Send(new("shutdown"), t), ct),
+            Elevation = platform.AppElevation
+        };
         return RunAsync(args, Console.In, Console.Out, Console.Error, Send, actions);
     }
 
     public Task RunServiceAsync(TextWriter log, CancellationToken ct, TrayLifetime.Factory? tray = null, bool serveDesktop = false) =>
         ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory, ServiceLifetime.UserHome, BackgroundUpdates, platform.Credentials,
-            ct, tray, platform.RegisterShutdown, serveDesktop);
+            ct, tray, platform.RegisterShutdown, serveDesktop, platform.AppElevation);
 
     internal static async Task<int> RunAsync(string[] args, TextReader input, TextWriter output, TextWriter error,
         Func<Request, CancellationToken, Task<string>> send, LocalActions actions)
@@ -84,6 +88,8 @@ internal sealed class CliApplication(IHostPlatform platform)
         if (args is [] or ["-h"] or ["--help"])
         {
             output.WriteLine(Usage);
+            if (actions.Elevation is not null)
+                output.WriteLine("  host-app --elevated             Approve an elevated app and SSH keys for this Windows sign-in");
             foreach (var command in actions.PlatformCommands.Where(c => !c.Hidden))
                 output.WriteLine($"  {command.Name,-32}{command.Description}");
             return 0;

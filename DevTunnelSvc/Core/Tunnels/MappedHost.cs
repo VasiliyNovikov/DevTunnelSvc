@@ -194,20 +194,10 @@ internal sealed class MappedHost : TunnelRelayTunnelHost, IHostedConnection
             {
                 await target.ConnectAsync(IPAddress.Loopback, targetPort, ct);
                 target.Client.ConfigureSocketOptionsForSsh();
-                await CopyUntilEitherEndsAsync(channel, target.GetStream(), ct);
+                await StreamBridge.CopyAsync(channel, target.GetStream(), ct);
             }
             catch (SocketException) { /* A refused target only closes this client's channel. */ }
         }
-    }
-
-    // Like the SDK's forwarder, close both directions when either side ends the connection.
-    private static async Task CopyUntilEitherEndsAsync(Stream channel, Stream target, CancellationToken ct)
-    {
-        using var ending = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Task[] copies = [channel.CopyToAsync(target, ending.Token), target.CopyToAsync(channel, ending.Token)];
-        await Task.WhenAny(copies);
-        await ending.CancelAsync();
-        await Task.WhenAll(copies).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
     protected override async Task DisposeConnectionAsync()

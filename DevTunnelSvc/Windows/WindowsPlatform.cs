@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
@@ -12,6 +13,7 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
     Func<Mapping[]> readUserMappings) : IHostPlatform
 {
     internal Func<UpdateOptions, CancellationToken, Task<string>>? ManagedUpdate { get; init; }
+    public AppElevation? AppElevation { get; init; }
     public ControlPipe Endpoint => registration()?.Instance?.Pipe ?? new ControlPipe(Control.PipeName);
 
     public Task<string> SendAsync(Request request, CancellationToken ct)
@@ -27,7 +29,7 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
     private async Task<Request> PrepareLoginAsync(Request login, ControlPipe pipe, CancellationToken ct) =>
         (await Control.SendAsync(new("mapping-import-status"), pipe, ct)) switch
         {
-            "pending" => login with { Command = "login-with-mappings", Import = [.. readUserMappings().Where(m => m.App is null).Select(SavedMapping.From)] },
+            "pending" => login with { Command = "login-with-mappings", Import = [.. readUserMappings().Where(m => !m.HostsApp).Select(SavedMapping.From)] },
             "complete" => login,
             _ => throw new InvalidDataException("Invalid mapping enrollment status.")
         };
@@ -35,7 +37,8 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
     public Func<UpdateOptions, CancellationToken, Task<string>>? NativeUpdate => registration()?.Instance is null ? null :
         ManagedUpdate ?? throw new InvalidOperationException("The managed updater is not configured.");
 
-    public CredentialProtection Credentials { get; } = new("github.dpapi",
+    public CredentialProtection Credentials => UserProtection;
+    internal static CredentialProtection UserProtection { get; } = new("github.dpapi",
         bytes => ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser),
         bytes => ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser));
 
@@ -80,7 +83,7 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
         if (!refreshOnly) scm?.RequireWorker(executable);
         InstallForUser(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify),
             () => RegisterRunKey(executable, refreshOnly, scm), ct);
-        return Task.CompletedTask;
+        return scm is null && AppElevation is not null ? AppElevation.NotifyVersionAsync(CliApplication.Version, ct) : Task.CompletedTask;
     }
 
     internal static void InstallForUser(string documents, Action registerStartup, CancellationToken ct)

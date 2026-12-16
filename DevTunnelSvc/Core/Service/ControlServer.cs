@@ -32,11 +32,17 @@ internal static class ControlServer
         }
     }
 
-    private static async Task<bool> HandleAsync(Stream pipe, Func<Request, CancellationToken, Task<string>> execute, CancellationToken ct)
+    internal static async Task<Request> ReadRequestAsync(Stream pipe, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
-        var request = await Control.ReadAsync(pipe, ControlJson.Default.Request, deadline.Token);
+        return await Control.ReadAsync(pipe, ControlJson.Default.Request, deadline.Token);
+    }
+
+    private static async Task<bool> HandleAsync(Stream pipe, Func<Request, CancellationToken, Task<string>> execute, CancellationToken ct)
+    {
+        var request = await ReadRequestAsync(pipe, ct);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(50));
         Reply reply;
         try { reply = new(true, await execute(request, deadline.Token)); }

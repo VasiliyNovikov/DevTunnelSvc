@@ -22,10 +22,10 @@ public sealed partial class ServiceTests
     private AppAccess Access(bool managed = false) => new(stateDirectory.FullName, new(stateDirectory.FullName, managed), Cli.Credentials);
     private static CancellationTokenSource AppDeadline(int seconds = 15) => new(TimeSpan.FromSeconds(seconds));
 
-    private TunnelService AppService(RelayServers? relays = null, bool managed = false, bool fail = false)
+    private TunnelService AppService(RelayServers? relays = null, bool managed = false, bool fail = false, AppElevation? elevation = null)
     {
         var providers = new TunnelProviders(fail ? new TestBackend { Fail = true } : backend, () => credential.IsSignedIn,
-            new(stateDirectory.FullName), _ => backend, relays, Access(managed));
+            new(stateDirectory.FullName), _ => backend, relays, Access(managed), elevation);
         return new(providers, credential, mappings, events.Enqueue);
     }
 

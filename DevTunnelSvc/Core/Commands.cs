@@ -21,6 +21,7 @@ internal sealed record LocalActions(
     params Command[] PlatformCommands)
 {
     internal Func<CancellationToken, Task<string>>? Stop { get; init; }
+    internal AppElevation? Elevation { get; init; }
 }
 
 internal sealed class Commands(TextReader input, TextWriter output, TextWriter error, Func<Request, CancellationToken, Task<string>> send, LocalActions localActions)
@@ -264,14 +265,18 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     {
         var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT[:SSH_PORT], with the SSH listener on host loopback." };
         var mode = new Option<string>("--mode") { Description = "Independent terminal per SSH client (default)." };
+        var elevated = new Option<bool>("--elevated") { Description = "Request UAC and review this app and its SSH keys for this Windows sign-in." };
         mode.AcceptOnlyFromAmong("independent");
         var command = Action("host-app", (r, ct) =>
         {
             var map = Mapping.Parse(true, r.GetRequiredValue(mapping));
-            return send(new("host-app", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { App = HostedApp.FromCli(program) }, ct);
+            var app = HostedApp.FromCli(program);
+            if (localActions.Elevation is { } elevation && r.GetValue(elevated)) return elevation.PublishAsync(map, app, send, ct);
+            return send(new("host-app", map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { App = app }, ct);
         }, "Publish an interactive SSH app. Append -- PROGRAM [ARGS...]. Uses the host user's ~/.ssh/authorized_keys.");
         command.Arguments.Add(mapping);
         command.Options.Add(mode);
+        if (localActions.Elevation is not null) command.Options.Add(elevated);
         return command;
     }
 

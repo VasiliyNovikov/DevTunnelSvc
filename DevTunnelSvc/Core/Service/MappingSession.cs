@@ -12,7 +12,9 @@ internal sealed class MappingSession : IAsyncDisposable
     private readonly Task monitor;
     private volatile ILiveTunnel? relay;
     private volatile string state = "Restoring";
+    private const string ApprovalPending = "Awaiting elevation";
     internal Mapping Map { get; }
+    internal bool AwaitingElevation => state == ApprovalPending;
     internal string Description => relay is AppTunnel app ? $"{Map.Route}  SSH host key: {app.Fingerprint}" : Map.Route;
     internal bool Saved { get; set; } = true;
     internal string State => !Saved ? "Close failed (not saved)" : relay is { ConnectionLost.IsCompleted: false } live ? live.State : state;
@@ -33,18 +35,37 @@ internal sealed class MappingSession : IAsyncDisposable
         // An offline peer must not delay the control pipe, the tray, or another mapping.
         await Task.Yield();
         if (relay is null) writeEvent($"Restoring {Map.Role} mapping.");
-        while (true)
+        try
         {
-            if (relay is { } live)
+            while (true)
             {
-                await live.ConnectionLost.WaitAsync(ct);
-                ct.ThrowIfCancellationRequested();
-                state = "Retrying (relay disconnected)";
-                writeEvent($"Reconnecting {Map.Role} mapping.");
-                await waitForRetry(ct);
+                if (relay is { } live) await WaitForLossAsync(live, ct);
+                await RestoreAsync(ct);
             }
-            await RestoreAsync(ct);
         }
+        catch (ApprovalRequiredException)
+        {
+            if (relay is { } live) await live.DisposeAsync();
+            relay = null;
+            state = ApprovalPending;
+            writeEvent("Elevated app awaiting local approval.");
+        }
+    }
+
+    private async Task WaitForLossAsync(ILiveTunnel live, CancellationToken ct)
+    {
+        var ended = (live as AppTunnel)?.ApprovalEnded;
+        var lost = live.ConnectionLost;
+        await (ended is null ? lost : Task.WhenAny(ended, lost)).WaitAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        if (ended?.IsCompleted == true)
+        {
+            await DetachAsync(live);
+            return;
+        }
+        state = "Retrying (relay disconnected)";
+        writeEvent($"Reconnecting {Map.Role} mapping.");
+        await waitForRetry(ct);
     }
 
     private async Task RestoreAsync(CancellationToken ct)
@@ -56,12 +77,13 @@ internal sealed class MappingSession : IAsyncDisposable
             attempt.CancelAfter(TimeSpan.FromSeconds(50));
             try
             {
+                if (relay is AppTunnel { ApprovalEnded.IsCompleted: true } detached) await DetachAsync(detached);
                 if (relay is { } live) await live.ReconnectAsync(attempt.Token);
                 else relay = await open(attempt.Token);
                 writeEvent($"Restored {Map.Role} mapping.");
                 return;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not ApprovalRequiredException)
             {
                 ct.ThrowIfCancellationRequested();
                 writeEvent($"Retrying {Map.Role} mapping: {AppLog.ErrorCode(ex)}");
@@ -70,6 +92,14 @@ internal sealed class MappingSession : IAsyncDisposable
             }
             await waitForRetry(ct);
         }
+    }
+
+    private async Task DetachAsync(ILiveTunnel live)
+    {
+        // A worker link may end while the approval is still alive. Only its helper can confirm that.
+        state = "Restoring";
+        await live.DisposeAsync();
+        relay = null;
     }
 
     public async ValueTask DisposeAsync()

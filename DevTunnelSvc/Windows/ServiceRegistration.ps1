@@ -2,7 +2,9 @@
 [CmdletBinding(DefaultParameterSetName = 'Install')]
 param(
     [Parameter(Mandatory)] [string] $OwnerSid,
-    [Parameter(Mandatory)] [string] $UserExecutable,
+    [Parameter(Mandatory, ParameterSetName = 'Install')]
+    [Parameter(Mandatory, ParameterSetName = 'Remove')] [string] $UserExecutable,
+    [Parameter(Mandatory, ParameterSetName = 'AppBroker')] [switch] $AppBroker,
     [Parameter(ParameterSetName = 'Install')] [string] $PackagePath,
     [Parameter(ParameterSetName = 'Install')] [string] $Sha256,
     [Parameter(Mandatory, ParameterSetName = 'Remove')] [switch] $Remove
@@ -52,7 +54,7 @@ function Set-InstanceAccess([string] $Path, [string] $Rules) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
-function Get-ReleasePackage([string] $Destination) {
+function Get-ReleaseAsset {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $arch = switch ((Get-CimInstance Win32_Processor -Property Architecture | Select-Object -First 1).Architecture) {
         9 { 'x64' }; 12 { 'arm64' }; default { throw 'Expected x64 or Arm64 Windows.' }
@@ -66,12 +68,11 @@ function Get-ReleasePackage([string] $Destination) {
     $asset = @($release.assets | Where-Object { $_.name -ceq $assetName })
     if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or $asset[0].digest -cnotmatch '\Asha256:[0-9a-f]{64}\z' -or
         $asset[0].size -le 0 -or $asset[0].size -gt 256MB) { throw "Missing verified metadata for $assetName." }
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri "https://github.com/$repo/releases/download/$($release.tag_name)/$assetName" -OutFile $Destination
-    if ([IO.FileInfo]::new($Destination).Length -ne $asset[0].size) { throw 'Release size mismatch.' }
-    return $asset[0].digest.Substring(7)
+    return @{ Uri = "https://github.com/$repo/releases/download/$($release.tag_name)/$assetName"
+        Tag = $release.tag_name; Size = $asset[0].size; Hash = $asset[0].digest.Substring(7) }
 }
 
-function Install-VerifiedImage([string] $Directory, [string] $Image) {
+function Install-VerifiedImage([string] $Directory, [string] $Image, [hashtable] $Asset) {
     $zipPath = Join-Path $Directory 'payload.zip'
     try {
         if ($PackagePath) {
@@ -80,7 +81,10 @@ function Install-VerifiedImage([string] $Directory, [string] $Image) {
             $digest = $Sha256
         } else {
             if ($Sha256) { throw 'Specify -PackagePath with -Sha256.' }
-            $digest = Get-ReleasePackage $zipPath
+            if (!$Asset) { $Asset = Get-ReleaseAsset }
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri $Asset.Uri -OutFile $zipPath
+            if ([IO.FileInfo]::new($zipPath).Length -ne $Asset.Size) { throw 'Release size mismatch.' }
+            $digest = $Asset.Hash
         }
         if ([IO.FileInfo]::new($zipPath).Length -gt 256MB -or (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ine $digest) {
             throw 'Windows release package failed SHA-256 or size verification.'
@@ -93,6 +97,63 @@ function Install-VerifiedImage([string] $Directory, [string] $Image) {
             [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.Entries[0], $Image)
         } finally { $zip.Dispose() }
     } finally { [IO.File]::Delete($zipPath) }
+}
+
+function Initialize-Root {
+    if (![IO.Directory]::Exists($base)) {
+        New-Item -ItemType Directory -Path $base | Out-Null
+        Set-InstanceAccess $base '(A;OICI;GRGX;;;BU)'
+    }
+    Assert-ProtectedDirectory $base
+}
+
+if ($AppBroker) {
+    # Never execute a per-user bundle elevated, including its lazy native/managed extraction.
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().User -ne $sid) {
+        throw 'Use the administrator token of the signed-in account for elevated apps.'
+    }
+    Initialize-Root
+    $private = Join-Path $base ('app-host-' + $sid.Value)
+    if (![IO.Directory]::Exists($private)) {
+        New-Item -ItemType Directory -Path $private | Out-Null
+        Set-InstanceAccess $private ''
+    }
+    Assert-ProtectedDirectory $private
+    $asset = Get-ReleaseAsset
+    $version = Join-Path $private $asset.Tag
+    $image = Join-Path $version 'devtunnelsvc.exe'
+    if (![IO.File]::Exists($image)) {
+        $stage = Join-Path $private ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $stage | Out-Null
+        $payload = Join-Path $stage 'devtunnelsvc.exe'
+        try {
+            Install-VerifiedImage $stage $payload $asset
+            [IO.Directory]::Move($stage, $version)
+        } finally {
+            if ([IO.Directory]::Exists($stage)) {
+                [IO.File]::Delete($payload)
+                [IO.Directory]::Delete($stage)
+            }
+        }
+    }
+    Assert-ProtectedDirectory $version
+    Assert-ProtectedDirectory $image
+    $start = [Diagnostics.ProcessStartInfo]::new($image, '__app-broker')
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WorkingDirectory = $version
+    $start.EnvironmentVariables.Clear()
+    $system = [Environment]::SystemDirectory
+    $windows = [Environment]::GetFolderPath('Windows')
+    $start.EnvironmentVariables['SystemRoot'] = $windows
+    $start.EnvironmentVariables['windir'] = $windows
+    $start.EnvironmentVariables['PATH'] = "$system;$windows;$PSHOME"
+    $start.EnvironmentVariables['TEMP'] = $private
+    $start.EnvironmentVariables['TMP'] = $private
+    $start.EnvironmentVariables['DOTNET_BUNDLE_EXTRACT_BASE_DIR'] = Join-Path $private 'bundles'
+    $child = [Diagnostics.Process]::Start($start)
+    $child.Dispose()
+    return
 }
 
 if ($Remove) {
@@ -121,11 +182,7 @@ if (Test-Path -LiteralPath $key) { throw "Service $name already exists; it was n
 if ($UserExecutable -notmatch '^[A-Za-z]:\\' -or $UserExecutable -match '[\x00-\x1f"]') { throw 'Specify a fully qualified local client path.' }
 $client = [IO.Path]::GetFullPath($UserExecutable)
 if ([IO.Path]::GetFileName($client) -ine 'devtunnelsvc.exe' -or ![IO.File]::Exists($client)) { throw 'Specify the installed per-user devtunnelsvc.exe.' }
-if (![IO.Directory]::Exists($base)) {
-    New-Item -ItemType Directory -Path $base | Out-Null
-    Set-InstanceAccess $base '(A;OICI;GRGX;;;BU)'
-}
-Assert-ProtectedDirectory $base
+Initialize-Root
 # Never stage elevated writes in a directory that an earlier service could have modified.
 $root = Join-Path $base ('instance-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null

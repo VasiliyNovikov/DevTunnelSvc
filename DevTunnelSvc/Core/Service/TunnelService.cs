@@ -62,7 +62,8 @@ internal sealed class TunnelService : IAsyncDisposable
                 new LocalStatus(credential.IsSignedIn, [.. sessions.Values.Select(LocalMappingStatus.From)], providers.Servers.All.Count != 0, providers.HasRelays), StatusJson.Default.LocalStatus)),
             "service-pid" => () => Task.FromResult(Environment.ProcessId.ToString(CultureInfo.InvariantCulture)),
             "logout" => () => EndSessionAsync(logout: true),
-            "host" or "host-with-protocol" or "host-app" or "connect" => () => OpenAsync(request, ct),
+            "host" or "host-with-protocol" or "host-app" or "host-elevated-app" or "connect" => () => OpenAsync(request, ct),
+            "prepare-app-elevation" => () => PrepareElevationAsync(request),
             "unhost" => () => RemoveMappingAsync(request.Tunnel, host: true),
             "disconnect-tunnel-port" => () => RemoveMappingAsync(request.Tunnel, host: false),
             // Older CLIs name a client mapping by its listen port. Never let that match another mapping's tunnel port.
@@ -130,7 +131,7 @@ internal sealed class TunnelService : IAsyncDisposable
     {
         if (!mappings.ImportPending || request.Import is null) throw new InvalidOperationException("Mapping enrollment is not pending.");
         var imported = MappingFile.Imported(request.Import);
-        var routes = imported.Where(map => map.Tunnel.Server is null && map.App is null).ToArray();
+        var routes = imported.Where(map => map.Tunnel.Server is null && !map.HostsApp).ToArray();
         var message = await LoginAsync(request.SignIn, ct);
         mappings.Save(SavedMappings.Concat(routes));
         Restore(routes);
@@ -147,27 +148,40 @@ internal sealed class TunnelService : IAsyncDisposable
 
     private async Task<string> RegionsAsync(CancellationToken ct) => TunnelRegion.FormatTable(await providers.Cloud.ListRegionsAsync(ct));
 
+    private Task<string> PrepareElevationAsync(Request request)
+    {
+        var map = Mapping.Create(true, request.Tunnel, request.TunnelPort, request.LocalPort);
+        providers.RequireElevation(map.Tunnel);
+        CheckDuplicate(map, renewing: true);
+        return Task.FromResult(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+    }
+
     private async Task<string> OpenAsync(Request request, CancellationToken ct)
     {
-        if (request is { Command: "host-with-protocol", PortProtocol: null }) throw new ArgumentException("Missing port protocol.");
-        var map = Mapping.Create(request.Command != "connect", request.Tunnel, request.TunnelPort, request.LocalPort, request.PortProtocol);
-        if (request.Command == "host-app") map = map.WithApp(request.App);
-        CheckDuplicate(map);
+        var map = request.OpenMapping();
+        if (map.ApprovalId.HasValue && request.ServicePid != Environment.ProcessId)
+            throw new InvalidOperationException("The service changed during approval. Run 'host-app --elevated' again.");
+        var previous = CheckDuplicate(map, map.ApprovalId.HasValue);
         var relay = await OpenMappingAsync(map, ct);
-        try { mappings.Save(SavedMappings.Append(map)); }
+        try { mappings.Save(SavedMappings.Where(m => m.Name != map.Name).Append(map)); }
         catch { await relay.DisposeAsync(); throw; }
         var session = Track(map, relay);
-        sessions.Add(map.Name, session);
+        sessions[map.Name] = session;
+        if (previous is not null) await previous.DisposeAsync();
         return $"{map.Name}  {session.Description}";
     }
 
-    private void CheckDuplicate(Mapping map)
+    private MappingSession? CheckDuplicate(Mapping map, bool renewing)
     {
-        if (sessions.ContainsKey(map.Name))
+        if (sessions.TryGetValue(map.Name, out var current))
+        {
+            if (renewing && current.AwaitingElevation && current.Map.LocalPort == map.LocalPort) return current;
             throw new InvalidOperationException($"Mapping {map.Name} already exists.");
+        }
         // With relay protocol v2, a tunnel's ports share one SSH session, which forwards to each local port only once.
         if (map.Host && map.Tunnel.Server is null && sessions.Values.Any(s => s.Map.Host && s.Map.Tunnel == map.Tunnel && s.Map.LocalPort == map.LocalPort))
             throw new InvalidOperationException($"Tunnel {map.Tunnel} already forwards a port to localhost:{map.LocalPort}.");
+        return null;
     }
 
     private MappingSession Track(Mapping map, ILiveTunnel? connected = null) =>
@@ -185,7 +199,8 @@ internal sealed class TunnelService : IAsyncDisposable
             throw new ArgumentException(item.Map.Host ? "This is a host mapping. Use 'unhost'." : "This is a client mapping. Use 'disconnect'.");
         mappings.Save(SavedMappings.Where(map => map.Name != name));
         item.Saved = false;
-        await item.DisposeAsync();
+        try { await item.DisposeAsync(); }
+        finally { await providers.RevokeAsync(item.Map, CancellationToken.None); }
         sessions.Remove(name);
         return host == false ? $"Disconnected {name}." : $"Stopped {name}.";
     }

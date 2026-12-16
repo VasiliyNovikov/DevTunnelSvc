@@ -13,10 +13,31 @@ using HostKey = Microsoft.DevTunnels.Ssh.Algorithms.ECDsa.KeyPair;
 
 namespace DevTunnelSvc.Apps;
 
-internal sealed class AppAccess(string directory, SshKeyHome home, CredentialProtection protection)
+internal sealed record AppPublicKey(string Algorithm, string Blob)
+{
+    internal static bool Supported(string algorithm) => algorithm is "ssh-rsa" or Ed25519ClientKey.Algorithm or
+        "ecdsa-sha2-nistp256" or "ecdsa-sha2-nistp384" or "ecdsa-sha2-nistp521";
+
+    internal string Describe()
+    {
+        if (!Supported(Algorithm) || !Base64.IsValid(Blob)) throw new InvalidDataException("Invalid SSH key for review.");
+        var bytes = Convert.FromBase64String(Blob);
+        var reader = new Microsoft.DevTunnels.Ssh.IO.SshDataReader(bytes);
+        if (reader.ReadString(System.Text.Encoding.ASCII) != Algorithm || reader.Available == 0)
+            throw new InvalidDataException("SSH key type does not match its encoding.");
+        return $"{Algorithm} {AppAccess.Fingerprint(bytes)}";
+    }
+}
+
+internal sealed class AppAccess(string directory, CredentialProtection protection, Func<IReadOnlySet<AppPublicKey>> authorizedKeys)
 {
     private readonly Lock keyGate = new();
     private readonly string keyPath = Path.Combine(directory, "app-host-key");
+
+    internal AppAccess(string directory, SshKeyHome home, CredentialProtection protection)
+        : this(directory, protection, () => ReadKeys(home)) { }
+
+    internal static string Fingerprint(ReadOnlySpan<byte> key) => "SHA256:" + Convert.ToBase64String(SHA256.HashData(key)).TrimEnd('=');
 
     internal static SshSessionConfiguration Configuration()
     {
@@ -32,14 +53,15 @@ internal sealed class AppAccess(string directory, SshKeyHome home, CredentialPro
     {
         if (e.Username != "app" || e.PublicKey is null ||
             e.AuthenticationType is not (SshAuthenticationType.ClientPublicKeyQuery or SshAuthenticationType.ClientPublicKey)) return;
-        // The SDK verifies the signature on the second request. Recheck the file in case access was revoked.
-        var key = (e.PublicKey.KeyAlgorithmName, e.PublicKey.GetPublicKeyBytes().ToBase64());
-        if (AuthorizedKeys().Contains(key))
+        // The SDK verifies the signature on the second request. Ordinary apps reread the file; elevated apps use the reviewed set.
+        var key = new AppPublicKey(e.PublicKey.KeyAlgorithmName, e.PublicKey.GetPublicKeyBytes().ToBase64());
+        if (authorizedKeys().Contains(key))
             e.AuthenticationTask = Task.FromResult<ClaimsPrincipal?>(new ClaimsPrincipal(new ClaimsIdentity(AuthenticationMethods.PublicKey)));
     }
 
-    private HashSet<(string Algorithm, string Key)> AuthorizedKeys()
+    internal static IReadOnlySet<AppPublicKey> ReadKeys(SshKeyHome home)
     {
+        if (home.ServiceOwned) throw new InvalidOperationException("Hosting apps requires the per-user service, not Windows Service mode.");
         var folder = Path.Combine(home.Root, ".ssh");
         var path = Path.Combine(folder, "authorized_keys");
         if (!File.Exists(path)) throw new FileNotFoundException("Add an SSH public key to ~/.ssh/authorized_keys before hosting an app.");
@@ -54,16 +76,15 @@ internal sealed class AppAccess(string directory, SshKeyHome home, CredentialPro
         return ParseAuthorizedKeys(reader);
     }
 
-    private static HashSet<(string Algorithm, string Key)> ParseAuthorizedKeys(TextReader reader)
+    private static HashSet<AppPublicKey> ParseAuthorizedKeys(TextReader reader)
     {
-        HashSet<(string, string)> keys = [];
+        HashSet<AppPublicKey> keys = [];
         while (reader.ReadLine() is { } line)
         {
             // Never strip key options: a restricted key must not acquire unrestricted app access.
             var fields = line.Split([' ', '\t'], 3, StringSplitOptions.RemoveEmptyEntries);
             if (fields.Length < 2 || !Base64.IsValid(fields[1])) continue;
-            if (fields[0] is "ssh-rsa" or Ed25519ClientKey.Algorithm or "ecdsa-sha2-nistp256" or "ecdsa-sha2-nistp384" or "ecdsa-sha2-nistp521")
-                keys.Add((fields[0], fields[1]));
+            if (AppPublicKey.Supported(fields[0])) keys.Add(new(fields[0], fields[1]));
         }
         if (keys.Count == 0) throw new InvalidDataException("No plain RSA, ECDSA or Ed25519 public keys in ~/.ssh/authorized_keys.");
         return keys;
@@ -71,8 +92,7 @@ internal sealed class AppAccess(string directory, SshKeyHome home, CredentialPro
 
     internal IKeyPair OpenHostKey()
     {
-        if (home.ServiceOwned) throw new InvalidOperationException("Hosting apps requires the per-user service, not Windows Service mode.");
-        _ = AuthorizedKeys();
+        _ = authorizedKeys();
         // Multiple saved apps can restore at the same time. They must present the same persistent host identity.
         lock (keyGate)
         {

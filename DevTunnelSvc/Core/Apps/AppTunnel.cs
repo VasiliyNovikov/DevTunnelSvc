@@ -1,10 +1,6 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using DevTunnelSvc.Tunnels;
-using Microsoft.DevTunnels.Ssh;
-using Microsoft.DevTunnels.Ssh.Algorithms;
 
 namespace DevTunnelSvc.Apps;
 
@@ -12,50 +8,47 @@ internal sealed class AppTunnel : ILiveTunnel
 {
     private readonly ILiveTunnel route;
     private readonly TcpListener listener;
-    private readonly IKeyPair key;
-    private readonly TraceSource trace = new("DevTunnelSvc.SshApp", SourceLevels.Off);
+    private readonly IAppEndpoint endpoint;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Task serving;
     private readonly Action<string> writeEvent;
 
-    private AppTunnel(ILiveTunnel route, TcpListener listener, IKeyPair key, HostedApp app, AppAccess access, Action<string> writeEvent)
+    private AppTunnel(ILiveTunnel route, TcpListener listener, IAppEndpoint endpoint, Action<string> writeEvent)
     {
         this.route = route;
         this.listener = listener;
-        this.key = key;
+        this.endpoint = endpoint;
         this.writeEvent = writeEvent;
-        Fingerprint = "SHA256:" + Convert.ToBase64String(SHA256.HashData(key.GetPublicKeyBytes().Span)).TrimEnd('=');
-        serving = ServeAsync(app, access, lifetime.Token);
+        serving = ServeAsync(lifetime.Token);
     }
 
-    internal string Fingerprint { get; }
+    internal string Fingerprint => endpoint.Fingerprint;
+    internal Task? ApprovalEnded => endpoint.Ended;
     public string State => route.State;
     public Task ConnectionLost => route.ConnectionLost;
     public Task ReconnectAsync(CancellationToken ct) => route.ReconnectAsync(ct);
 
-    internal static async Task<ILiveTunnel> OpenAsync(Mapping map, HostedApp app, ITunnelProvider provider,
-        AppAccess access, Action<string> writeEvent, CancellationToken ct)
+    internal static async Task<ILiveTunnel> OpenAsync(Mapping map, ITunnelProvider provider,
+        IAppEndpoint endpoint, Action<string> writeEvent, CancellationToken ct)
     {
-        var key = access.OpenHostKey();
         var listener = new TcpListener(IPAddress.Loopback, map.LocalPort);
         try
         {
-            app.RequireAvailable();
             // Reserve the exact target before publishing, and keep it reserved through relay reconnects.
             listener.ExclusiveAddressUse = true;
             listener.Start();
             var route = await provider.OpenAsync(map, ct);
-            return new AppTunnel(route, listener, key, app, access, writeEvent);
+            return new AppTunnel(route, listener, endpoint, writeEvent);
         }
         catch
         {
             listener.Dispose();
-            key.Dispose();
+            await endpoint.DisposeAsync();
             throw;
         }
     }
 
-    private async Task ServeAsync(HostedApp app, AppAccess access, CancellationToken ct)
+    private async Task ServeAsync(CancellationToken ct)
     {
         List<Task> clients = [];
         try
@@ -69,7 +62,7 @@ internal sealed class AppTunnel : ILiveTunnel
                     client.Dispose();
                     writeEvent("SSH app session limit reached.");
                 }
-                else clients.Add(ServeClientAsync(client, app, access, ct));
+                else clients.Add(ServeClientAsync(client, ct));
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -89,19 +82,15 @@ internal sealed class AppTunnel : ILiveTunnel
         }
     }
 
-    private async Task ServeClientAsync(TcpClient client, HostedApp app, AppAccess access, CancellationToken ct)
+    private async Task ServeClientAsync(TcpClient client, CancellationToken ct)
     {
         using (client)
-        using (var session = new AppSession())
         {
-            try { await session.RunAsync(client, app, access, key, trace, ct); }
-            catch (OperationCanceledException) { /* Peer disconnect, handshake deadline or unhost. */ }
-            catch (Exception ex) when (ex is IOException or SocketException or InvalidOperationException or
-                SshConnectionException or SshChannelException or CryptographicException or UnauthorizedAccessException or
-                ArgumentException or InvalidDataException or System.ComponentModel.Win32Exception)
+            await AppEndpoint.RunSessionAsync(() =>
             {
-                writeEvent($"SSH app session failed: {AppLog.ErrorCode(ex)}");
-            }
+                client.NoDelay = true;
+                return endpoint.ServeAsync(client.GetStream(), ct);
+            }, writeEvent);
         }
     }
 
@@ -119,8 +108,7 @@ internal sealed class AppTunnel : ILiveTunnel
         finally
         {
             listener.Dispose();
-            key.Dispose();
-            trace.Close();
+            await endpoint.DisposeAsync();
             lifetime.Dispose();
         }
     }

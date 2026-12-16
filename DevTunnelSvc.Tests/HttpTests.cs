@@ -358,6 +358,34 @@ public sealed class HttpTests
     }
 
     [TestMethod]
+    public async Task FreshHelperImageIsVerifiedAndNeverOverwritesAnExistingBundle()
+    {
+        var stage = Directory.CreateTempSubdirectory("devtunnel-helper-");
+        try
+        {
+            var image = Path.Combine(stage.FullName, "devtunnelsvc.exe");
+            var payload = "isolated helper fixture"u8.ToArray();
+            var asset = Package(payload);
+            var hash = "sha256:mismatch";
+            using var http = ReleaseClient(() => Metadata("v3.2.1", asset, hash), _ => Download(asset));
+            var releases = new ReleaseUpdate(http);
+            async Task StageAsync()
+            {
+                var release = await releases.LatestAsync(CancellationToken.None);
+                await releases.DownloadImageAsync(release, image, true, CancellationToken.None);
+            }
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(StageAsync);
+            Assert.IsEmpty(stage.GetFiles());
+            hash = Digest(asset);
+            await StageAsync();
+            CollectionAssert.AreEqual(payload, await File.ReadAllBytesAsync(image));
+            await Assert.ThrowsExactlyAsync<IOException>(StageAsync);
+            Assert.HasCount(1, stage.GetFiles());
+        }
+        finally { stage.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task UpdaterVerifiesAssetsBeforeReplacingAnExecutable()
     {
         var directory = Directory.CreateTempSubdirectory("devtunnel-update-");

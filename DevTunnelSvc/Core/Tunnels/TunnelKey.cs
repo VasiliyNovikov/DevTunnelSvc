@@ -39,12 +39,16 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
 {
     internal static readonly string[] SupportedProtocols = [TunnelProtocol.Auto, TunnelProtocol.Http, TunnelProtocol.Https];
     internal HostedApp? App { get; init; }
+    internal Guid? ApprovalId { get; private init; }
+    internal bool HostsApp => App is not null || ApprovalId.HasValue;
+    internal string Kind => ApprovalId.HasValue ? "host-elevated-app" : App is not null ? "host-app" : Host ? "host" : "connect";
     private const string HostPrefix = "host:";
     private const string ClientPrefix = "connect:";
     internal string Role => Host ? "host" : "client";
     // The tunnel port identifies a mapping in either role, so a client maps each tunnel port to one listener.
     public string Name => $"{(Host ? HostPrefix : ClientPrefix)}{Tunnel}:{TunnelPort}";
-    public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}{(App is null ? "" : " (SSH app)")}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";
+    private string AppLabel => ApprovalId.HasValue ? " (elevated SSH app)" : App is not null ? " (SSH app)" : "";
+    public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}{AppLabel}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";
 
     internal Mapping WithApp(HostedApp? app)
     {
@@ -53,6 +57,15 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
         app.Validate();
         return this with { App = app, PortProtocol = TunnelProtocol.Auto };
     }
+
+    internal Mapping WithApproval(Guid? id)
+    {
+        if (!Host || App is not null || id is null || id == Guid.Empty) throw new ArgumentException("Missing or invalid app approval.");
+        RequireRawTcp();
+        return this with { ApprovalId = id, PortProtocol = TunnelProtocol.Auto };
+    }
+
+    internal Mapping PortOnly() => this with { App = null, ApprovalId = null };
 
     internal void RequireRawTcp()
     {

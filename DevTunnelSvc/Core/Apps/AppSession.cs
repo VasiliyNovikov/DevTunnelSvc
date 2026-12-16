@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net.Sockets;
 using Microsoft.DevTunnels.Ssh;
 using Microsoft.DevTunnels.Ssh.Algorithms;
 using Microsoft.DevTunnels.Ssh.Events;
@@ -15,7 +14,7 @@ internal sealed class AppSession : IDisposable
     private SshStream? stream;
     private bool accepted;
 
-    internal async Task RunAsync(TcpClient client, HostedApp app, AppAccess access, IKeyPair key, TraceSource trace, CancellationToken ct)
+    internal async Task RunAsync(Stream client, HostedApp app, AppAccess access, IKeyPair key, TraceSource trace, CancellationToken ct)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         lifetime.CancelAfter(TimeSpan.FromSeconds(30));
@@ -24,8 +23,7 @@ internal sealed class AppSession : IDisposable
         session.ChannelOpening += (_, e) => OpenChannel(e, lifetime);
         session.Closed += (_, _) => lifetime.Cancel();
         using var interrupt = lifetime.Token.Register(client.Dispose);
-        client.NoDelay = true;
-        await session.ConnectAsync(client.GetStream(), lifetime.Token);
+        await session.ConnectAsync(client, lifetime.Token);
         var ssh = await start.Task.WaitAsync(lifetime.Token);
         lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
         await terminal.RunAsync(app, ssh, lifetime.Token);

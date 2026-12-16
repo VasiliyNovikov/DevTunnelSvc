@@ -81,7 +81,7 @@ Connect to `localhost:8080` on the client to reach the host app. Both commands u
 
 `host-app` publishes a **fixed program** instead of a TCP application. Each SSH connection gets a new process and a new terminal (Linux PTY or Windows ConPTY). The host needs no system SSH server, port 22, or terminal window. Use the per-user service, not Windows Service mode: the virtual account never runs a program supplied by the desktop user.
 
-On the host, put the clients' **public** keys in the service user's `~/.ssh/authorized_keys` (`%USERPROFILE%\.ssh\authorized_keys` on Windows). Plain Ed25519, RSA and ECDSA keys are supported. Entries with options are ignored, not stripped of their restrictions. On Linux, remove group and other write access to `.ssh` and `authorized_keys`. Every plain key in this file can use every app you publish; changes take effect on the next login.
+On the host, put the clients' **public** keys in the service user's `~/.ssh/authorized_keys` (`%USERPROFILE%\.ssh\authorized_keys` on Windows). Plain Ed25519, RSA and ECDSA keys are supported. Entries with options are ignored, not stripped of their restrictions. On Linux, remove group and other write access to `.ssh` and `authorized_keys`. For ordinary apps, every plain key in this file can use every app you publish; changes take effect on the next login.
 
 ```shell
 # Host: publish htop on tunnel port 8022, with a private SSH listener on 127.0.0.1:10022
@@ -96,9 +96,23 @@ Use the full tunnel ID as for `host`. Each local port defaults to the tunnel por
 
 SSH carries the terminal type and size, resize requests, keystrokes, combined terminal output and exit status on the same connection. An `INT` request sends Ctrl+C to the terminal. `TERM`, `HUP` and `KILL` ask the terminal provider to stop the session's process group or Windows job; `KILL` skips the grace period. Linux reports the actual exit signal when available.
 
-The service saves the resolved executable, arguments after `--`, and current working directory with the mapping. Don't put secrets in arguments. The app runs with **the host user's permissions**, not in a sandbox. Only authorize trusted users: some programs can run commands or access files. `unhost TUNNEL:8022` removes the listener and ends its app sessions. A service restart restores the mapping, not running processes.
+For ordinary apps the service saves the resolved executable, arguments after `--`, and current working directory with the mapping. Don't put secrets in arguments. The app runs with **the host user's permissions**, not in a sandbox. Only authorize trusted users: some programs can run commands or access files. `unhost TUNNEL:8022` removes the listener and ends its app sessions. A service restart restores the mapping, not running processes.
 
 `independent` is the only mode and the default. To share a Linux terminal instead, let `tmux` own a named session: `devtunnelsvc host-app TUNNEL:8022:10022 -- tmux new-session -A -s work`. Each login starts a separate tmux client attached to `work`. Both can type, and the session can outlive an SSH disconnect. **This grants shell access** as the host user.
+
+#### Windows: approve an elevated app for this sign-in
+
+From a **non-elevated** terminal in your signed-in administrator account, run:
+
+```powershell
+devtunnelsvc host-app TUNNEL:8022:10022 --elevated -- "C:\Program Files\Example\Diagnostics.exe"
+```
+
+The first request starts one administrator helper for this Windows sign-in. UAC prompts for Windows PowerShell, which obtains a verified stable DevTunnelSvc release from GitHub in a protected directory under Program Files. It does not elevate the per-user installation or register anything to run at boot. Every app requires a separate local review of the executable, arguments, working directory, file hash and SSH key fingerprints. Only approve trusted keys and programs: **an elevated shell gives remote administrator access**. The client still connects as `app`. Verify the elevated helper's separate SSH host fingerprint.
+
+Choose a protected `.exe` under System32 or Program Files, not a link or a user-writable installation. The helper uses the executable's directory as the working directory and holds the executable open until revocation. Review includes all plain keys in `authorized_keys` (1–12). The approved list is fixed: **editing that file does not add or remove access to an elevated app**. Use `unhost` to revoke the app before changing its keys or replacing its executable, then approve it again.
+
+`stop` closes the listeners and running terminals but keeps approvals in memory. `start` or a worker restart reconnects without another prompt. On update the helper independently verifies the replacement, which checks each approved executable before taking over via an administrator-only pipe. No elevated command or key list is stored with the mapping. `unhost` revokes one approval; `logout` ends the helper and revokes all. If the helper exits, you sign out of Windows or you reboot, `status` shows `Awaiting elevation`. Rerun the original `host-app --elevated` command with the same ports to approve again. Startup and incoming SSH connections never prompt for elevation.
 
 ### Use a WebSocket relay
 

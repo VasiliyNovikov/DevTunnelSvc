@@ -11,11 +11,32 @@ using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
 
+internal abstract record AppSelection
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HostedApp? App { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ApprovalId { get; init; }
+
+    protected Mapping CreateMapping(string kind, string? tunnel, int tunnelPort, int localPort, string? protocol)
+    {
+        var map = Mapping.Create(kind != "connect", tunnel, tunnelPort, localPort, protocol);
+        return kind switch
+        {
+            "host-elevated-app" when App is null => map.WithApproval(ApprovalId),
+            "host-app" when ApprovalId is null => map.WithApp(App),
+            _ when App is null && ApprovalId is null && kind is "host" or "host-with-protocol" or "connect" => map,
+            _ => throw new ArgumentException("Invalid app hosting request.")
+        };
+    }
+}
+
 internal sealed record Request(string Command, string? Tunnel = null, int TunnelPort = 0, int LocalPort = 0,
     GitHubCredential? SignIn = null, int Version = Control.ProtocolVersion, int? ServicePid = null, string? Region = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PortProtocol = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SavedMapping[]? Import = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Server = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Server = null) : AppSelection
 {
     internal void RequireCompatible()
     {
@@ -28,8 +49,11 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RelayOrigin { get; init; }
 
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public HostedApp? App { get; init; }
+    internal Mapping OpenMapping()
+    {
+        if (Command == "host-with-protocol" && PortProtocol is null) throw new ArgumentException("Missing port protocol.");
+        return CreateMapping(Command, Tunnel, TunnelPort, LocalPort, PortProtocol);
+    }
 
     // Older services identified clients by listen port. Never let one disconnect the wrong mapping.
     internal static Request RemoveMapping(bool host, string reference) =>
@@ -63,7 +87,12 @@ internal static class Control
         catch (TimeoutException ex) { throw new IOException("Service is not available. Run 'devtunnelsvc start' first.", ex); }
         endpoint.VerifyServer(pipe);
         await WriteAsync(pipe, request, ControlJson.Default.Request, limit.Token);
-        var reply = await ReadAsync(pipe, ControlJson.Default.Reply, limit.Token);
+        return await ReadReplyAsync(pipe, limit.Token);
+    }
+
+    internal static async Task<string> ReadReplyAsync(Stream pipe, CancellationToken ct)
+    {
+        var reply = await ReadAsync(pipe, ControlJson.Default.Reply, ct);
         if (reply.Version != ProtocolVersion)
             throw new InvalidDataException("Incompatible service protocol. Restart the service with the matching executable.");
         if (!reply.Success)
