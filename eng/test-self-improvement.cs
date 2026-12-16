@@ -3,6 +3,30 @@
 #:include Repository.cs
 #:include GitChanges.cs
 #:include ImprovementGit.cs
+#:include ImprovementAgent.cs
+
+const string success = "\n{\"type\":\"result\",\"exitCode\":0}";
+const string review = """
+    {"type":"assistant.message","data":{"content":"Checking files","toolRequests":[{"name":"view"}]}}
+    {"type":"assistant.message","data":{"content":"REVISE\nMissing regression test","toolRequests":[]}}
+    {"type":"assistant.message","agentId":"nested","data":{"content":"APPROVED","toolRequests":[]}}
+    """;
+if (ImprovementAgent.ReadAnswer(review + success, autopilot: false) != "REVISE\nMissing regression test")
+    throw new InvalidDataException("Only the foreground reviewer's final answer determines the verdict.");
+Reject<InvalidDataException>(() => ImprovementAgent.ReadAnswer(review, autopilot: false));
+const string premature = """{"type":"assistant.message","data":{"content":"APPROVED","toolRequests":[{"name":"view"}]}}""";
+Reject<InvalidDataException>(() => ImprovementAgent.ReadAnswer(premature + success, autopilot: false));
+const string continuation = """
+    {"type":"assistant.message","data":{"content":"Fixed and tested\nREADY","toolRequests":[]}}
+    {"type":"assistant.message","data":{"content":"","toolRequests":[{"name":"task_complete","arguments":{"summary":"Done."}}]}}
+    """;
+const string summaryOnly = """
+    {"type":"assistant.message","data":{"content":"","toolRequests":[{"name":"task_complete","arguments":{"summary":"Nothing actionable\nNO_CHANGE"}}]}}
+    """;
+if (ImprovementAgent.ReadAnswer(continuation + success, autopilot: true) != "Fixed and tested\nREADY" ||
+    ImprovementAgent.ReadAnswer(summaryOnly + success, autopilot: true) != "Nothing actionable\nNO_CHANGE")
+    throw new InvalidDataException("Autopilot may finish in a separate turn or provide only a task completion summary.");
+Reject<InvalidDataException>(() => ImprovementAgent.ReadAnswer(continuation.Replace("Done.", "BLOCKED") + success, autopilot: true));
 
 var scratch = Directory.CreateTempSubdirectory("devtunnelsvc-improvement-");
 try

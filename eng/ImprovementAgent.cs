@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 
 internal sealed class ImprovementAgent(ImprovementGit checkout, string summary)
 {
@@ -32,11 +33,12 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary)
             tests before fixing them. Validate your changes. Only edit product sources under DevTunnelSvc, C# tests
             under DevTunnelSvc.Tests, README.md or ARCHITECTURE.md. Do not change build or release configuration,
             workflows, dependencies, quality gates or agent instructions. Do not weaken tests or invent busywork.
-            Leave edits in the worktree. End with a line containing READY if changed, or NO_CHANGE if nothing merits
-            publication. End with BLOCKED if the task cannot be completed or intent is ambiguous.
+            Leave edits in the worktree. Include the report in the task_complete summary. End both the report and
+            summary with one status line: READY if changed, NO_CHANGE if nothing merits publication, or BLOCKED
+            if the task cannot be completed or intent is ambiguous.
             """;
         var answer = Ask($"{task}\n{mode}", reportOnly ? Role.Report : Role.Implement);
-        return answer.Split('\n')[^1].Trim() switch
+        return Status(answer) switch
         {
             "READY" when !reportOnly => true,
             "NO_CHANGE" => false,
@@ -88,7 +90,7 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary)
                      "--autopilot", "--max-autopilot-continues=30"];
         var start = new ProcessStartInfo("copilot",
         [
-            "--silent", "--no-color", "--no-auto-update", "--no-ask-user", "--sync-session=off",
+            "--output-format=json", "--no-color", "--no-auto-update", "--no-ask-user", "--sync-session=off",
             "--disable-builtin-mcps", "--secret-env-vars=GITHUB_TOKEN", "--context=long_context",
             "--model", review ? "claude-opus-5.5" : "gpt-6.1-sol", "--reasoning-effort", review ? "max" : "xhigh",
             .. tools, "-p", $"{Context}\n{task}"
@@ -98,8 +100,53 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary)
         var result = Process.RunAndCaptureText(start);
         if (result.ExitStatus.ExitCode != 0)
             throw new InvalidOperationException($"Copilot failed ({result.ExitStatus.ExitCode}). Check Copilot access, model availability and budget.");
-        var answer = result.StandardOutput.ReplaceLineEndings("\n").Trim();
+        var answer = ReadAnswer(result.StandardOutput, autopilot: role == Role.Implement);
         File.AppendAllText(summary, $"<pre>{WebUtility.HtmlEncode(answer)}</pre>\n");
         return answer;
+    }
+
+    // Plain text concatenates progress messages, tool turns and the final response.
+    internal static string ReadAnswer(string output, bool autopilot)
+    {
+        string? answer = null;
+        using var lines = new StringReader(output);
+        while (lines.ReadLine() is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            using var json = JsonDocument.Parse(line);
+            var entry = json.RootElement;
+            if (entry.TryGetProperty("agentId", out var agent) && agent.ValueKind != JsonValueKind.Null) continue;
+            var type = entry.GetProperty("type").GetString();
+            if (type == "result")
+            {
+                if (entry.GetProperty("exitCode").GetInt32() == 0 && !string.IsNullOrWhiteSpace(answer)) return answer;
+                break;
+            }
+            if (type != "assistant.message") continue;
+            var message = entry.GetProperty("data");
+            var text = message.GetProperty("content").GetString()?.ReplaceLineEndings("\n").Trim();
+            if (!message.TryGetProperty("toolRequests", out var tools) || tools.ValueKind == JsonValueKind.Null || tools.GetArrayLength() == 0)
+                answer = text;
+            else if (autopilot && tools.GetArrayLength() == 1 && tools[0].GetProperty("name").GetString() == "task_complete")
+                answer = Completion(string.IsNullOrEmpty(text) ? answer : text, tools[0].GetProperty("arguments"));
+            else answer = null;
+        }
+        throw new InvalidDataException("Copilot did not return a successful final response.");
+    }
+
+    private static string? Completion(string? report, JsonElement arguments)
+    {
+        // Autopilot can send a separate completion turn after the report, or put everything in its summary.
+        var summary = arguments.TryGetProperty("summary", out var value) ? value.GetString()?.ReplaceLineEndings("\n").Trim() : null;
+        if (report == null || Status(report) == null) return summary;
+        if (summary != null && Status(summary) is { } status && status != Status(report))
+            throw new InvalidDataException("Conflicting Copilot completion statuses.");
+        return report;
+    }
+
+    private static string? Status(string answer)
+    {
+        var last = answer[(answer.LastIndexOf('\n') + 1)..].Trim();
+        return last is "READY" or "NO_CHANGE" or "BLOCKED" ? last : null;
     }
 }
