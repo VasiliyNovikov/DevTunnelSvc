@@ -35,7 +35,7 @@ Keep tests isolated and safe to run concurrently. Use temporary state, unique pi
 
 ## Non-negotiable boundaries
 
-- Keep the three port roles independent. Restore saved mappings independently; `stop` preserves them and the grant, while `logout` forgets both. Keep `install`, `start`, `run` and `stop` at the root.
+- Expose hosting, connecting and port forwarding through the CLI on both platforms. Keep the three port roles independent. Restore saved mappings independently; `stop` preserves them and the grant, while `logout` forgets both. Keep `install`, `start`, `run` and `stop` at the root.
 - Keep platform integration in the native hosts. Windows Service mode is opt-in. Authenticate the service SID before sending data. Separate each identity's grant, state and executable. Never run an image supplied by the other identity. Exercise real SCM and cross-identity updates only on a disposable hosted Windows runner.
 - Serialize grant refresh, replacement and logout. Persist the rotated pair atomically before use. Copy only GitHub's `user_code`. Never log raw requests, replies, credentials, mapping data or exception messages.
 - Keep self-update verified, single-writer and [isolated from the replaced bundle](docs/decisions/0001-private-update-worker.md). Automatic updates require explicit consent. Preserve `install --refresh` across releases.

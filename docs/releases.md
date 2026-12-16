@@ -30,7 +30,7 @@ The Windows console executable bundles the Windows App SDK with full-content ext
 
 ## Update lifetime
 
-Both platforms select the GitHub Release asset for the installed OS and architecture. Never reinstall the current version. Neither `--check` nor an up-to-date result should start or stop a service. Each [private worker](decisions/0001-private-update-worker.md) holds the per-user update lock from its release check through restart. If unavailable, fail before contacting GitHub or the service.
+Distribute binaries through GitHub Releases. Both platforms must support CLI self-update and select the asset for the installed OS and architecture. Never reinstall the current version. Neither `--check` nor an up-to-date result should start or stop a service. Each [private worker](decisions/0001-private-update-worker.md) holds the per-user update lock from its release check through restart. If unavailable, fail before contacting GitHub or the service.
 
 Tray and `update --force` check for a newer stable release first. Stop only the identified instance, wait for its lease, use the same verified installer as plain `update` and start from the installed path even after install failure. The tray asks before stopping. `--force` never prompts and also starts a stopped service. Keep each Windows identity's verification and installation [independent](../ARCHITECTURE.md#identity-and-lifetime).
 

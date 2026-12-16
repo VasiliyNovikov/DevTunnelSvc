@@ -26,13 +26,19 @@ In the disposable environment provide `openssh-server`, `ssh-keygen`, `/run/sshd
 
 Normal solution tests omit `RelayBrowserTests.cs`. Follow the [CI policy job](../.github/workflows/ci.yml) for the actual filters and [viewer prerequisites](../README.md#enable-browser-access). Use disposable Linux with the SSH fixture, Go and PowerShell. Build matching assets before the tests and set `-p:RelayBrowserTests=true` on both build and test:
 
-```shell
+```bash
+(
+set -e
+export DEVTUNNELSVC_TEST_SSHD=1
 dotnet eng/relay-assets.cs --terminal --preview
 dotnet build DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true
 pwsh DevTunnelSvc.Tests/bin/Linux/Release/net11.0/playwright.ps1 install --with-deps chromium --only-shell
-dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter 'FullyQualifiedName~DashboardChoosesTrafficUnitsPerTunnel|FullyQualifiedName~GeckoLoadsApplication|FullyQualifiedName~GhosttyConnects'
+for test in DashboardChoosesTrafficUnitsPerTunnel GeckoLoadsApplication GhosttyConnects; do
+  dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter "FullyQualifiedName~$test" -- RunConfiguration.TreatNoTestsAsError=true
+done
 dotnet eng/relay-assets.cs --terminal-dotnet
-dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter 'FullyQualifiedName~GhosttyConnects'
+dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter 'FullyQualifiedName~GhosttyConnects' -- RunConfiguration.TreatNoTestsAsError=true
+)
 ```
 
 The second asset build replaces the terminal implementation. Do not run both asset builds concurrently in one checkout. The viewer job never deploys.
@@ -40,5 +46,5 @@ The second asset build replaces the terminal implementation. Do not run both ass
 ## Installers, UI and updates
 
 - Test the shipped, SDK-independent bootstrap scripts with `dotnet eng/test-install.cs`, not a C# reimplementation. It runs Windows PowerShell 5.1 (`powershell.exe`, not `pwsh`) or POSIX `sh` with isolated homes and offline substitutes for downloads, registry writes, hardware queries and service commands. Load test cmdlets into the PowerShell session running the installer; parent mocks cannot intercept child commands.
-- On Windows, `dotnet eng\demo.cs` exercises the interactive tray using a fake service. Keep its entry point out of shipped builds.
+- On Windows, `dotnet eng\demo.cs` exercises the interactive tray using a fake service. Keep both the fake service and the demo entry point out of shipped builds.
 - Run `dotnet eng\test-update.cs` on Windows for offline forced, automatic and tray updates across two published bundle layouts, including failed installs and restarts. Exercise real SCM lifecycle and cross-identity updates **only** on a disposable hosted Windows runner.
