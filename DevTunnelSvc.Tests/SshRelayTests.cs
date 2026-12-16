@@ -76,7 +76,7 @@ public sealed class SshRelayTests
         Assert.AreEqual(tunnel, (await client.ListAsync(ct)).Single().Tunnel);
         using var app = new TcpListener(IPAddress.Loopback, 0);
         app.Start();
-        var port = LoopbackSshd.FreePort();
+        var port = relay.Ports.Reserve();
         var hosting = Mapping.Create(true, tunnel, 8080, ((IPEndPoint)app.LocalEndpoint).Port);
         var missing = TunnelKey.Ssh("relay", "missing");
         Assert.IsFalse(await client.DeleteAsync(missing, ct));
@@ -122,19 +122,15 @@ public sealed class SshRelayTests
 internal sealed class LoopbackSshd : IDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("dts-");
-    private readonly int port = FreePort();
+    private readonly int port;
     private Process? daemon;
     private Task<string>? stderr;
     private string PathOf(string name) => Path.Combine(root.FullName, name);
     internal string CatalogPath => PathOf("remote/.devtunnelsvc");
     internal int Port => port;
+    internal TestPorts Ports { get; } = new();
 
-    internal static int FreePort()
-    {
-        using var reservation = new TcpListener(IPAddress.Loopback, 0);
-        reservation.Start();
-        return ((IPEndPoint)reservation.LocalEndpoint).Port;
-    }
+    internal LoopbackSshd() => port = Ports.Reserve();
 
     internal async Task StartAsync(CancellationToken ct, string? terminalKey = null, string hostKeyType = "ed25519", string? loginAlgorithm = null)
     {
@@ -266,6 +262,7 @@ internal sealed class LoopbackSshd : IDisposable
 
     public void Dispose()
     {
+        using var ports = Ports;
         Stop();
         root.Delete(true);
     }

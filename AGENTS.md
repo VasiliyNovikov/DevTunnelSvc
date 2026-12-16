@@ -2,6 +2,14 @@
 
 Build DevTunnelSvc on the Microsoft Dev Tunnels C# SDK. The following requirements describe the intended service.
 
+## Parallel agent workflow
+
+Everyone pushes directly to `main`. Do not create topic branches or pull requests.
+
+1. **Use a separate detached worktree for every agent.** Fetch with `git fetch --no-write-fetch-head origin main`, then `git worktree add --detach <unique-sibling-path> origin/main`. Give a reviewer its own worktree at the proposed commit instead. Work, build, test, and commit only in your worktree. Never switch, stash, clean, or reset someone else's checkout.
+2. After [independent review](#mandatory-agent-review) and [quality gates](#quality-gates), fetch again before pushing. If `origin/main` advanced, run `git rebase origin/main` in your detached worktree to replay only your unpublished commits. Preserve concurrent changes and stop for guidance if a conflict is ambiguous. Repeat review and checks on the new SHA, including clean Linux x64 coverage.
+3. Push with `git push --no-follow-tags origin HEAD:refs/heads/main`. If another push wins the race, repeat step 2 and retry. Never force-push, even with a lease. Fetch and verify `git merge-base --is-ancestor HEAD origin/main` before removing your worktree. Remove only worktrees you created; keep unpushed work.
+
 ## Service lifetime and CLI control
 
 The long-running service owns the SDK connections and port forwards. The CLI controls the service; exiting a CLI command must not tear down the tunnels it started.
@@ -52,13 +60,15 @@ Run installation and restart from a private copy of the current single-file exec
 
 The service, tray, and updater share the per-user `app.log`. Append across starts and updates, serialize rotation across processes, and log only known operations, states, and error codes; never log raw requests, replies, or exception messages.
 
-**Push the branch first, without a release tag.** Wait for the branch's `CI` workflow to succeed on the exact commit SHA being released. Only then create an annotated tag at that SHA (for example `git tag -a -m "Release v1.2.3" v1.2.3 <verified-sha>`) and push only that tag (`git push origin v1.2.3`). Never push the branch and release tag together.
+**Push `main` first, without a release tag.** Wait for `CI` on `main` to succeed on the exact commit SHA being released. Only then create an annotated tag at that SHA (for example `git tag -a -m "Release v1.2.3" v1.2.3 <verified-sha>`) and push only that tag (`git push origin v1.2.3`). Never push `main` and a release tag together.
 
 CI stamps the version without `v` into each executable. Only a tag push can create a GitHub Release, and only after the Windows/Linux x64 and Arm64 packages, tests, and quality gates pass. CI uploads the already smoke-tested assets without rebuilding and generates release notes. A tag such as `v1.2.3-rc.1` creates a prerelease, not the latest stable release.
 
 ## Build and test
 
 Use the .NET 11 SDK from the repository root. Shared build settings belong in `Directory.Build.props`; the recommended analyzer rules follow the target framework, not the newest SDK on the machine. Pin NuGet versions in `Directory.Packages.props` and leave `PackageReference` entries in individual projects versionless.
+
+Tests and `eng/` drivers must support simultaneous runs from different worktrees under the same user on one machine. Keep outputs in the worktree or unique temporary directories, use unique pipe names and isolated state, and clean up only resources the run owns. Bind loopback listeners to port `0` when possible; use `TestPorts.Reserve()` for ports handed to another listener or reused after a restart. Coordinate only inherently shared resources such as Windows foreground focus, not entire suites. Verify test infrastructure changes by running the affected tests concurrently in two worktrees.
 
 `DevTunnelSvc/Core` is the platform-neutral library for the CLI, service, tunnel SDK, update flow, and UI-independent tray commands. `DevTunnelSvc/Linux` and `DevTunnelSvc/Windows` are separate executable projects. Each entry point supplies its `IHostPlatform` to `CliApplication`; only Windows registers the tray and its private updater command. Keep systemd code in the Linux host and WinUI and DPAPI dependencies in the Windows host. The solution requires the native configuration and selects it by default; both hosts publish as `devtunnelsvc`.
 

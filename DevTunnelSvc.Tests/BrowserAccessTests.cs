@@ -302,7 +302,7 @@ public sealed partial class RelayTests
     {
         var login = await SignInBrowserAsync(relay);
         await using var host = await (await relay.MachineAsync()).OpenAsync(
-            Mapping.Create(true, Tunnel, 80, LoopbackSshd.FreePort()), relay.Token);
+            Mapping.Create(true, Tunnel, 80, relay.Ports.Reserve()), relay.Token);
         var ticket = await GrantAsync(relay, "http", 80);
         await ExpectRejectedAsync(relay, ticket, HttpStatusCode.NotFound);
         Viewer Device(SetCookieHeaderValue cookie) => ticket with { Proof = $"{ticket.Proof}; {cookie.Name}={cookie.Value}" };
@@ -504,7 +504,7 @@ public sealed partial class RelayTests
     public Task PendingViewersAreLimitedAndExpireWithoutConsumingThePublishedPort() => WithBrowserAsync(async (relay, _) =>
     {
         await SignInBrowserAsync(relay);
-        var tunnel = Mapping.Create(true, Tunnel, 1, LoopbackSshd.FreePort());
+        var tunnel = Mapping.Create(true, Tunnel, 1, relay.Ports.Reserve());
         await using var route = await (await relay.MachineAsync()).OpenAsync(tunnel, relay.Token);
         Task<string> Reserve(HttpStatusCode code) => SubmitAsync(relay, "/connect",
             new() { ["protocol"] = "http", ["port"] = "1", ["name"] = "web", ["address"] = "localhost" }, code);

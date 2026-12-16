@@ -30,7 +30,7 @@ public sealed partial class RelayTests
     private const string Tunnel = "relay/lab/web";
     private static Mapping Host(TcpListener app, int port = 8080) =>
         Mapping.Create(true, Tunnel, port, ((IPEndPoint)app.LocalEndpoint).Port);
-    private static Mapping Client(int port = 8080) => Mapping.Create(false, Tunnel, port, LoopbackSshd.FreePort());
+    private static Mapping Client(LoopbackRelay relay, int port = 8080) => Mapping.Create(false, Tunnel, port, relay.Ports.Reserve());
 
     private static async Task<TcpClient> CallAsync(Mapping listener, CancellationToken ct)
     {
@@ -50,12 +50,12 @@ public sealed partial class RelayTests
         var error = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var host = await relay.MachineAsync(log: message => error.TrySetResult(message));
         var client = await relay.MachineAsync();
-        using var target = new TcpListener(IPAddress.Loopback, 0);
-        target.Server.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var port = ((IPEndPoint)target.Server.LocalEndPoint!).Port;
+        var port = relay.Ports.Reserve();
+        using var target = new TcpListener(IPAddress.Loopback, port);
+        target.Server.Bind(target.LocalEndpoint);
         var ct = relay.Token;
         await using var active = await host.OpenAsync(Mapping.Create(true, Tunnel, 8080, port), ct);
-        var local = Client();
+        var local = Client(relay);
         await using var forward = await client.OpenAsync(local, ct);
         using var failed = await CallAsync(local, ct);
         var reason = await error.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
@@ -126,10 +126,10 @@ public sealed partial class RelayTests
         other.Start();
         await using var host = await owner.OpenAsync(Host(web), ct);
         await using var extra = await owner.OpenAsync(Host(other, 80), ct);
-        var forward = Client();
+        var forward = Client(relay);
         await using var listener = await guest.OpenAsync(forward, ct);
         await Assert.ThrowsExactlyAsync<SocketException>(() => guest.OpenAsync(forward, ct));
-        var second = Client(80);
+        var second = Client(relay, 80);
         await using var another = await guest.OpenAsync(second, ct);
         using var tcp = await CallAsync(forward, ct);
         using var target = await web.AcceptTcpClientAsync(ct);
@@ -168,7 +168,7 @@ public sealed partial class RelayTests
     {
         var snapshot = new MetricSnapshot();
         using var provider = snapshot.Listen();
-        var local = Client();
+        var local = Client(relay);
         var ct = relay.Token;
         await using var listener = await (await relay.MachineAsync()).OpenAsync(local, ct);
         using var caller = await CallAsync(local, ct);
@@ -241,7 +241,7 @@ public sealed partial class RelayTests
         using var app = new TcpListener(IPAddress.Loopback, 0);
         app.Start();
         var route = Host(app);
-        var local = Client();
+        var local = Client(relay);
         var ct = relay.Token;
         static MappingSession Track(RelayTunnelProvider provider, Mapping mapping, ILiveTunnel live) =>
             new(mapping, token => provider.OpenAsync(mapping, token), (_, token) => Task.Delay(80, token), _ => { }, live);
@@ -267,7 +267,7 @@ public sealed partial class RelayTests
         using var app = new TcpListener(IPAddress.Loopback, 0);
         app.Start();
         await using var publish = await machine.OpenAsync(Host(app), ct);
-        var map = Client();
+        var map = Client(relay);
         await using var client = await machine.OpenAsync(map, ct);
         using var caller = await CallAsync(map, ct);
         using var peer = await app.AcceptTcpClientAsync(ct);
@@ -302,7 +302,7 @@ public sealed partial class RelayTests
         await using var live = await first.OpenAsync(mapping, ct);
         Assert.Contains("already exists", (await Assert.ThrowsAsync<RelayRequestException>(() => first.CreateAsync("web", null, ct))).Message);
         Assert.Contains("active host", (await Assert.ThrowsAsync<HttpRequestException>(() => sameUser.OpenAsync(mapping, ct))).Message);
-        Assert.Contains("not found", (await Assert.ThrowsAsync<HttpRequestException>(() => second.OpenAsync(Client(), ct))).Message);
+        Assert.Contains("not found", (await Assert.ThrowsAsync<HttpRequestException>(() => second.OpenAsync(Client(relay), ct))).Message);
         await Assert.ThrowsAsync<HttpRequestException>(() => first.DeleteAsync(mapping.Tunnel, ct));
         Assert.IsTrue(await second.DeleteAsync(mapping.Tunnel, ct));
         await live.DisposeAsync();

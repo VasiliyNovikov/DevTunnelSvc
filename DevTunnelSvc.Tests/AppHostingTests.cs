@@ -100,7 +100,7 @@ public sealed partial class ServiceTests
         await RegisterAsync(service, relay);
         var ct = relay.Token;
         const string tunnel = "relay/lab/terminal:8022";
-        var port = LoopbackSshd.FreePort();
+        var port = appPorts.Reserve();
         using var pipe = new TestPipe(30);
         var server = pipe.ServeAsync(service, TextWriter.Null, events.Enqueue);
         try
@@ -109,7 +109,7 @@ public sealed partial class ServiceTests
             Assert.AreEqual(0, host.Code, host.Error);
             Assert.Contains($"{tunnel} -> localhost:{port} (SSH app)", host.Output);
             Assert.Contains("SSH host key: SHA256:", host.Output);
-            var local = LoopbackSshd.FreePort();
+            var local = appPorts.Reserve();
             var connect = await Cli.CaptureAsync(["connect", $"{tunnel}:{local}"], pipe.SendAsync);
             Assert.AreEqual(0, connect.Code, connect.Error);
             var known = KnownHosts(local);
@@ -161,7 +161,7 @@ public sealed partial class ServiceTests
 
     private async Task<(int Port, string Key, string Hosts)> PrepareAppAsync(TunnelService service, CancellationToken ct, params string[] program)
     {
-        var port = LoopbackSshd.FreePort();
+        var port = appPorts.Reserve();
         var key = AuthorizeTestKey();
         return (port, key, await PublishAppAsync(service, port, ct, program));
     }
@@ -172,7 +172,7 @@ public sealed partial class ServiceTests
         using var limit = AppDeadline(20);
         var ct = limit.Token;
         var identity = AuthorizeTestKey();
-        var port = LoopbackSshd.FreePort();
+        var port = appPorts.Reserve();
         string known;
         await using (var service = AppService())
         {
@@ -221,7 +221,7 @@ public sealed partial class ServiceTests
     [TestMethod]
     public async Task AppCannotPublishWithoutKeysOrTakeAnotherTargetOrRunAsServiceIdentity()
     {
-        var port = LoopbackSshd.FreePort();
+        var port = appPorts.Reserve();
         var request = AppRequest(port);
         var ct = CancellationToken.None;
         await credential.ReplaceAsync(new("fixture"), ct);
@@ -247,7 +247,7 @@ public sealed partial class ServiceTests
     public async Task AppRegistrationRequiresLocalAbsolutePathsAndAValidArgumentVector()
     {
         await using var service = AppService();
-        var request = AppRequest(LoopbackSshd.FreePort());
+        var request = AppRequest(appPorts.Reserve());
         var app = request.App!;
         async Task RejectAsync(HostedApp? invalid, string reason)
         {
@@ -270,7 +270,7 @@ public sealed partial class ServiceTests
     {
         using var deadline = AppDeadline();
         var ct = deadline.Token;
-        var request = AppRequest(LoopbackSshd.FreePort());
+        var request = AppRequest(appPorts.Reserve());
         var absent = Path.Combine(stateDirectory.FullName, "absent.exe");
         await using var service = AppService();
         await SignInAsync(service, "test", ct);
@@ -494,7 +494,7 @@ public sealed partial class ServiceTests
         var identity = Path.Combine(stateDirectory.CreateSubdirectory(".ssh").FullName, "id_ed25519");
         await LoopbackSshd.KeygenAsync(identity, "ed25519", ct);
         File.Copy(identity + ".pub", AuthorizedKeys);
-        var port = LoopbackSshd.FreePort();
+        var port = appPorts.Reserve();
         await using var service = AppService();
         var hosts = await PublishAppAsync(service, port, ct, "tty");
         var info = new ProcessStartInfo("ssh", (string[])["-F", "none", "-tt", "-o", "IdentityAgent=none",

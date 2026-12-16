@@ -16,6 +16,7 @@ public sealed partial class ServiceTests : IDisposable
     private MappingFile mappings = null!;
     private readonly ConcurrentQueue<string> events = new();
     private readonly TestBackend backend = new();
+    private readonly TestPorts appPorts = new();
     private static readonly Request Host = new("host", "blue-tunnel.use2", 8080, 3000);
     private static readonly Request Connect = new("connect", "blue-tunnel.use2", 8080, 5000);
     private static readonly string[] ConnectCommand = ["connect", "blue-tunnel.use2:8080:5000"];
@@ -28,7 +29,7 @@ public sealed partial class ServiceTests : IDisposable
         credential = new(new CredentialFile(stateDirectory.FullName, Cli.Credentials), (_, _) => throw new AssertFailedException("Unexpected refresh."), TimeProvider.System);
     }
 
-    public void Dispose() { credential?.Dispose(); stateDirectory?.Delete(true); }
+    public void Dispose() { appPorts.Dispose(); credential?.Dispose(); stateDirectory?.Delete(true); }
 
     private TunnelService CreateService(ICloudTunnelProvider backend) => new(new(backend, () => credential.IsSignedIn, new(stateDirectory.FullName),
         _ => throw new AssertFailedException("Unexpected SSH connection.")), credential, mappings, events.Enqueue);

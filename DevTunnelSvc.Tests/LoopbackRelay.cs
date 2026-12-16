@@ -36,6 +36,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     internal bool MalformedLease { get; set; }
     internal Uri Origin { get; private set; } = null!;
     internal Uri InsecureOrigin { get; private set; } = null!;
+    internal TestPorts Ports { get; } = new();
     internal CancellationToken Token => limit.Token;
     internal RelaySessions Sessions => app.Services.GetRequiredService<RelaySessions>();
     internal TunnelRegistry Registry => app.Services.GetRequiredService<TunnelRegistry>();
@@ -104,7 +105,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     internal static async Task<LoopbackRelay> StartAsync(string? allowedUsers = "*", ISshVault? vault = null, string? webRoot = null, bool sharedHost = false)
     {
         var relay = new LoopbackRelay(allowedUsers, vault, webRoot) { SharedHost = sharedHost };
-        try { await relay.ListenAsync(0); return relay; }
+        try { await relay.ListenAsync(relay.Ports.Reserve()); return relay; }
         catch { await relay.DisposeAsync(); throw; }
     }
 
@@ -215,6 +216,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        using var ports = Ports;
         foreach (var machine in machines) await machine.DisposeAsync();
         if (app is not null) await StopAsync();
         GitHub.Dispose();

@@ -55,7 +55,7 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
     File.Copy(archive, Path.Combine(state, "asset.zip"));
     WriteUpdateRelease(state, archive, rid, scenario == Scenario.BadDigest);
 
-    var cli = new FixtureCli(exe, state);
+    var cli = new FixtureCli(exe, state, Path.Combine(work.FullName, "bundles"));
     var startup = Path.Combine(state, "startup");
     var previousCommand = $"\"{exe}\" obsolete --startup-args";
     File.WriteAllText(startup, previousCommand);
@@ -204,7 +204,7 @@ static string[] Dialogs(string state, int expected)
 
 internal enum Scenario { Success, BadDigest, StartFailure, Automatic, Tray, TrayStartFailure }
 
-internal sealed class FixtureCli(string image, string state)
+internal sealed class FixtureCli(string image, string state, string bundles)
 {
     internal string Run(string[] args, params int[] expectedExitCodes) => WithInput(args, null, expectedExitCodes);
 
@@ -222,6 +222,7 @@ internal sealed class FixtureCli(string image, string state)
         info.CreateNoWindow = info.RedirectStandardOutput = info.RedirectStandardError = true;
         info.RedirectStandardInput = input is not null;
         info.Environment["DEVTUNNELSVC_SMOKE_STATE"] = state;
+        info.Environment["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = bundles;
         using var process = Process.Start(info)!;
         if (input is not null) { process.StandardInput.WriteLine(input); process.StandardInput.Close(); }
         using var drain = new CancellationTokenSource();

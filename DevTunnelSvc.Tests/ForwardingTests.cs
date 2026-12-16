@@ -21,8 +21,20 @@ namespace DevTunnelSvc.Tests;
 public sealed class ForwardingTests : IDisposable
 {
     private readonly CancellationTokenSource timeout = new(TimeSpan.FromSeconds(15));
+    private readonly TestPorts testPorts = new();
     private CancellationToken Token => timeout.Token;
-    public void Dispose() => timeout.Dispose();
+    public void Dispose() { testPorts.Dispose(); timeout.Dispose(); }
+
+    [TestMethod]
+    public void ParallelFixturesCannotClaimAPortBetweenListenerRestarts()
+    {
+        using var other = new TestPorts();
+        var port = testPorts.Reserve();
+        using var first = Listen(port);
+        first.Stop();
+        Assert.ThrowsExactly<SocketException>(() => other.Reserve(port));
+        using var restarted = Listen(port);
+    }
 
     [TestMethod]
     [DataRow(null, null, "auto")]
@@ -54,7 +66,7 @@ public sealed class ForwardingTests : IDisposable
         var ct = Token;
         using var target = Listen();
         using var occupied = Listen();
-        using var selection = Listen();
+        using var selection = Listen(testPorts.Reserve());
         var localPort = Port(selection);
         var tunnelPort = Port(occupied);
         using var peer = new RelayPeer();
@@ -113,9 +125,7 @@ public sealed class ForwardingTests : IDisposable
     {
         using var target = Listen();
         using var port = Listen();
-        using var reservation = Listen();
-        var map = Mapping.Create(false, "blue-tunnel.use2", Port(port), Port(reservation));
-        reservation.Stop();
+        var map = Mapping.Create(false, "blue-tunnel.use2", Port(port), testPorts.Reserve());
         using var first = new RelayPeer();
         using var next = new RelayPeer();
         var endpoint = "wss://relay.invalid/client";
@@ -195,7 +205,7 @@ public sealed class ForwardingTests : IDisposable
         var ct = Token;
         const int tunnelPort = 22; // Relay port only; neither peer binds a privileged local port.
         using var appListener = Listen();
-        using var reservation = Listen();
+        using var reservation = Listen(testPorts.Reserve());
         var listenPort = Port(reservation);
         List<string> hostKeys = [];
         using var hostPeer = new RelayPeer();
@@ -241,7 +251,7 @@ public sealed class ForwardingTests : IDisposable
     public async Task PerClientRelayHostForwardsOnlyTheMappedPortToTheTarget()
     {
         var ct = Token;
-        using var ports = new HostPorts();
+        using var ports = new HostPorts(testPorts.Reserve());
         using var relay = new PerClientRelay();
         using var handler = Api([ports.TunnelPort], hosting: true);
         await using var backend = relay.Backend(handler);
@@ -437,9 +447,9 @@ public sealed class ForwardingTests : IDisposable
         while (host.State != "Disconnected") await Task.Delay(10, ct);
     }
 
-    private static TcpListener Listen()
+    private static TcpListener Listen(int port = 0)
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
+        var listener = new TcpListener(IPAddress.Loopback, port);
         listener.Start();
         return listener;
     }
@@ -503,10 +513,10 @@ public sealed class ForwardingTests : IDisposable
     }
 
     // A host's target, and a local listener on the tunnel port's number that no host may connect to.
-    private sealed class HostPorts : IDisposable
+    private sealed class HostPorts(int targetPort = 0) : IDisposable
     {
         private readonly TcpListener namesake = Listen();
-        public TcpListener Target { get; } = Listen();
+        public TcpListener Target { get; } = Listen(targetPort);
         public int TunnelPort => Port(namesake);
         internal Mapping Map(string? protocol) => Mapping.Create(true, "blue-tunnel.use2", TunnelPort, Port(Target), protocol);
 

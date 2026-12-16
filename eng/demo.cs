@@ -28,11 +28,27 @@ if (!test)
     executable = demoFile;
 }
 Console.WriteLine("DevTunnelSvc Demo: synthetic data only. Right-click its tray icon for all actions; Exit closes only the demo.");
-using var demo = Process.Start(new ProcessStartInfo(executable, args))!;
-if ((test || args is ["--capture", _]) && !demo.WaitForExit(60_000))
+var automated = test || args is ["--capture", _];
+if (!automated) return RunDemo();
+
+// Activating another tray window dismisses the open flyout. Only the UI phase needs the desktop.
+using var focus = new Mutex(false, "DevTunnelSvc.Tests.TrayFocus", new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = true });
+try
 {
-    demo.Kill(entireProcessTree: true);
-    throw new TimeoutException("The isolated WinUI demo did not finish.");
+    if (!focus.WaitOne(TimeSpan.FromMinutes(2))) throw new TimeoutException("Timed out waiting for another tray exercise.");
 }
-demo.WaitForExit();
-return demo.ExitCode;
+catch (AbandonedMutexException) { /* The previous driver exited; this thread now owns the mutex. */ }
+try { return RunDemo(); }
+finally { focus.ReleaseMutex(); }
+
+int RunDemo()
+{
+    using var demo = Process.Start(new ProcessStartInfo(executable, args))!;
+    if (automated && !demo.WaitForExit(60_000))
+    {
+        demo.Kill(entireProcessTree: true);
+        throw new TimeoutException("The isolated WinUI demo did not finish.");
+    }
+    demo.WaitForExit();
+    return demo.ExitCode;
+}
