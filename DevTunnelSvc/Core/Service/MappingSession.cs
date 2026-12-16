@@ -102,7 +102,7 @@ internal sealed class MappingSession : IAsyncDisposable
         relay = null;
     }
 
-    public async ValueTask DisposeAsync()
+    internal async Task StopRecoveryAsync()
     {
         try
         {
@@ -110,6 +110,11 @@ internal sealed class MappingSession : IAsyncDisposable
             await monitor;
         }
         catch (OperationCanceledException) when (monitor.IsCanceled && lifetime.IsCancellationRequested) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try { await StopRecoveryAsync(); }
         finally
         {
             lifetime.Dispose();

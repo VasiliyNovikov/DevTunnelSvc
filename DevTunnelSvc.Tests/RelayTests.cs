@@ -998,6 +998,9 @@ public sealed partial class ServiceTests
             Assert.Contains("relay/lab/web", await service.ExecuteAsync(new("list"), ct));
             var route = new Request("host", "relay/lab/web", 8080, 3000);
             await service.ExecuteAsync(route, ct);
+            await service.ExecuteAsync(route with { TunnelPort = 443, LocalPort = 3443 }, ct);
+            await service.ExecuteAsync(route with { TunnelPort = 22, LocalPort = 3022 }, ct);
+            await service.ExecuteAsync(new("unhost", "host:relay/lab/web:443"), ct);
             var switchUser = new Request("relay-login", Server: "lab", SignIn: new("other")) { RelayOrigin = relay.Origin.AbsoluteUri };
             Assert.Contains("mappings", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(switchUser, ct))).Message);
             var inUse = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(new("server-remove", Server: "lab"), ct));
@@ -1005,11 +1008,17 @@ public sealed partial class ServiceTests
             Assert.Contains("disconnect", inUse.Message);
             await service.ExecuteAsync(new("shutdown"), ct);
         }
+        void AssertOfflinePorts() => Assert.IsTrue(relay.Registry.List(42) is
+            [{ Hosted: false, Ports: [], PortTraffic: [{ Port: 22 }, { Port: 8080 }] }]);
+        AssertOfflinePorts();
+        await relay.RestartAsync();
+        AssertOfflinePorts();
         await using var reloaded = OpenRelays(relay);
         await using var restored = CreateService(reloaded);
-        await relay.UntilAsync(() => relay.Registry.List(42).Single().Ports.Length == 1);
+        await relay.UntilAsync(() => relay.Registry.List(42).Single().Ports is [22, 8080]);
         Assert.Contains("signed in", await restored.ExecuteAsync(new("server-list"), ct));
         await restored.ExecuteAsync(new("logout"), ct);
+        AssertOfflinePorts();
         Assert.IsFalse(reloaded.Get("lab").Login.SignedIn);
         Assert.Contains("signed out", await restored.ExecuteAsync(new("server-list"), ct));
         Assert.IsEmpty(mappings.Read());

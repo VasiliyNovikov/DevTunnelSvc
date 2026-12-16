@@ -47,16 +47,17 @@ internal sealed class HostedTunnel(RelayTransport relay) : IAsyncDisposable
         host = await RelayHost.ConnectAsync(relay, maps, ct);
     }
 
-    private async Task RemoveRouteAsync(int tunnelPort)
+    internal async Task ReleaseAsync(int? tunnelPort = null)
     {
         await gate.WaitAsync();
         try
         {
-            routes.Remove(tunnelPort);
+            if (tunnelPort.HasValue) routes.Remove(tunnelPort.Value);
+            else routes.Clear();
             if (host is not { } current) return;
-            if (routes.Count > 0)
+            if (tunnelPort is int port && routes.Count > 0)
             {
-                await current.RemoveRouteAsync(tunnelPort);
+                await current.RemoveRouteAsync(port);
                 return;
             }
             host = null;
@@ -76,6 +77,6 @@ internal sealed class HostedTunnel(RelayTransport relay) : IAsyncDisposable
         public string State => tunnel.host?.State ?? "Disconnected";
         public Task ConnectionLost => tunnel.host?.ConnectionLost ?? Task.CompletedTask;
         public Task ReconnectAsync(CancellationToken ct) => tunnel.RestoreRoutesAsync(ct);
-        public ValueTask DisposeAsync() => new(tunnel.RemoveRouteAsync(tunnelPort));
+        public ValueTask DisposeAsync() => new(tunnel.ReleaseAsync(tunnelPort));
     }
 }

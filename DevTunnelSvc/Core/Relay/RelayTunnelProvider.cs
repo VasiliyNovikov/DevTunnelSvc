@@ -43,6 +43,9 @@ internal sealed class RelayTunnelProvider(RelayTransport relay) : IAsyncDisposab
         return host.AddRouteAsync(map, cancellation);
     }
 
+    internal Task ReleaseHostAsync(TunnelKey key) =>
+        hosts.TryGetValue(key, out var host) ? host.ReleaseAsync() : Task.CompletedTask;
+
     public async ValueTask DisposeAsync()
     {
         foreach (var host in hosts.Values) await host.DisposeAsync();
