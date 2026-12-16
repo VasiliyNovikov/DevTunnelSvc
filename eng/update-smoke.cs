@@ -82,7 +82,7 @@ internal sealed class SmokeService(string state, HttpClient http, CancellationTo
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, ct);
         var background = new AutoUpdateActions(new CliApplication(platform).RequireSingleFileUpdate,
             t => new ReleaseUpdate(http).FindNewerAsync(CliApplication.Version, t),
-            (pid, t) => AutoUpdateLauncher.LaunchAsync(platform, image, pid, t), Task.Delay);
+            (pid, t) => AutoUpdateLauncher.LaunchAsync(platform, image, pid, t), TimeProvider.System);
         await ServiceLifetime.RunAsync(log, pipe, state, new(state), background, platform.Credentials, lifetime.Token, SmokeTray.RecordNotifications(state));
     }
 }

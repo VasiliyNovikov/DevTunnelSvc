@@ -26,7 +26,7 @@ public sealed partial class ServiceTests
     {
         var providers = new TunnelProviders(fail ? new TestBackend { Fail = true } : backend, () => credential.IsSignedIn,
             new(stateDirectory.FullName), _ => backend, relays, Access(managed), elevation);
-        return new(providers, credential, mappings, events.Enqueue);
+        return new(providers, credential, mappings, RecordEvent);
     }
 
     private string AuthorizeTestKey()
@@ -184,13 +184,15 @@ public sealed partial class ServiceTests
             CollectionAssert.AreEqual(InteractiveProgram[1..], mappings.Read().Single().App!.Arguments);
         }
         AssertPortFree(port);
+        var ready = NextEvent("Restored host mapping.");
         await using var restored = AppService();
-        while ((await restored.ExecuteAsync(new("status"), ct)).Contains("Restoring", StringComparison.Ordinal))
-            await Task.Delay(10, ct);
+        await ready.WaitAsync(ct);
         using var client = await LoginAsync(port, identity, known, ct);
         using var terminal = await StartTerminalAsync(client, ct);
-        await restored.ExecuteAsync(Request.RemoveMapping(true, "blue-tunnel.use2:8080"), ct).WaitAsync(ct);
-        while (!terminal.ExecutionAborted.IsCancellationRequested) await Task.Delay(10, ct);
+        var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var observe = terminal.ExecutionAborted.Register(() => aborted.TrySetResult());
+        await restored.ExecuteAsync(Request.RemoveMapping(host: true, "blue-tunnel.use2:8080"), ct).WaitAsync(ct);
+        await aborted.Task.WaitAsync(ct);
         Assert.IsTrue(backend.Sessions.All(session => session.Disposed));
         Assert.IsEmpty(mappings.Read());
         AssertPortFree(port);

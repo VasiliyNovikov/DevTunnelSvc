@@ -8,6 +8,14 @@ dotnet test DevTunnelSvc.slnx --configuration Release
 dotnet test DevTunnelSvc.slnx --filter "FullyQualifiedName=DevTunnelSvc.Tests.CliTests.UnknownArgumentFails"
 ```
 
+## Time and concurrency
+
+Use `TimeProvider` for time-based decisions and their delays. Use `FakeTimeProvider` in tests. Wait until the timer is armed before advancing the clock; a completed operation doesn't guarantee its next timer exists. Check the boundary just before and at expiry, not a broad range of acceptable wall times. See `AutoUpdateTests.OptInSurvivesRestartButAnAttemptedInstallDoesNotCauseARestartLoop`.
+
+Register the signal before triggering the operation. Use `TaskCompletionSource` with asynchronous continuations, an existing completion task or a cancellation registration. For lifecycle changes cover relevant success, failure/rollback, cancellation and disposal during recovery, including what happens to unrelated mappings. Hold cleanup at a controllable point, assert the owner has not returned early, release in `finally` and await shutdown. See `ServiceTests.ClosingALostMappingCancelsAndAwaitsTheActiveReconnect`.
+
+Never sleep and assume readiness. A real deadline should only bound a hung test. When an external process or SDK exposes no signal, poll an observable condition with a cancellation deadline; the condition, not a delay or retry count, establishes success.
+
 ## Compatibility fixtures
 
 When changing a wire or storage contract, keep a synthetic payload in the shape emitted by a released version, independent of current serializers. Check the observable effect on today's reader and read critical fields from today's output independently. Permit compatible additions; do not assert property ordering or regenerate old inputs from today's records. Add a versioned fixture for intentional breaks and test rejection before side effects.

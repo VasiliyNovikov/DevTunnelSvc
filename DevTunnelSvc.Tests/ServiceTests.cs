@@ -16,6 +16,7 @@ public sealed partial class ServiceTests : IDisposable
     private SessionCredential credential = null!;
     private MappingFile mappings = null!;
     private readonly ConcurrentQueue<string> events = new();
+    private readonly ConcurrentDictionary<string, TaskCompletionSource> pendingEvents = new(StringComparer.Ordinal);
     private readonly TestBackend backend = new();
     private readonly TestPorts appPorts = new();
     private static readonly Request Host = new("host", "blue-tunnel.use2", 8080, 3000);
@@ -32,8 +33,21 @@ public sealed partial class ServiceTests : IDisposable
 
     public void Dispose() { appPorts.Dispose(); credential?.Dispose(); stateDirectory?.Delete(true); }
 
+    private Task NextEvent(string message)
+    {
+        var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.IsTrue(pendingEvents.TryAdd(message, signal), message);
+        return signal.Task;
+    }
+
+    private void RecordEvent(string message)
+    {
+        events.Enqueue(message);
+        if (pendingEvents.TryRemove(message, out var signal)) signal.SetResult();
+    }
+
     private TunnelService CreateService(ICloudTunnelProvider backend) => new(new(backend, () => credential.IsSignedIn, new(stateDirectory.FullName),
-        _ => throw new AssertFailedException("Unexpected SSH connection.")), credential, mappings, events.Enqueue);
+        _ => throw new AssertFailedException("Unexpected SSH connection.")), credential, mappings, RecordEvent);
 
     private static Task<string> SignInAsync(TunnelService service, string token, CancellationToken ct = default) =>
         service.ExecuteAsync(new("login", SignIn: new(token)), ct);
@@ -222,14 +236,11 @@ public sealed partial class ServiceTests : IDisposable
         }
         Assert.IsTrue(first.Sessions.All(s => s.Disposed));
         var next = new TestBackend();
+        var restored = Task.WhenAll(NextEvent("Restored host mapping."), NextEvent("Restored client mapping."));
         await using (var service = CreateService(next))
         {
+            await restored.WaitAsync(ct);
             var status = await service.ExecuteAsync(new("status"), ct);
-            while (status.Contains("Restoring", StringComparison.Ordinal))
-            {
-                await Task.Delay(10, ct);
-                status = await service.ExecuteAsync(new("status"), ct);
-            }
             Assert.Contains($"{host.Name}  Connected  {host.Route}", status);
             Assert.Contains($"{client.Name}  Connected  {client.Route}", status);
             CollectionAssert.AreEquivalent(new[] { host, client }, next.Sessions.Select(s => s.Map).ToArray());
@@ -298,12 +309,14 @@ public sealed partial class ServiceTests : IDisposable
             Assert.IsGreaterThan(TimeSpan.Zero, interval);
             waiting.SetResult();
             return retry.Task.WaitAsync(ct);
-        }, events.Enqueue))
+        }, RecordEvent))
         {
             await waiting.Task.WaitAsync(limit.Token);
             Assert.Contains("Retrying (peer offline)", session.State);
+            var connected = NextEvent("Restored host mapping.");
             retry.SetResult();
-            while (session.State != "Connected") await Task.Delay(10, limit.Token);
+            await connected.WaitAsync(limit.Token);
+            Assert.AreEqual("Connected", session.State);
         }
         Assert.AreEqual(2, attempts);
         Assert.IsTrue(relay.Disposed);
@@ -319,9 +332,10 @@ public sealed partial class ServiceTests : IDisposable
     {
         await using var service = await SignedInServiceAsync("test-token", Host, Connect);
         var client = backend.Sessions.Single(s => !s.Map.Host);
+        var reconnecting = NextEvent("Reconnecting client mapping.");
         client.Lost.SetResult();
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (!events.Contains("Reconnecting client mapping.")) await Task.Delay(10, limit.Token);
+        await reconnecting.WaitAsync(limit.Token);
         var status = await service.ExecuteAsync(new("status"), limit.Token);
         Assert.Contains($"{client.Map.Name}  Retrying (relay disconnected)", status);
         Assert.HasCount(2, mappings.Read());
@@ -334,25 +348,43 @@ public sealed partial class ServiceTests : IDisposable
     [TestMethod]
     public async Task ClosingALostMappingCancelsAndAwaitsTheActiveReconnect()
     {
-        var map = Mapping.Create(false, "blue-tunnel.use2", 8080, 5000);
+        var map = Connect.OpenMapping();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var ended = false;
+        var cleaningUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var live = new TestSession(map)
         {
             Reopen = async ct =>
             {
                 entered.SetResult(ct);
                 try { await Task.Delay(Timeout.Infinite, ct); }
-                finally { ended = true; }
+                finally
+                {
+                    cleaningUp.SetResult();
+                    await finish.Task.WaitAsync(limit.Token);
+                }
             }
         };
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var session = new MappingSession(map, _ => throw new AssertFailedException("Already open."),
+        var session = new MappingSession(map, _ => throw new AssertFailedException("Already open."),
             (_, _) => Task.CompletedTask, events.Enqueue, live);
-        live.Lost.SetResult();
-        var attempt = await entered.Task.WaitAsync(limit.Token);
-        await session.DisposeAsync().AsTask().WaitAsync(limit.Token);
-        Assert.IsTrue(attempt.IsCancellationRequested && ended && live.Disposed);
+        Task? closing = null;
+        try
+        {
+            live.Lost.SetResult();
+            var attempt = await entered.Task.WaitAsync(limit.Token);
+            closing = session.DisposeAsync().AsTask();
+            await cleaningUp.Task.WaitAsync(limit.Token);
+            Assert.IsTrue(attempt.IsCancellationRequested);
+            Assert.IsFalse(closing.IsCompleted);
+            Assert.IsFalse(live.Disposed);
+        }
+        finally
+        {
+            finish.TrySetResult();
+            await (closing ?? session.DisposeAsync().AsTask()).WaitAsync(limit.Token);
+        }
+        Assert.IsTrue(live.Disposed);
     }
 
     [TestMethod]

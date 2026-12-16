@@ -4,7 +4,7 @@ using DevTunnelSvc.Service;
 namespace DevTunnelSvc.Updates;
 
 internal sealed record AutoUpdateActions(Action RequireSupported, Func<CancellationToken, Task<ReleaseInfo?>> FindNewer,
-    Func<int, CancellationToken, Task> Launch, Func<TimeSpan, CancellationToken, Task> Delay)
+    Func<int, CancellationToken, Task> Launch, TimeProvider Clock)
 {
     internal Action<Guid>? PrepareMaintenance { get; init; }
 }
@@ -86,12 +86,12 @@ internal sealed class AutoUpdates : IAsyncDisposable
         if (request.ServicePid != Environment.ProcessId || !Enabled)
             throw new InvalidOperationException("Auto-update was disabled or the selected service instance has changed.");
         // A failed download also restarts the old service. Don't stop it again immediately for the same release.
-        file.Save(enabled: true, DateTimeOffset.UtcNow);
+        file.Save(enabled: true, actions.Clock.GetUtcNow());
         return request with { Command = "shutdown-for-update" };
     }
 
-    private static TimeSpan InitialDelay(DateTimeOffset? attempted) => attempted is { } last
-        ? TimeSpan.FromTicks(Math.Clamp((last - DateTimeOffset.UtcNow + Interval).Ticks, 0, Interval.Ticks)) : TimeSpan.Zero;
+    private TimeSpan InitialDelay(DateTimeOffset? attempted) => attempted is { } last
+        ? TimeSpan.FromTicks(Math.Clamp((last - actions.Clock.GetUtcNow() + Interval).Ticks, 0, Interval.Ticks)) : TimeSpan.Zero;
 
     private void Start(TimeSpan initialDelay)
     {
@@ -104,11 +104,11 @@ internal sealed class AutoUpdates : IAsyncDisposable
     {
         try
         {
-            if (initialDelay > TimeSpan.Zero) await actions.Delay(initialDelay, ct);
+            if (initialDelay > TimeSpan.Zero) await Task.Delay(initialDelay, actions.Clock, ct);
             while (!ct.IsCancellationRequested)
             {
                 await CheckAsync(ct);
-                await actions.Delay(Interval, ct);
+                await Task.Delay(Interval, actions.Clock, ct);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }

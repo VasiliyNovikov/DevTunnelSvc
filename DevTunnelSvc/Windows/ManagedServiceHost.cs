@@ -35,7 +35,7 @@ internal sealed class ManagedServiceHost(ManagedInstance instance, HttpClient ht
     {
         var background = new AutoUpdateActions(() => ManagedMaintenance.RequirePublished(instance),
             ct => new ReleaseUpdate(http).FindNewerAsync(CliApplication.Version, ct),
-            (pid, ct) => ManagedMaintenance.LaunchAutomaticAsync(instance, pid, ct), Task.Delay)
+            (pid, ct) => ManagedMaintenance.LaunchAutomaticAsync(instance, pid, ct), TimeProvider.System)
         { PrepareMaintenance = id => ManagedMaintenance.Launch(instance, id) };
         return ServiceLifetime.RunAsync(Console.Error, instance.Pipe, instance.State, new(instance.State, ServiceOwned: true),
             background, credentials, lifetime.Token, serveDesktop: true);

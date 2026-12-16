@@ -373,7 +373,7 @@ internal static class Cli
     internal static readonly CredentialProtection Credentials = new LinuxPlatform("unused", "unused", (_, _) => throw new AssertFailedException("Unexpected systemctl.")).Credentials;
 #endif
     internal static readonly AutoUpdateActions NoBackgroundUpdates = new(() => throw new AssertFailedException("Unexpected auto-update opt-in."),
-        _ => throw new AssertFailedException("Unexpected release poll."), (_, _) => throw new AssertFailedException("Unexpected updater."), Task.Delay);
+        _ => throw new AssertFailedException("Unexpected release poll."), (_, _) => throw new AssertFailedException("Unexpected updater."), TimeProvider.System);
     internal static readonly LocalActions NoLocalActions = new(
         (_, _, _) => throw new AssertFailedException("Unexpected login."),
         (_, _) => throw new AssertFailedException("Unexpected update."),

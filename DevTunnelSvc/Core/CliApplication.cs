@@ -133,7 +133,7 @@ internal sealed class CliApplication(IHostPlatform platform)
 
     private AutoUpdateActions BackgroundUpdates => new(RequireSingleFileUpdate,
         ct => new ReleaseUpdate(Http).FindNewerAsync(Version, ct),
-        (pid, ct) => AutoUpdateLauncher.LaunchAsync(platform, ServiceLifetime.ApplicationExecutable(), pid, ct), Task.Delay);
+        (pid, ct) => AutoUpdateLauncher.LaunchAsync(platform, ServiceLifetime.ApplicationExecutable(), pid, ct), TimeProvider.System);
 
     internal void RequireSingleFileUpdate()
     {

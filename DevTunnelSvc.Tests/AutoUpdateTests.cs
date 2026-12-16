@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Threading.Channels;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
+using Microsoft.Extensions.Time.Testing;
 
 namespace DevTunnelSvc.Tests;
 
@@ -20,6 +22,21 @@ public sealed class AutoUpdateTests : IDisposable
 
     private Task<string> Send(AutoUpdates updates, string command) => updates.DispatchAsync(new(command),
         (_, _) => throw new AssertFailedException("Unexpected tunnel command."), limit.Token);
+
+    private sealed class PollClock : FakeTimeProvider
+    {
+        private readonly Channel<TimeSpan> delays = Channel.CreateUnbounded<TimeSpan>();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            // A completed poll doesn't imply that the next delay is armed yet.
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            delays.Writer.TryWrite(dueTime);
+            return timer;
+        }
+
+        internal ValueTask<TimeSpan> NextDelayAsync(CancellationToken ct) => delays.Reader.ReadAsync(ct);
+    }
 
     [TestMethod]
     public async Task OnlyValidTicketsForTheSelectedInstanceLaunchMaintenance()
@@ -58,8 +75,7 @@ public sealed class AutoUpdateTests : IDisposable
     [TestMethod]
     public async Task OptInChecksImmediatelyAndEveryFiveMinutesAcrossCurrentOfflineAndNewReleases()
     {
-        var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var delays = new List<TimeSpan>();
+        var clock = new PollClock();
         var launches = new List<int>();
         var polls = 0;
         var actions = new AutoUpdateActions(() => { }, _ => ++polls switch
@@ -67,24 +83,22 @@ public sealed class AutoUpdateTests : IDisposable
             1 => Task.FromResult<ReleaseInfo?>(null),
             2 => throw new HttpRequestException("private HTTP details"),
             _ => Task.FromResult<ReleaseInfo?>(NewRelease)
-        }, (pid, _) => { launches.Add(pid); return Task.CompletedTask; }, (interval, ct) =>
-        {
-            delays.Add(interval);
-            if (delays.Count < 3) return Task.CompletedTask;
-            idle.SetResult();
-            return Task.Delay(Timeout.InfiniteTimeSpan, ct);
-        });
+        }, (pid, _) => { launches.Add(pid); return Task.CompletedTask; }, clock);
         await using var updates = Create(actions);
         Assert.AreEqual(AutoUpdateConsent.Disabled, await Send(updates, AutoUpdateConsent.Status));
-        Assert.IsEmpty(delays);
         Assert.AreEqual(0, polls);
         Assert.AreEqual(AutoUpdateConsent.Enabled, await Send(updates, AutoUpdateConsent.Enable));
-        await idle.Task.WaitAsync(limit.Token);
+        for (var expected = 1; expected <= 3; expected++)
+        {
+            var delay = await clock.NextDelayAsync(limit.Token);
+            Assert.AreEqual(TimeSpan.FromMinutes(5), delay);
+            Assert.AreEqual(expected, polls);
+            if (expected < 3) clock.Advance(delay);
+        }
         Assert.AreEqual(NewRelease.TagName, updates.Releases.AvailableTag);
         Assert.AreEqual(AutoUpdateConsent.Enabled, await Send(updates, AutoUpdateConsent.Enable));
         Assert.AreEqual(AutoUpdateConsent.Disabled, await Send(updates, AutoUpdateConsent.Disable));
         Assert.AreEqual(3, polls);
-        CollectionAssert.AreEqual(Enumerable.Repeat(TimeSpan.FromMinutes(5), 3).ToArray(), delays);
         CollectionAssert.AreEqual(new[] { Environment.ProcessId }, launches);
         var log = string.Join('\n', events);
         Assert.Contains("HttpRequestException", log);
@@ -96,18 +110,25 @@ public sealed class AutoUpdateTests : IDisposable
     [TestMethod]
     public async Task OptInSurvivesRestartButAnAttemptedInstallDoesNotCauseARestartLoop()
     {
-        var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var actions = Cli.NoBackgroundUpdates with { RequireSupported = () => { }, FindNewer = _ => { polled.TrySetResult(); return Task.FromResult<ReleaseInfo?>(null); } };
+        var clock = new PollClock();
+        var polls = 0;
+        var actions = Cli.NoBackgroundUpdates with
+        {
+            Clock = clock,
+            RequireSupported = () => { },
+            FindNewer = _ => { polls++; return Task.FromResult<ReleaseInfo?>(null); }
+        };
         await using (var original = Create(actions))
         {
             await Send(original, AutoUpdateConsent.Enable);
-            await polled.Task.WaitAsync(limit.Token);
+            await clock.NextDelayAsync(limit.Token);
+            Assert.AreEqual(1, polls);
         }
-        polled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         await using (var restored = Create(actions))
         {
             Assert.AreEqual(AutoUpdateConsent.Enabled, await Send(restored, AutoUpdateConsent.Status));
-            await polled.Task.WaitAsync(limit.Token);
+            await clock.NextDelayAsync(limit.Token);
+            Assert.AreEqual(2, polls);
             var request = new Request(AutoUpdates.Shutdown, ServicePid: Environment.ProcessId);
             Assert.AreEqual("stopping", await restored.DispatchAsync(request, (forwarded, _) =>
             {
@@ -115,15 +136,16 @@ public sealed class AutoUpdateTests : IDisposable
                 return Task.FromResult("stopping");
             }, limit.Token));
         }
-        var cooldown = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var afterAttempt = Create(Cli.NoBackgroundUpdates with
-        {
-            Delay = (span, ct) => { cooldown.SetResult(span); return Task.Delay(Timeout.InfiniteTimeSpan, ct); }
-        });
-        var remaining = await cooldown.Task.WaitAsync(limit.Token);
-        Assert.IsGreaterThan(TimeSpan.FromMinutes(4), remaining);
-        Assert.IsLessThanOrEqualTo(TimeSpan.FromMinutes(5), remaining);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await using var afterAttempt = Create(actions);
+        var remaining = await clock.NextDelayAsync(limit.Token);
+        Assert.AreEqual(TimeSpan.FromMinutes(3), remaining);
         Assert.IsTrue(afterAttempt.Enabled);
+        clock.Advance(remaining - TimeSpan.FromSeconds(1));
+        Assert.AreEqual(2, polls);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.AreEqual(TimeSpan.FromMinutes(5), await clock.NextDelayAsync(limit.Token));
+        Assert.AreEqual(3, polls);
     }
 
     [TestMethod]
@@ -139,7 +161,7 @@ public sealed class AutoUpdateTests : IDisposable
             return NewRelease;
         }
         var pipe = $"devtunnel-auto-{Guid.NewGuid():N}";
-        var actions = new AutoUpdateActions(() => { }, LateRelease, (_, _) => { launched = true; return Task.CompletedTask; }, Task.Delay);
+        var actions = new AutoUpdateActions(() => { }, LateRelease, (_, _) => { launched = true; return Task.CompletedTask; }, TimeProvider.System);
         var service = ServiceLifetime.RunAsync(TextWriter.Null, pipe, state.FullName, new(state.FullName), actions, Cli.Credentials, limit.Token);
         Task<string> Request(Request request, CancellationToken ct) => Control.SendAsync(request, pipe, ct);
         Task<string> Apply(int pid) => new UpdateHandoff(Request, () => throw new AssertFailedException("Unexpected service start."), AutoServicePid: pid)
