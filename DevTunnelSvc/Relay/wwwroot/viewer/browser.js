@@ -1,5 +1,48 @@
 import { enableZoom, report, socketUrl } from './shared.js';
 
+// Runs inside each Gecko document, where the native scrollbars live.
+function enableScrollbars() {
+    const root = document.documentElement;
+    const installed = Symbol.for('devtunnelsvc.scrollbars');
+    if (document.readyState === 'loading' || !root?.style || root[installed]) return;
+    root[installed] = true;
+
+    // Windowless Gecko reserves the gutter but paints no thumb for the default colors.
+    if (getComputedStyle(root).scrollbarColor === 'auto')
+        root.style.scrollbarColor = 'GrayText Canvas';
+
+    // Gecko pages the track on click, but its synthetic mouse events don't drag the thumb.
+    window.addEventListener('pointerdown', start => {
+        const page = document.scrollingElement;
+        if (!page || start.target !== root || start.button !== 0) return;
+        const vertical = start.clientX >= page.clientWidth;
+        if (!vertical && start.clientY < page.clientHeight) return;
+        const axis = vertical ? 'clientY' : 'clientX';
+        const track = vertical ? page.clientHeight : page.clientWidth;
+        const content = vertical ? page.scrollHeight : page.scrollWidth;
+        const gutter = vertical ? window.innerWidth - page.clientWidth : window.innerHeight - page.clientHeight;
+        const thumb = Math.max(gutter, track * track / content);
+        if (thumb >= track) return;
+
+        const range = content - track;
+        const scale = range / (track - thumb);
+        // On right-to-left pages the horizontal range ends at zero.
+        const min = (vertical ? window.scrollMaxY : window.scrollMaxX) - range;
+        const grab = start[axis] - ((vertical ? window.scrollY : window.scrollX) - min) / scale;
+        if (grab < 0 || grab >= thumb) return;
+
+        const drag = new AbortController();
+        const options = { capture: true, signal: drag.signal };
+        window.addEventListener('pointermove', move => {
+            if (!(move.buttons & 1)) return drag.abort();
+            const position = min + (move[axis] - grab) * scale;
+            window.scrollTo({ [vertical ? 'top' : 'left']: position, behavior: 'instant' });
+        }, options);
+        window.addEventListener('pointerup', () => drag.abort(), options);
+        window.addEventListener('pointercancel', () => drag.abort(), options);
+    }, true);
+}
+
 async function run() {
     if (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined' || !WebAssembly.Suspending) {
         report('This browser lacks isolated WebAssembly threads or JSPI. Try a current desktop browser.', true);
@@ -41,7 +84,9 @@ async function run() {
     });
     const resize = new ResizeObserver(fit);
     resize.observe(viewport);
-    // Only fixed navigation expressions run in the embedded document, never user input.
+    canvas.addEventListener('pointerdown', event => canvas.setPointerCapture(event.pointerId));
+    // Only fixed expressions run in the embedded document, never user input.
+    const inspectPage = `(${enableScrollbars})(); location.href`;
     for (const [id, expression] of [['back', 'history.back()'], ['forward', 'history.forward()'], ['refresh', 'location.reload()']]) {
         document.getElementById(id).addEventListener('click', async () => {
             try { await engine.evalChrome(expression); canvas.focus(); }
@@ -52,7 +97,7 @@ async function run() {
     async function update() {
         if (stopped) return;
         try {
-            const url = await engine.evalChrome('location.href');
+            const url = await engine.evalChrome(inspectPage);
             if (/^https?:\/\//.test(url)) {
                 address.value = url;
                 report('Web preview');

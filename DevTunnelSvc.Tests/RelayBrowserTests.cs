@@ -77,7 +77,8 @@ public sealed partial class RelayTests
         var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         app.UseWebSockets();
         app.MapGet("/", () => Results.Content("""
-            <!doctype html><title>Gecko test</title><script src="/site.js"></script><h1>Test page</h1>
+            <!doctype html><title>Gecko test</title><script src="/site.js"></script>
+            <body style="height:300vh;background:white"><h1>Test page</h1></body>
             """, "text/html"));
         app.MapGet("/site.js", () => Results.Content("""
             const socket = new WebSocket('ws://' + location.host + '/feed');
@@ -99,6 +100,7 @@ public sealed partial class RelayTests
             await Task.WhenAny(connected.Task, page.Locator(".viewer-status.error").WaitForAsync(new() { Timeout = 50000 }));
             Assert.IsTrue(connected.Task.IsCompletedSuccessfully, "The embedded app did not reach its WebSocket.");
             await Assertions.Expect(page.Locator("#screen")).ToBeVisibleAsync();
+            await CheckPreviewScrollbarAsync(page);
             await CheckZoomAsync(page, """
                 () => {
                     const canvas = document.querySelector('#screen');
@@ -108,6 +110,30 @@ public sealed partial class RelayTests
             await page.GetByRole(AriaRole.Button, new() { Name = "Refresh" }).ClickAsync();
         });
     });
+
+    private static async Task CheckPreviewScrollbarAsync(IPage page)
+    {
+        // The native scrollbar is painted into the canvas, not part of the viewer DOM.
+        Task WaitForThumbAsync(double position) => page.WaitForFunctionAsync("""
+            position => {
+                const canvas = document.querySelector('#screen');
+                const context = canvas.getContext('2d');
+                const shade = y => context.getImageData(canvas.width - 3, canvas.height * y, 1, 1).data[0];
+                return shade(position) + 50 < shade(.9);
+            }
+            """, position);
+        await WaitForThumbAsync(.15);
+        var bounds = await page.Locator("#screen").BoundingBoxAsync();
+        Assert.IsNotNull(bounds);
+        var x = bounds.X + bounds.Width - 3;
+        await page.Mouse.MoveAsync(x, bounds.Y + bounds.Height * .15f);
+        await page.Mouse.DownAsync();
+        await page.Mouse.MoveAsync(x, bounds.Y + bounds.Height * .5f);
+        await page.Mouse.UpAsync();
+        await WaitForThumbAsync(.5);
+        await page.Mouse.ClickAsync(x, bounds.Y + bounds.Height * .1f);
+        await WaitForThumbAsync(.15);
+    }
 
     [TestMethod]
     public Task GeckoLoadsApplicationOverTlsOnlyWithATrustedCertificate() => WithViewerAssetsAsync(async (relay, _) =>
