@@ -17,11 +17,15 @@ var cases = new Exercise[]
         Replace the old port options with host TUNNEL:PORT[:TARGET_PORT] and connect TUNNEL:PORT[:LISTEN_PORT].
         Default the local port to PORT. Reject invalid mappings before contacting the service with exit 1;
         use 'Expected TUNNEL:PORT[:TARGET_PORT]' or 'Expected TUNNEL:PORT[:LISTEN_PORT]' for syntax errors.
-        Keep existing validation for invalid port ranges and missing clusters. For removed options
+        Signed or non-numeric ports are syntax errors. Keep the existing range error for unsigned numbers
+        outside 1..65535 and the existing validation of missing clusters. For removed options
         return usage error 2 with the hint: use 'host TUNNEL:PORT[:TARGET_PORT]' or 'connect TUNNEL:PORT[:LISTEN_PORT]'.
         Preserve explicit --protocol and removal prefixes. Identify clients by tunnel port with a new
         disconnect-tunnel-port request, while old disconnect requests still address the listen port.
-        Restore only the first saved client per tunnel port and report skipped duplicates.
+        Report the new identity as 'Disconnected connect:TUNNEL:PORT.' even for a legacy request.
+        If that listen port is gone, return 'Mapping not found' rather than matching a different tunnel port.
+        Restore only the first saved client per tunnel port. For each duplicate log this service event:
+        'Skipped a saved client mapping that repeats a tunnel port.'
         """, 21,
         ["CliTests.RemovedPortOptionsPointToTheMappingSyntax", "CliTests.MappingsNameTheTunnelPortAndOptionallyTheLocalPort",
          "CliTests.MalformedMappingsFailBeforeSendingARequest", "CliTests.RemovalCommandsAddTheirMappingPrefixWhenOmitted",
