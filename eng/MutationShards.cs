@@ -10,6 +10,7 @@ internal sealed class MutationShards
             .Split('\0', StringSplitOptions.RemoveEmptyEntries)));
     private sealed record Layout(Dictionary<string, int> Counts, Dictionary<string, int> Files);
     private readonly Layout layout;
+    private readonly string original;
 
     internal static IEnumerable<string> Sources(string component) => sources.Value[component];
 
@@ -25,7 +26,7 @@ internal sealed class MutationShards
                 throw new InvalidDataException($"Every {component} mutation shard must own a tracked source.");
         }
         if (missing.Count != 0)
-            throw new InvalidDataException($"Untracked sources in {FileName}: {string.Join(", ", missing)}");
+            Console.Error.WriteLine($"Inactive overrides in {FileName}: {string.Join(", ", missing)}");
         return current;
     }
 
@@ -33,6 +34,7 @@ internal sealed class MutationShards
 
     internal MutationShards(string json)
     {
+        original = json;
         layout = JsonSerializer.Deserialize<Layout>(json, Json)
             ?? throw new InvalidDataException($"Missing mutation layout in {FileName}.");
         if (layout.Counts.Count != Components.Length || Components.Any(c => Count(c) < 1) ||
@@ -68,14 +70,14 @@ internal sealed class MutationShards
 
     internal int Owner(string file) => layout.Files.TryGetValue(file, out var part) ? part : DefaultPart(file, Count(Component(file)));
 
-    internal IEnumerable<string> ChangedOverrides(MutationShards next) =>
-        layout.Files.Keys.Union(next.layout.Files.Keys).Where(file => layout.Files.GetValueOrDefault(file) != next.layout.Files.GetValueOrDefault(file));
+    internal IEnumerable<string> Overrides => layout.Files.Keys;
 
-    internal string Apply(IReadOnlyDictionary<string, int> counts, IReadOnlyDictionary<string, int> assignments)
+    internal string Apply(IReadOnlyDictionary<string, int> counts, IReadOnlyDictionary<string, int> assignments, IReadOnlySet<string> retained)
     {
+        if (counts.Count == 0 && Overrides.All(retained.Contains)) return original;
         var updated = new Layout(new(layout.Counts), []);
         foreach (var (component, count) in counts) updated.Counts[component] = count;
-        foreach (var file in layout.Files.Keys.Union(assignments.Keys).Order(StringComparer.Ordinal))
+        foreach (var file in Overrides.Where(retained.Contains).Union(assignments.Keys).Order(StringComparer.Ordinal))
         {
             var count = updated.Counts[Component(file)];
             var destination = assignments.TryGetValue(file, out var part) ? part : Math.Min(count, layout.Files[file]);

@@ -72,11 +72,12 @@ try
     WriteShard("Core", core, part: 2);
     if (Check(success: true, "Apply the reassignment to both shards.", sharded: true) != score)
         throw new InvalidDataException("Moving a source changed the aggregate score.");
+    WriteLayout(coreCount: 4, relayCount: 2, new() { [extra] = 2, ["DevTunnelSvc/Core/Removed.cs"] = 2 });
+    if (Check(success: true, "Only tracked paths participate in mutation testing.", sharded: true) != score)
+        throw new InvalidDataException("An inactive override changed the aggregate score.");
     File.Delete(JsonPath("Relay-2"));
     Check(success: false, "A full component report cannot replace a missing shard.", sharded: true);
 
-    WriteLayout(coreCount: 4, relayCount: 2, new() { ["DevTunnelSvc/Core/Removed.cs"] = 2 });
-    Check(success: false, "Reject a stale override before a later resize has to rewrite it.", operation: "mutation-matrix");
     WriteLayout(coreCount: 5, relayCount: 2, []);
     Check(success: false, "Do not schedule a newly added shard without tracked work.", operation: "mutation-matrix");
     WriteLayout(coreCount: 5, relayCount: 1, new() { [extra] = 5 });

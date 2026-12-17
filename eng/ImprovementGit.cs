@@ -25,7 +25,9 @@ internal sealed class ImprovementGit(string root)
     internal bool UpdateSettings(ModelProfiles baseline, ModelCatalog catalog, MutationBalance[] balances)
     {
         var profiles = baseline.Upgrade(catalog, Read(ModelProfiles.Choices));
-        var shards = MutationBalance.Rebalance(Git("show", $"HEAD:{MutationShards.FileName}"), Read(MutationBalance.Choices), balances);
+        var retained = Tracked("HEAD");
+        retained.ExceptWith(Git("diff", "--no-renames", "--diff-filter=D", "--name-only", "-z", "HEAD", "--", "DevTunnelSvc").Split('\0'));
+        var shards = MutationBalance.Rebalance(Git("show", $"HEAD:{MutationShards.FileName}"), Read(MutationBalance.Choices), balances, retained);
         var modelsChanged = Update(ModelProfiles.FileName, profiles);
         var shardsChanged = Update(MutationShards.FileName, shards);
         return modelsChanged || shardsChanged;
@@ -133,35 +135,35 @@ internal sealed class ImprovementGit(string root)
     private bool ChangesShards(string parent, string candidate) =>
         Git("diff", "--name-only", parent, candidate, "--", MutationShards.FileName).Length != 0;
 
+    private HashSet<string> Tracked(string revision) => Git("ls-tree", "-r", "--name-only", "-z", revision, "--", "DevTunnelSvc")
+        .Split('\0').Where(file => file.EndsWith(".cs", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
+
     internal void VerifyShards(string parent, string candidate, MutationBalance[]? balances = null)
     {
         if (!ChangesShards(parent, candidate)) return;
         var before = new MutationShards(Git("show", $"{parent}:{MutationShards.FileName}"));
         var settings = Git("show", $"{candidate}:{MutationShards.FileName}");
         var after = new MutationShards(settings);
-        var sources = Tracked(parent);
-        var remaining = Tracked(candidate);
-        if (before.ChangedOverrides(after).Any(file => !sources.Contains(file) || !remaining.Contains(file)))
+        var retained = Tracked(parent);
+        retained.IntersectWith(Tracked(candidate));
+        if (!after.Overrides.All(retained.Contains))
             throw new InvalidDataException("Rebalance only existing tracked mutation sources.");
 
         // Changing a count can also move directory defaults without changing any file override.
         var choices = new Dictionary<string, int>();
         foreach (var component in MutationShards.Components)
         {
-            var files = sources.Where(file => file.StartsWith($"DevTunnelSvc/{component}/", StringComparison.Ordinal)).ToArray();
-            var moved = files.Where(file => before.Owner(file) != after.Owner(file)).ToArray();
+            var files = retained.Where(file => file.StartsWith($"DevTunnelSvc/{component}/", StringComparison.Ordinal)).ToArray();
+            var moved = files.Any(file => before.Owner(file) != after.Owner(file));
             var count = after.Count(component);
-            if (count == before.Count(component) && moved.Length == 0) continue;
-            if (Math.Abs(count - before.Count(component)) > 1 || moved.Length == 0 || !moved.All(remaining.Contains) ||
-                files.Where(remaining.Contains).Select(after.Owner).Distinct().Count() != count)
+            if (count == before.Count(component) && !moved) continue;
+            if (Math.Abs(count - before.Count(component)) > 1 || !moved || files.Select(after.Owner).Distinct().Count() != count)
                 throw new InvalidDataException("Change at most one shard per component and keep tracked work in every part.");
             choices.Add(component, count);
         }
-        if (choices.Count == 0 || (balances != null && MutationBalance.Apply(before, choices, balances) != settings))
+        // Without a timing plan, only retire overrides for sources removed by the proposal.
+        if ((choices.Count == 0 || balances != null) && MutationBalance.Apply(before, choices, balances ?? [], retained) != settings)
             throw new InvalidDataException("The candidate must match the measured mutation plans.");
-
-        HashSet<string> Tracked(string revision) => Git("ls-tree", "-r", "--name-only", "-z", revision, "--", "DevTunnelSvc")
-            .Split('\0').Where(file => file.EndsWith(".cs", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
     }
 
     private static bool Editable(string file)

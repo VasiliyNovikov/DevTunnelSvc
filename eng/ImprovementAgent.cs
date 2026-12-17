@@ -52,7 +52,8 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             For justified family changes only, write artifacts/audit/model-choices.json, for example
             {"implement":{"model":"<eligible ID>","evidence":"<specific catalog evidence>"}}. Omit all other roles.
             Accept justified shard proposals in artifacts/audit/mutation-choices.json as component to Proposal.Count,
-            e.g. {"Relay":3}. Include same-count rebalances. Omit deferred components. Do not edit eng files yourself.
+            e.g. {"Relay":3}. Include same-count rebalances. Omit deferred components and those losing measured files.
+            The controller retires deleted paths. Never empty a shard or edit eng files yourself.
             On revision, re-submit only nominations and plans that still hold. Submitting or withdrawing them counts
             as READY. Leave routine same-family upgrades to the controller.
             Leave edits in the worktree. Include the report in the task_complete summary. End both the report and
@@ -109,7 +110,8 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             Require clear catalog evidence for any family switch; if uncertain, request REVISE to the listed
             sameFamily choice. Versions are comparable only within a family.
             Check shard plans independently against artifacts/audit/mutation-balance.json and docs/quality.md.
-            Reject avoidable growth, unsafe consolidation, implausible estimates, skipped sources or gate changes.
+            Removing obsolete file overrides needs no timing plan. Reject avoidable growth, unsafe consolidation,
+            implausible estimates, skipped sources or gate changes.
             If there are no actionable findings reply exactly APPROVED. Otherwise reply REVISE on its own first line,
             followed by specific actionable findings with paths and reasoning. If review is incomplete reply BLOCKED.
             """, Role.Review);

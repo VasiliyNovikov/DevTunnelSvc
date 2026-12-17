@@ -120,15 +120,19 @@ internal sealed record MutationBalance(string Component, long[] Runs, Dictionary
         return new(count, Math.Round(loads.Values.Max(), 3), moves);
     }
 
-    internal static string Rebalance(string original, string? nominations, MutationBalance[] balances)
+    internal static string Rebalance(string original, string? nominations, MutationBalance[] balances, IReadOnlySet<string> retained)
     {
-        if (nominations == null) return original;
-        var choices = JsonSerializer.Deserialize<Dictionary<string, int>>(nominations, MutationShards.Json);
-        if (choices is not { Count: > 0 }) throw new InvalidDataException("Expected at least one mutation plan.");
-        return Apply(new MutationShards(original), choices, balances);
+        var layout = new MutationShards(original);
+        var choices = nominations == null ? [] : JsonSerializer.Deserialize<Dictionary<string, int>>(nominations, MutationShards.Json);
+        if (choices == null || (nominations != null && choices.Count == 0)) throw new InvalidDataException("Expected at least one mutation plan.");
+        foreach (var balance in balances)
+            if (balance.Files.Keys.Any(file => !retained.Contains(file)) && choices.Remove(balance.Component))
+                Console.WriteLine($"Deferring {balance.Component} shard plan: the proposal removed measured sources.");
+        return Apply(layout, choices, balances, retained);
     }
 
-    internal static string Apply(MutationShards layout, IReadOnlyDictionary<string, int> choices, MutationBalance[] balances)
+    internal static string Apply(MutationShards layout, IReadOnlyDictionary<string, int> choices, MutationBalance[] balances,
+        IReadOnlySet<string> retained)
     {
         var assignments = new Dictionary<string, int>();
         foreach (var (component, count) in choices)
@@ -138,12 +142,12 @@ internal sealed record MutationBalance(string Component, long[] Runs, Dictionary
                 throw new InvalidDataException($"No matching mutation plan for {component}.");
             foreach (var (file, work) in balance.Files)
             {
-                if (MutationShards.Component(file) != component || layout.Owner(file) != work.Part || work.Tested <= 0)
+                if (!retained.Contains(file) || MutationShards.Component(file) != component || layout.Owner(file) != work.Part || work.Tested <= 0)
                     throw new InvalidDataException("Mutation workload does not match the current partition.");
                 assignments.Add(file, plan.Moves.GetValueOrDefault(file, work.Part));
             }
         }
-        return layout.Apply(choices, assignments);
+        return layout.Apply(choices, assignments, retained);
     }
 
     internal static MutationBalance Measure(string component, int count, IEnumerable<(long Run, JsonElement Jobs)> history)
