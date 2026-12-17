@@ -14,7 +14,7 @@ try
     foreach (var file in new[] { "Repository.cs", "GitChanges.cs", "MutationShards.cs", "MutationTarget.cs", "quality.cs" })
         File.Copy(Path.Combine(Repository.Root, "eng", file), Path.Combine(eng.FullName, file));
     var layout = Path.Combine(eng.FullName, "mutation-shards.json");
-    File.WriteAllText(layout, "{}");
+    WriteLayout(coreCount: 4, relayCount: 2, []);
     File.WriteAllText(Path.Combine(fixture.FullName, Repository.BaselineFile), """
         <Project><PropertyGroup><detectedMutants>4</detectedMutants><validMutants>5</validMutants></PropertyGroup></Project>
         """);
@@ -64,7 +64,8 @@ try
     Check(success: false, "The source inventory must catch a file absent from the report.", sharded: true);
     core["New.cs"] = 1;
     WriteShard("Core", core, part: 1);
-    File.WriteAllText(layout, """{"DevTunnelSvc/Core/NewFolder/Extra.cs":2}""");
+    const string extra = "DevTunnelSvc/Core/NewFolder/Extra.cs";
+    WriteLayout(coreCount: 4, relayCount: 2, new() { [extra] = 2 });
     Check(success: false, "Reports from before a rebalance must not pass.", sharded: true);
     core["NewFolder/Extra.cs"] = 2;
     WriteShard("Core", core, part: 1);
@@ -73,6 +74,23 @@ try
         throw new InvalidDataException("Moving a source changed the aggregate score.");
     File.Delete(JsonPath("Relay-2"));
     Check(success: false, "A full component report cannot replace a missing shard.", sharded: true);
+
+    WriteLayout(coreCount: 5, relayCount: 1, new() { [extra] = 5 });
+    var matrix = JsonSerializer.Deserialize<string[]>(Check(success: true, "Emit the candidate matrix.", operation: "mutation-matrix"));
+    if (matrix is null || !matrix.SequenceEqual(["Core-1", "Core-2", "Core-3", "Core-4", "Core-5", Repository.NativeHost, "RelayProtocol", "Relay-1"]))
+        throw new InvalidDataException("Use the configured shard counts without losing the whole-component jobs.");
+    core["NewFolder/Extra.cs"] = 5;
+    AddShards("Core", core);
+    WriteShard("Relay", new() { ["Browser/View.cs"] = 1, ["View.cs"] = 1 }, part: 1);
+    if (Check(success: true, "Score the resized matrix.", sharded: true) != score)
+        throw new InvalidDataException("Resizing must not change the aggregate score.");
+    File.Delete(JsonPath("Core-5"));
+    Check(success: false, "Require the new shard even when an old report is available.", sharded: true);
+    WriteLayout(coreCount: 0, relayCount: 1, []);
+    Check(success: false, "A zero count cannot disable a project.", operation: "mutation-matrix");
+
+    void WriteLayout(int coreCount, int relayCount, Dictionary<string, int> files) =>
+        File.WriteAllText(layout, JsonSerializer.Serialize(new { Counts = new { Core = coreCount, Relay = relayCount }, Files = files }));
 
     string JsonPath(string name) =>
         Path.Combine(fixture.FullName, "artifacts", "mutation", name, "reports", "mutation-report.json");
@@ -128,14 +146,15 @@ try
         File.WriteAllText(JsonPath(component), JsonSerializer.Serialize(new { files = new { example = new { mutants } } }));
     }
 
-    string Check(bool success, string message, bool sharded = false)
+    string Check(bool success, string message, bool sharded = false, string operation = "mutation-check")
     {
-        var command = new ProcessStartInfo("dotnet", [Path.Combine(eng.FullName, "quality.cs"), "mutation-check"])
+        var command = new ProcessStartInfo("dotnet", [Path.Combine(eng.FullName, "quality.cs"), operation])
         {
             WorkingDirectory = fixture.FullName,
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
+        command.Environment.Remove("GITHUB_OUTPUT");
         if (sharded) command.ArgumentList.Add("--sharded");
         var result = Process.RunAndCaptureText(command);
         if ((result.ExitStatus.ExitCode == 0) != success)

@@ -102,7 +102,7 @@ ImprovementGit? Resume(ModelCatalog models)
     main.Load(Path.Combine(checkpoint, "candidate.bundle"), previous, sha);
     if (main.Contains(parent, sha)) return null;
     var (draft, balances, droppedMoves) = main.PrepareRetry(tree, sha, checkpoint, revise);
-    if (droppedMoves) File.AppendAllText(summary, "The mutation layout changed on main. Dropped the stale shard moves.\n");
+    if (droppedMoves) File.AppendAllText(summary, "The mutation layout changed on main. Dropped the stale shard plans.\n");
     if (draft == null) return null;
     var agent = new ImprovementAgent(draft, summary, profiles, models, Copilot);
     if (revise)
@@ -181,11 +181,12 @@ MutationBalance[] CollectEvidence(string directory)
     }
     if (reports.Count != 0)
         File.WriteAllText(Path.Combine(directory, "unavailable.txt"), $"No recent unexpired reports for {string.Join(", ", reports)}.");
-    var balances = MutationBalance.Components.Select(component => MutationBalance.Measure(component, comparable)).ToArray();
+    var layout = MutationShards.Load();
+    var balances = MutationShards.Components.Select(component => MutationBalance.Measure(component, layout.Count(component), comparable)).ToArray();
     if (mutationRun is { } sample)
     {
         var folder = Path.Combine(directory, sample.ToString(CultureInfo.InvariantCulture), "mutation");
-        foreach (var balance in balances.Where(b => b.Unbalanced && b.Runs.Contains(sample)))
+        foreach (var balance in balances.Where(b => b.NeedsReport && b.Runs.Contains(sample)))
             AddWorkloads(balance, sample, folder);
     }
     return balances;
@@ -204,11 +205,11 @@ static void CollectFailures(JsonElement jobs, string folder)
 
 static void AddWorkloads(MutationBalance balance, long run, string directory)
 {
-    var reports = new[] { balance.Slowest, balance.Fastest }.ToDictionary(part => part,
+    var reports = balance.MedianSeconds.Keys.ToDictionary(part => part,
         part => Path.Combine(directory, new MutationTarget(balance.Component, part).Name, "reports", "mutation-report.json"));
     if (!reports.Values.All(File.Exists))
     {
-        Console.WriteLine($"Deferring {balance.Component} rebalancing: missing mutation reports in run {run}.");
+        Console.WriteLine($"Deferring {balance.Component} shard planning: missing mutation reports in run {run}.");
         return;
     }
     // Historical reports describe earlier source text. Inspect tested mutants, not today's source snapshots.

@@ -15,8 +15,9 @@ using System.Text.Json;
 using Microsoft.Copilot.Rpc;
 
 _ = new ModelProfiles(File.ReadAllText(Path.Combine(Repository.Root, ModelProfiles.FileName)));
-_ = new MutationShards(File.ReadAllText(Path.Combine(Repository.Root, MutationShards.FileName)));
+_ = MutationShards.Load();
 
+const string initialShards = """{"Counts":{"Core":4,"Relay":2},"Files":{}}""";
 const string success = "\n{\"type\":\"result\",\"exitCode\":0}";
 const string review = """
     {"type":"assistant.message","data":{"content":"Checking files","toolRequests":[{"name":"view"}]}}
@@ -143,7 +144,7 @@ static void CheckModels(ImprovementGit tree, string scratch)
     Directory.CreateDirectory(Path.Combine(tree.Root, "eng"));
     var path = Path.Combine(tree.Root, ModelProfiles.FileName);
     File.WriteAllText(path, initial);
-    File.WriteAllText(Path.Combine(tree.Root, MutationShards.FileName), "{}\n");
+    File.WriteAllText(Path.Combine(tree.Root, MutationShards.FileName), initialShards + "\n");
     File.WriteAllText(Path.Combine(tree.Root, ".gitignore"), "/artifacts/\n");
     tree.Git("add", "-A");
     tree.Git("commit", "-m", "Configure roles");
@@ -199,13 +200,7 @@ static void CheckNominations(ImprovementGit tree, string scratch, ModelCatalog c
     Reject<InvalidDataException>(() => baseline.Upgrade(catalog, choice.Replace("Catalog designates a stronger successor.", "")));
 
     var summary = Path.Combine(scratch, "nominations");
-    var proposer = new ImprovementAgent(tree, summary, baseline, catalog, start =>
-    {
-        if (!start.ArgumentList.Contains($"--allow-tool=write({ModelProfiles.Choices})"))
-            throw new InvalidDataException("The implementer must be able to submit a model nomination.");
-        File.WriteAllText(Path.Combine(tree.Root, ModelProfiles.Choices), choice);
-        return Reply(start, "gpt-6.10-astra", "READY", readOnly: false);
-    });
+    var proposer = new ImprovementAgent(tree, summary, baseline, catalog, Submit(tree, ModelProfiles.Choices, choice));
     if (!proposer.Audit(reportOnly: false, revision: false, []) || !tree.Commit(parent, "Family switch"))
         throw new InvalidDataException("Missing model nomination.");
     var cross = tree.Profiles(tree.Head);
@@ -220,6 +215,14 @@ static void CheckNominations(ImprovementGit tree, string scratch, ModelCatalog c
         throw new InvalidDataException("Dropping a disputed nomination must restore the existing family without an empty commit.");
 }
 
+static Func<ProcessStartInfo, string> Submit(ImprovementGit tree, string file, string choice) => start =>
+{
+    if (!start.ArgumentList.Contains($"--allow-tool=write({file})"))
+        throw new InvalidDataException($"The implementer needs permission to submit {file}.");
+    File.WriteAllText(Path.Combine(tree.Root, file), choice);
+    return Reply(start, "gpt-6.10-astra", "READY", readOnly: false);
+};
+
 static MutationBalance CheckTimings()
 {
     static JsonElement Timings(int first, int second, string conclusion = "success")
@@ -232,17 +235,17 @@ static MutationBalance CheckTimings()
         }));
     }
 
-    var slow = Timings(600, 480);
-    var noisy = Timings(3600, 480);
+    var slow = Timings(960, 360);
+    var noisy = Timings(3600, 360);
     var failed = Timings(900, 480, "failure");
     var missing = Timings(900, 0);
-    var recent = MutationBalance.Measure("Relay", [(8, failed), (7, missing), (6, slow), (5, slow), (4, noisy)]);
-    MutationBalance Frequent(JsonElement pair) => MutationBalance.Measure("Relay", [(3, pair), (2, pair), (1, noisy)]);
-    if (!recent.Unbalanced || !recent.Runs.SequenceEqual([6L, 5L, 4L]) ||
-        MutationBalance.Measure("Relay", [(4, failed), (3, slow), (2, slow)]).Unbalanced ||
-        Frequent(Timings(720, 600)).Unbalanced || Frequent(Timings(240, 150)).Unbalanced ||
-        Frequent(Timings(480, 480)).Unbalanced)
-        throw new InvalidDataException("Rebalance only persistent, material differences across comparable complete runs.");
+    var recent = MutationBalance.Measure("Relay", 2, [(8, failed), (7, missing), (6, slow), (5, slow), (4, noisy)]);
+    bool NeedsWork(JsonElement pair) => MutationBalance.Measure("Relay", 2, [(3, pair), (2, pair), (1, noisy)]).NeedsReport;
+    if (!recent.NeedsReport || !recent.Runs.SequenceEqual([6L, 5L, 4L]) ||
+        MutationBalance.Measure("Relay", 2, [(4, failed), (3, slow), (2, slow)]).NeedsReport ||
+        !NeedsWork(Timings(900, 895)) || NeedsWork(Timings(899, 300)) ||
+        NeedsWork(Timings(600, 300)) || !NeedsWork(Timings(599, 300)))
+        throw new InvalidDataException("Use the slowest median of complete runs, not relative skew or a single slow runner.");
     return recent;
 }
 
@@ -250,42 +253,81 @@ static void CheckBalance(ImprovementGit tree, ModelCatalog catalog, string scrat
 {
     var recent = CheckTimings();
     const string file = "DevTunnelSvc/Relay/Browser/Move.cs";
-    const string moves = """{"DevTunnelSvc/Relay/Browser/Move.cs":2}""";
-    Reject<InvalidDataException>(() => MutationBalance.Rebalance("{}", moves, [recent]));
+    const string choice = """{"Relay":2}""";
+    Reject<InvalidDataException>(() => MutationBalance.Rebalance(initialShards, choice, [recent]));
     var data = JsonElement.Parse("""{"mutants":[{"status":"Killed","coveredBy":["a","b"]},{"status":"Timeout"},{"status":"Ignored"}]}""");
     recent.AddReport(6, 1, [(file, data)]);
-    Reject<InvalidDataException>(() => MutationBalance.Rebalance("{}", moves, [recent]));
+    const string other = "DevTunnelSvc/Relay/Other.cs";
+    recent.AddReport(6, 2, [(other, data)]);
+    if (recent.Proposal != null) throw new InvalidDataException("An indivisible slow file cannot justify an empty shard.");
     const string stay = "DevTunnelSvc/Relay/Browser/Stay.cs";
     recent.AddReport(6, 1, [(stay, data)]);
     if (recent.Files[file] != new MutationBalance.Workload(1, 2, 1, 2))
         throw new InvalidDataException("Only tested mutants and their covering tests should contribute to file costs.");
-    Reject<InvalidDataException>(() => MutationBalance.Rebalance("{}", moves.Replace("Browser/", ""), [recent]));
-    Reject<InvalidDataException>(() => MutationBalance.Rebalance("{}", moves.Replace("Relay", "Core"), [recent]));
-    Reject<InvalidDataException>(() => _ = new MutationShards(moves.Replace(":2", ":3")));
+    Reject<InvalidDataException>(() => MutationBalance.Rebalance(initialShards, """{"Relay":3}""", [recent]));
+    Reject<InvalidDataException>(() => MutationBalance.Rebalance(initialShards, """{"Core":4}""", [recent]));
+    Reject<InvalidDataException>(() => _ = new MutationShards(initialShards.Replace("{}", """{"DevTunnelSvc/Relay/Other.cs":3}""")));
     Directory.CreateDirectory(Path.Combine(tree.Root, "DevTunnelSvc", "Relay", "Browser"));
-    foreach (var source in new[] { file, stay, "DevTunnelSvc/Relay/Other.cs" })
+    foreach (var source in new[] { file, stay, other })
         File.WriteAllText(Path.Combine(tree.Root, source), "class Fixture {}\n");
     tree.Git("add", "-A");
     tree.Git("commit", "-m", "Set up tracked sources");
     var parent = tree.Head;
+    CheckResizing(tree, scratch, recent);
     var profiles = tree.Profiles(parent);
-    var agent = new ImprovementAgent(tree, Path.Combine(scratch, "timings"), profiles, catalog, start =>
-    {
-        File.WriteAllText(Path.Combine(tree.Root, MutationBalance.Moves), moves);
-        return Reply(start, "gpt-6.10-astra", "READY", readOnly: false);
-    });
+    var agent = new ImprovementAgent(tree, Path.Combine(scratch, "timings"), profiles, catalog, Submit(tree, MutationBalance.Choices, choice));
     if (!agent.Audit(reportOnly: false, revision: false, [recent]) || !tree.Commit(parent, "Rebalance"))
         throw new InvalidDataException("A shard-only proposal must be reviewable.");
     var candidate = tree.Head;
-    var layout = new MutationShards(tree.Git("show", $"HEAD:{MutationShards.FileName}"));
-    if (layout.Owner(file) != 2 || layout.Owner(stay) != 1 || tree.SameMutationLayout(parent, candidate))
-        throw new InvalidDataException("Only the nominated source may move; old timings must no longer apply.");
+    var settings = tree.Git("show", $"HEAD:{MutationShards.FileName}");
+    var layout = new MutationShards(settings);
+    if (layout.Count("Relay") != 2 || layout.Owner(file) != 2 || layout.Owner(stay) != 1 || tree.SameMutationLayout(parent, candidate))
+        throw new InvalidDataException("Prefer a measured move over growth and invalidate the old timings.");
     tree.VerifyShards(parent, candidate, MutationBalance.Load(agent.Evidence));
     Reject<InvalidDataException>(() => tree.VerifyShards(parent, candidate, []));
     CheckChangedLayout(tree, Path.Combine(scratch, "repartition"), parent, agent.Evidence, rename: false);
     CheckChangedLayout(tree, Path.Combine(scratch, "rename"), parent, agent.Evidence, rename: true);
-    File.WriteAllText(Path.Combine(tree.Root, MutationShards.FileName), moves.Replace("Move.cs", "Untracked.cs"));
+    File.WriteAllText(Path.Combine(tree.Root, MutationShards.FileName), settings.Replace("Move.cs", "Untracked.cs"));
     Reject<InvalidDataException>(() => tree.Commit(candidate, "Untracked shard assignment"));
+}
+
+static void CheckResizing(ImprovementGit tree, string scratch, MutationBalance recent)
+{
+    MutationBalance WithTimings(int first, int second) => recent with { MedianSeconds = new() { [1] = first, [2] = second } };
+    if (WithTimings(590, 550).Proposal != null || WithTimings(450, 450).Proposal != null)
+        throw new InvalidDataException("Do not consolidate if the smaller matrix would reach the 15-minute budget.");
+    var incomplete = WithTimings(960, 850) with { Files = recent.Files.Where(pair => pair.Value.Part == 1).ToDictionary() };
+    if (incomplete.Proposal != null) throw new InvalidDataException("Resizing needs measured work from every shard.");
+    var swap = WithTimings(960, 720) with { Files = new(recent.Files) { ["DevTunnelSvc/Relay/Extra.cs"] = new(2, 2, 1, 2) } };
+    if (swap.Proposal is not { Count: 2, EstimatedPeakSeconds: 840 })
+        throw new InvalidDataException("Try swapping files before growing when a single transfer cannot fit.");
+
+    var parent = tree.Head;
+    foreach (var (evidence, count) in new[] { (WithTimings(960, 850), 3), (WithTimings(420, 360), 1) })
+    {
+        var draft = tree.Worktree(Path.Combine(scratch, $"resize-{count}"), parent);
+        var settings = MutationBalance.Rebalance(initialShards, $$"""{"Relay":{{count}}}""", [evidence]);
+        var layout = new MutationShards(settings);
+        if (layout.Count("Relay") != count || evidence.Files.Keys.Select(layout.Owner).Distinct().Count() != count ||
+            layout.Count("Core") != 4)
+            throw new InvalidDataException("Resize only the requested component, leaving measured work in every part.");
+        File.WriteAllText(Path.Combine(draft.Root, MutationShards.FileName), settings);
+        if (!draft.Commit(parent, "Resize") || draft.SameMutationLayout(parent, draft.Head))
+            throw new InvalidDataException("A resize requires fresh evidence.");
+        draft.VerifyShards(parent, draft.Head, [evidence]);
+        Reject<InvalidDataException>(() => draft.VerifyShards(parent, draft.Head, [recent]));
+        if (count == 1)
+        {
+            var hot = recent with
+            {
+                MedianSeconds = new() { [1] = 960 },
+                Files = recent.Files.ToDictionary(pair => pair.Key, pair => pair.Value with { Part = 1 })
+            };
+            var split = new MutationShards(MutationBalance.Rebalance(settings, """{"Relay":2}""", [hot]));
+            if (hot.Files.Keys.Select(split.Owner).Distinct().Count() != 2)
+                throw new InvalidDataException("A consolidated component must still be able to split again.");
+        }
+    }
 }
 
 static void CheckChangedLayout(ImprovementGit tree, string scratch, string parent, string checkpoint, bool rename)

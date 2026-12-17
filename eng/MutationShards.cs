@@ -4,17 +4,25 @@ internal sealed class MutationShards
 {
     internal const string FileName = "eng/mutation-shards.json";
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Strict) { WriteIndented = true, NewLine = "\n" };
-    private readonly Dictionary<string, int> overrides;
+    internal static readonly string[] Components = ["Core", "Relay"];
+    private sealed record Layout(Dictionary<string, int> Counts, Dictionary<string, int> Files);
+    private readonly Layout layout;
 
-    internal static int Count(string component) => component switch { "Core" => 4, "Relay" => 2, _ => 1 };
+    internal static MutationShards Load() => new(File.ReadAllText(Path.Combine(Repository.Root, FileName)));
+
+    internal int Count(string component) => layout.Counts.GetValueOrDefault(component);
 
     internal MutationShards(string json)
     {
-        overrides = JsonSerializer.Deserialize<Dictionary<string, int>>(json, Json)
-            ?? throw new InvalidDataException($"Expected a file-to-shard map in {FileName}.");
-        foreach (var (file, part) in overrides)
+        layout = JsonSerializer.Deserialize<Layout>(json, Json)
+            ?? throw new InvalidDataException($"Missing mutation layout in {FileName}.");
+        if (layout.Counts.Count != Components.Length || Components.Any(c => Count(c) < 1) ||
+            Repository.Measured.Sum(c => Math.Max(1L, Count(c))) > 256)
+            throw new InvalidDataException($"Expected positive shard counts for Core and Relay within the Actions matrix limit in {FileName}.");
+        foreach (var (file, part) in layout.Files)
         {
-            if (part < 1 || part > Count(Component(file)) || part == DefaultPart(file))
+            var count = Count(Component(file));
+            if (part < 1 || part > count || part == DefaultPart(file, count))
                 throw new InvalidDataException($"Invalid or redundant shard assignment for {file}.");
         }
     }
@@ -22,14 +30,14 @@ internal sealed class MutationShards
     internal static string Component(string file)
     {
         var parts = file.Split('/');
-        if (parts is not ["DevTunnelSvc", var component, _, ..] || Count(component) == 1 ||
+        if (parts is not ["DevTunnelSvc", var component, _, ..] || !Components.Contains(component) ||
             !file.EndsWith(".cs", StringComparison.Ordinal) || file.Contains('\\') || parts.Any(p => p.Length == 0 || p.StartsWith('.')))
             throw new InvalidDataException("Expected a source path in a sharded component.");
         return component;
     }
 
-    // New files stay in their directory's partition unless explicitly moved.
-    private static int DefaultPart(string file) => file.Split('/') switch
+    // A directory whose original partition was retired falls back to the last remaining part.
+    private static int DefaultPart(string file, int count) => Math.Min(count, file.Split('/') switch
     {
         ["DevTunnelSvc", "Core", "Apps" or "Auth", ..] => 2,
         ["DevTunnelSvc", "Core", "Service" or "Tunnels", ..] => 3,
@@ -37,20 +45,22 @@ internal sealed class MutationShards
         ["DevTunnelSvc", "Core", ..] or ["DevTunnelSvc", "Relay", "Browser", ..] => 1,
         ["DevTunnelSvc", "Relay", ..] => 2,
         _ => throw new InvalidDataException("No mutation partition for this file.")
-    };
+    });
 
-    internal int Owner(string file) => overrides.TryGetValue(file, out var part) ? part : DefaultPart(file);
+    internal int Owner(string file) => layout.Files.TryGetValue(file, out var part) ? part : DefaultPart(file, Count(Component(file)));
 
-    internal IEnumerable<string> Changes(MutationShards next) =>
-        overrides.Keys.Union(next.overrides.Keys).Where(file => Owner(file) != next.Owner(file));
+    internal IEnumerable<string> ChangedOverrides(MutationShards next) =>
+        layout.Files.Keys.Union(next.layout.Files.Keys).Where(file => layout.Files.GetValueOrDefault(file) != next.layout.Files.GetValueOrDefault(file));
 
-    internal string Move(IReadOnlyDictionary<string, int> moves)
+    internal string Apply(IReadOnlyDictionary<string, int> counts, IReadOnlyDictionary<string, int> assignments)
     {
-        var updated = new SortedDictionary<string, int>(overrides, StringComparer.Ordinal);
-        foreach (var (file, destination) in moves)
+        var updated = new Layout(new(layout.Counts), []);
+        foreach (var (component, count) in counts) updated.Counts[component] = count;
+        foreach (var file in layout.Files.Keys.Union(assignments.Keys).Order(StringComparer.Ordinal))
         {
-            if (destination == DefaultPart(file)) updated.Remove(file);
-            else updated[file] = destination;
+            var count = updated.Counts[Component(file)];
+            var destination = assignments.TryGetValue(file, out var part) ? part : Math.Min(count, layout.Files[file]);
+            if (destination != DefaultPart(file, count)) updated.Files.Add(file, destination);
         }
         return JsonSerializer.Serialize(updated, Json) + "\n";
     }

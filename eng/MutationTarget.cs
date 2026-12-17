@@ -2,8 +2,7 @@ using System.Text.Json;
 
 internal sealed record MutationTarget(string Component, int Part = 0)
 {
-    private static readonly Lazy<MutationShards> layout = new(() =>
-        new(File.ReadAllText(Path.Combine(Repository.Root, MutationShards.FileName))));
+    private static readonly Lazy<MutationShards> layout = new(MutationShards.Load);
 
     internal string Name => Part == 0 ? Component : $"{Component}-{Part}";
     internal string Report => Repository.MutationReport(Name);
@@ -12,8 +11,9 @@ internal sealed record MutationTarget(string Component, int Part = 0)
     {
         foreach (var component in Repository.Measured)
         {
-            var count = MutationShards.Count(component);
-            if (!sharded || count == 1) yield return new(component);
+            // Even one numbered part keeps its source checks and comparable timing history.
+            var count = sharded ? layout.Value.Count(component) : 0;
+            if (count == 0) yield return new(component);
             else
                 for (var part = 1; part <= count; part++)
                     yield return new(component, part);

@@ -9,6 +9,15 @@ using System.Globalization;
 using System.Text.Json;
 using System.Xml.Linq;
 
+if (args is ["mutation-matrix"])
+{
+    var components = JsonSerializer.Serialize(MutationTarget.All(sharded: true).Select(target => target.Name));
+    if (Environment.GetEnvironmentVariable("GITHUB_OUTPUT") is { } output)
+        File.AppendAllText(output, $"components={components}\n");
+    Console.WriteLine(components);
+    return 0;
+}
+
 if (args is ["mutation-check"] or ["mutation-check", "--sharded"])
     return CheckMutation(sharded: args.Length == 2);
 
@@ -17,7 +26,7 @@ var selected = args is ["mutation", var name]
     : null;
 if (args is not (["coverage"] or ["mutation"]) && selected is null)
 {
-    Console.Error.WriteLine("Usage: dotnet eng/quality.cs <coverage|mutation [component-or-shard]|mutation-check [--sharded]>");
+    Console.Error.WriteLine("Usage: dotnet eng/quality.cs <coverage|mutation [component-or-shard]|mutation-matrix|mutation-check [--sharded]>");
     return 2;
 }
 

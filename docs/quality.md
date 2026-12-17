@@ -23,7 +23,7 @@ dotnet format whitespace DevTunnelSvc.slnx --no-restore --verify-no-changes
 
 [Self-improvement](../.github/workflows/self-improvement.yml) runs Sundays at 02:00 UTC or from **Actions > Self-improvement > Run workflow** on `main`. Select `review_only` to get a report, including model recommendations, without edits or publication. The default is to implement and publish. Runs queue rather than cancel one another. Copilot uses the runner's `copilot-requests: write` permission and consumes AI credits. Missing model access stops the run.
 
-The three-hour proposal step gives Copilot the tracked file inventory, the last 20 completed main CI runs, failed check annotations and the newest available `code-quality` and `mutation` artifacts. It uses [AGENTS.md](../AGENTS.md#coding-conventions) to prioritize changes. Read the run summary for findings, deferred work and the outcome. Copilot may edit only ordinary product source files, C# tests, `README.md` and `ARCHITECTURE.md`. Only the controller may update [model profiles](#model-profiles) or [mutation shard assignments](#mutation-rebalancing), even when no product change is warranted. Instructions, automation code, build settings and gates remain off limits.
+The three-hour proposal step gives Copilot the tracked file inventory, the last 20 completed main CI runs, failed check annotations and the newest available `code-quality` and `mutation` artifacts. It uses [AGENTS.md](../AGENTS.md#coding-conventions) to prioritize changes. Read the run summary for findings, deferred work and the outcome. Copilot may edit only ordinary product source files, C# tests, `README.md` and `ARCHITECTURE.md`. Only the controller may update [model profiles](#model-profiles) or [mutation shard counts and assignments](#mutation-rebalancing), even when no product change is warranted. Instructions, automation code, build settings and gates remain off limits.
 
 An unpublished commit travels between isolated jobs as a Git bundle. Binary changes and `Quality-Exception` trailers are prohibited. A fresh read-only reviewer from a different vendor checks the full diff. Findings go back to Copilot for revision. If the approved candidate is still current, the same CI jobs as a push run on clean checkouts of that exact commit. Only the publisher can update `main`; it checks the parent and SHA again, pushes without tags and explicitly starts main CI because pushes by `GITHUB_TOKEN` do not trigger workflows. This cannot publish a release.
 
@@ -39,11 +39,15 @@ When uncertain, take the newest eligible numeric release in the current family, 
 
 ### Mutation rebalancing
 
-Compare the `Run mutation tests` step within each sharded component, not queue time, job setup or unrelated projects. Use the latest five successful `main` runs with complete, positive timings and the same partition, tracked sharded source paths and CI configuration. Require at least three. A component is **unbalanced** when its slowest median is both **at least 25% longer** and **at least two minutes longer** than its fastest median. The sample window limits the effect of a slow runner; the absolute floor avoids churn on short jobs.
+Keep the slowest shard's median `Run mutation tests` step **below 15 minutes** for Core and Relay independently. This is a self-improvement target, not a job timeout or a score gate. Exclude queue time, setup and uploads. Use the latest five successful `main` runs with complete, positive timings and the same partition, tracked sharded source paths and CI configuration. Require at least three.
 
-For an unbalanced component, try moving a few measured files from the slowest shard to the fastest. Use tested mutants, timeouts and covering-test counts from a matching `mutation` artifact to estimate the benefit. Report the evidence and defer if it is insufficient. Submit only the moves in `artifacts/audit/mutation-moves.json`. The controller updates the [assignment exceptions](../eng/mutation-shards.json), never the shard count, tests, filters or scoring rules.
+- **15 minutes or more:** try moving one file from the slowest shard to the fastest. If that cannot meet the target, redistribute files across the existing shards. Only then consider adding one shard, and only if it improves on both the current and rebalanced peaks.
+- **10 to under 15 minutes:** leave the layout alone, even if the shards differ in duration.
+- **Under 10 minutes:** consider removing one shard if the estimated peak stays below 15 minutes. Keep at least one numbered shard per component.
 
-The timing and workload summary travels with the proposal for independent review and retries. If `main` changes the layout, the controller discards stale moves before revising or rebasing the remaining changes. A move-only proposal then ends without publishing. The full CI matrix must pass before publication; `review_only` just reports.
+The [controller](../eng/MutationBalance.cs) needs all shards' reports from one matching `mutation` artifact. Stryker does not time individual files. To estimate a file's share of its shard's median, the controller averages its shares of tested mutants, timeouts and covering-test counts, omitting unavailable signals. When redistributing work, it assigns the most expensive files first to the lightest shard and keeps measured work in every part.
+
+Review the estimates in `artifacts/audit/mutation-balance.json`. Report the current and projected peaks and defer if the evidence is weak. Accept a proposal by writing its component and proposed count to `artifacts/audit/mutation-choices.json`, for example `{"Relay":3}`. This includes same-count rebalances. Only the controller writes the [layout](../eng/mutation-shards.json). It recomputes each accepted plan for independent review. If `main` changes the layout, stale plans are dropped before retrying the remaining edits. The full candidate matrix must pass before publication; `review_only` just reports.
 
 ## Change review
 
@@ -67,11 +71,11 @@ Inspect `artifacts/coverage/` for Cobertura XML and CRAP JSON, `artifacts/metric
 
 ## Parallel mutation runs
 
-`dotnet eng/quality.cs mutation` runs all measured components locally and checks the combined result. `dotnet eng/quality.cs mutation Core` still runs the whole component. CI uses `Core-1` through `Core-4`, `Relay-1` and `Relay-2`, plus whole `Linux` and `RelayProtocol` jobs. Reproduce one with `dotnet eng/quality.cs mutation Core-1`. Use separate checkouts for parallel runs: Stryker modifies the shared test build.
+`dotnet eng/quality.cs mutation` runs all measured components locally and checks the combined result. `dotnet eng/quality.cs mutation Core` still runs the whole component. CI runs `dotnet eng/quality.cs mutation-matrix` on the commit under test, including unpublished candidates. This lists numbered Core and Relay shards plus the whole native host (Linux in CI) and RelayProtocol. Reproduce one with `dotnet eng/quality.cs mutation Core-1`. Use separate checkouts for parallel runs: Stryker modifies the shared test build.
 
 [MutationTarget.cs](../eng/MutationTarget.cs) partitions tracked C# files, not tests. Stage new files before reproducing a shard. Stryker includes even filtered files in every report, so the gate checks the file inventory and verifies that each shard mutated only its assigned files. Directory defaults and [file exceptions](../eng/mutation-shards.json) determine ownership. See [mutation rebalancing](#mutation-rebalancing) for how the assignments evolve.
 
-The `mutation` job downloads the original HTML and JSON reports from the same run into `artifacts/mutation/`. All jobs must succeed. `dotnet eng/quality.cs mutation-check --sharded` scores the eight reports together without rerunning Stryker. Omit `--sharded` for whole-component reports. The gate sums counts, not percentages. Timeouts count as detections but not as kills.
+The `mutation` job downloads the original HTML and JSON reports from the same run into `artifacts/mutation/`. All jobs must succeed. `dotnet eng/quality.cs mutation-check --sharded` scores the entire configured matrix without rerunning Stryker. Omit `--sharded` for whole-component reports. The gate sums counts, not percentages. Timeouts count as detections but not as kills.
 
 ## Changed-line mutation feedback
 

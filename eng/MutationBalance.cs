@@ -4,8 +4,9 @@ using System.Text.Json.Serialization;
 internal sealed record MutationBalance(string Component, long[] Runs, Dictionary<int, double> MedianSeconds)
 {
     internal const string Evidence = "mutation-balance.json";
-    internal const string Moves = "artifacts/audit/mutation-moves.json";
-    internal static IEnumerable<string> Components => Repository.Measured.Where(component => MutationShards.Count(component) > 1);
+    internal const string Choices = "artifacts/audit/mutation-choices.json";
+    private const int TargetSeconds = 15 * 60;
+    private const int ConsolidateBelowSeconds = 10 * 60;
 
     internal static void Save(string directory, MutationBalance[] balances) =>
         File.WriteAllText(Path.Combine(directory, Evidence), JsonSerializer.Serialize(balances, MutationShards.Json));
@@ -14,16 +15,42 @@ internal sealed record MutationBalance(string Component, long[] Runs, Dictionary
         JsonSerializer.Deserialize<MutationBalance[]>(File.ReadAllText(Path.Combine(directory, Evidence)), MutationShards.Json)
         ?? throw new InvalidDataException("Missing mutation timing evidence.");
 
-    public int Slowest => MedianSeconds.MaxBy(pair => pair.Value).Key;
-    public int Fastest => MedianSeconds.MinBy(pair => pair.Value).Key;
-    public bool Unbalanced => Runs.Length >= 3 &&
-        MedianSeconds[Slowest] >= MedianSeconds[Fastest] * 1.25 &&
-        MedianSeconds[Slowest] - MedianSeconds[Fastest] >= 120;
+    public double PeakSeconds => MedianSeconds.Values.Max();
+    public bool NeedsReport => Runs.Length >= 3 && (PeakSeconds >= TargetSeconds ||
+        (MedianSeconds.Count > 1 && PeakSeconds < ConsolidateBelowSeconds));
     [JsonInclude]
     public long? ReportRun { get; private set; }
     public Dictionary<string, Workload> Files { get; init; } = [];
 
     internal sealed record Workload(int Part, int Tested, int Timeouts, int CoveringTests);
+    internal sealed record Plan(int Count, double EstimatedPeakSeconds, Dictionary<string, int> Moves, double? PeakBeforeGrowth = null);
+
+    public Plan? Proposal
+    {
+        get
+        {
+            if (!NeedsReport || ReportRun is not { } run || !Runs.Contains(run) ||
+                !Files.Values.Select(work => work.Part).ToHashSet().SetEquals(MedianSeconds.Keys)) return null;
+
+            var count = MedianSeconds.Count;
+            var costs = EstimateSeconds();
+            if (PeakSeconds < ConsolidateBelowSeconds)
+            {
+                var smaller = Pack(count - 1, costs);
+                return smaller.EstimatedPeakSeconds < TargetSeconds ? smaller : null;
+            }
+
+            var balanced = TrySingleMove(costs) ?? Pack(count, costs);
+            if (balanced.EstimatedPeakSeconds < TargetSeconds) return balanced;
+            if (Files.Count > count)
+            {
+                var larger = Pack(count + 1, costs);
+                if (larger.EstimatedPeakSeconds < Math.Min(balanced.EstimatedPeakSeconds, PeakSeconds))
+                    return larger with { PeakBeforeGrowth = balanced.EstimatedPeakSeconds };
+            }
+            return balanced.EstimatedPeakSeconds < PeakSeconds ? balanced : null;
+        }
+    }
 
     internal void AddReport(long run, int part, IEnumerable<(string Path, JsonElement Data)> files)
     {
@@ -42,35 +69,85 @@ internal sealed record MutationBalance(string Component, long[] Runs, Dictionary
         }
     }
 
+    // Stryker has no file clock. Split each median by the average of the available workload shares.
+    private Dictionary<string, double> EstimateSeconds()
+    {
+        var seconds = new Dictionary<string, double>();
+        foreach (var part in Files.GroupBy(pair => pair.Value.Part))
+        {
+            var tested = part.Sum(pair => pair.Value.Tested);
+            var timeouts = part.Sum(pair => pair.Value.Timeouts);
+            var coverage = part.Sum(pair => pair.Value.CoveringTests);
+            var signals = 1 + (timeouts > 0 ? 1 : 0) + (coverage > 0 ? 1 : 0);
+            foreach (var (file, work) in part)
+            {
+                var share = (double)work.Tested / tested;
+                if (timeouts > 0) share += (double)work.Timeouts / timeouts;
+                if (coverage > 0) share += (double)work.CoveringTests / coverage;
+                seconds.Add(file, MedianSeconds[part.Key] * share / signals);
+            }
+        }
+        return seconds;
+    }
+
+    private Plan? TrySingleMove(Dictionary<string, double> costs)
+    {
+        var slow = MedianSeconds.MaxBy(pair => pair.Value);
+        var fast = MedianSeconds.MinBy(pair => pair.Value);
+        if (fast.Value >= TargetSeconds) return null;
+        var halfGap = (slow.Value - fast.Value) / 2;
+        var move = costs.Where(pair => Files[pair.Key].Part == slow.Key)
+            .OrderBy(pair => Math.Abs(pair.Value - halfGap)).ThenBy(pair => pair.Key, StringComparer.Ordinal).First();
+        var loads = new Dictionary<int, double>(MedianSeconds);
+        loads[slow.Key] -= move.Value;
+        loads[fast.Key] += move.Value;
+        var peak = Math.Round(loads.Values.Max(), 3);
+        return peak < TargetSeconds ? new(loads.Count, peak, new() { [move.Key] = fast.Key }) : null;
+    }
+
+    // Place expensive files first, preferring their existing owners when loads tie.
+    private Plan Pack(int count, Dictionary<string, double> costs)
+    {
+        var loads = Enumerable.Range(1, count).ToDictionary(part => part, _ => 0d);
+        var moves = new Dictionary<string, int>();
+        foreach (var (file, seconds) in costs.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            var owner = Files[file].Part;
+            var destination = loads.MinBy(pair => (pair.Value, pair.Key != owner, pair.Key)).Key;
+            loads[destination] += seconds;
+            if (destination != owner) moves.Add(file, destination);
+        }
+        return new(count, Math.Round(loads.Values.Max(), 3), moves);
+    }
+
     internal static string Rebalance(string original, string? nominations, MutationBalance[] balances)
     {
         if (nominations == null) return original;
-        var moves = JsonSerializer.Deserialize<Dictionary<string, int>>(nominations, MutationShards.Json);
-        if (moves is not { Count: > 0 }) throw new InvalidDataException("Expected at least one file to rebalance.");
-        var layout = new MutationShards(original);
-        VerifyMoves(layout, moves, balances);
-        return layout.Move(moves);
+        var choices = JsonSerializer.Deserialize<Dictionary<string, int>>(nominations, MutationShards.Json);
+        if (choices is not { Count: > 0 }) throw new InvalidDataException("Expected at least one mutation plan.");
+        return Apply(new MutationShards(original), choices, balances);
     }
 
-    internal static void VerifyMoves(MutationShards layout, IReadOnlyDictionary<string, int> moves, MutationBalance[] balances)
+    internal static string Apply(MutationShards layout, IReadOnlyDictionary<string, int> choices, MutationBalance[] balances)
     {
-        foreach (var group in moves.GroupBy(pair => MutationShards.Component(pair.Key)))
+        var assignments = new Dictionary<string, int>();
+        foreach (var (component, count) in choices)
         {
-            var balance = balances.SingleOrDefault(b => b.Component == group.Key);
-            if (balance is not { Unbalanced: true, ReportRun: { } run } || !balance.Runs.Contains(run))
-                throw new InvalidDataException($"Missing evidence of a persistent mutation imbalance in {group.Key}.");
-            foreach (var (file, destination) in group)
-                if (layout.Owner(file) != balance.Slowest || destination != balance.Fastest ||
-                    !balance.Files.TryGetValue(file, out var work) || work.Part != balance.Slowest || work.Tested <= 0)
-                    throw new InvalidDataException("Move only measured work from a slow shard to its fastest sibling.");
-            if (!balance.Files.Any(pair => pair.Value.Part == balance.Slowest && !moves.ContainsKey(pair.Key)))
-                throw new InvalidDataException("Rebalancing would empty a mutation shard.");
+            var balance = balances.SingleOrDefault(b => b.Component == component);
+            if (balance?.Proposal is not { } plan || plan.Count != count || layout.Count(component) != balance.MedianSeconds.Count)
+                throw new InvalidDataException($"No matching mutation plan for {component}.");
+            foreach (var (file, work) in balance.Files)
+            {
+                if (MutationShards.Component(file) != component || layout.Owner(file) != work.Part || work.Tested <= 0)
+                    throw new InvalidDataException("Mutation workload does not match the current partition.");
+                assignments.Add(file, plan.Moves.GetValueOrDefault(file, work.Part));
+            }
         }
+        return layout.Apply(choices, assignments);
     }
 
-    internal static MutationBalance Measure(string component, IEnumerable<(long Run, JsonElement Jobs)> history)
+    internal static MutationBalance Measure(string component, int count, IEnumerable<(long Run, JsonElement Jobs)> history)
     {
-        var count = MutationShards.Count(component);
         var parts = Enumerable.Range(1, count).ToArray();
         var samples = new List<(long Run, double[] Seconds)>();
         foreach (var (run, jobs) in history)

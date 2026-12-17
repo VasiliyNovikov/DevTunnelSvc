@@ -155,12 +155,28 @@ jobs:
             dotnet test DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true --no-build --filter "FullyQualifiedName~$test" -- RunConfiguration.TreatNoTestsAsError=true
           done
 
+  mutation-plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      components: ${{ steps.matrix.outputs.components }}
+    steps:
+      - uses: actions/checkout@v6
+        with: *test-checkout
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - *download
+      - *candidate
+      - id: matrix
+        run: dotnet eng/quality.cs mutation-matrix
+
   mutation-tests:
+    needs: mutation-plan
     name: Mutation (${{ matrix.component }})
     strategy:
       fail-fast: false
       matrix:
-        component: [Core-1, Core-2, Core-3, Core-4, Linux, RelayProtocol, Relay-1, Relay-2]
+        component: ${{ fromJSON(needs.mutation-plan.outputs.components) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:

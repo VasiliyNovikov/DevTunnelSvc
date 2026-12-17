@@ -22,7 +22,7 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
         MutationBalance.Save(Evidence, balances);
         var task = revision ? """
             Review the staged proposal and artifacts/audit/findings.txt. Evaluate and fix all actionable findings.
-            If the timing evidence is empty, the controller already withdrew any stale shard moves. Do not
+            If the timing evidence is empty, the controller already withdrew any stale shard plans. Do not
             reintroduce them. Return READY when the remaining proposal addresses all findings.
             Keep the original scope. Block if any real finding cannot be addressed safely.
             """ : """
@@ -38,10 +38,11 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             The controller selects the newest eligible version in each current family by default. Use another
             family only if catalog evidence clearly establishes a stronger model from the same vendor. Otherwise
             use the default. Explain the evidence and any ambiguity in your report.
-            Inspect artifacts/audit/mutation-balance.json. For each Unbalanced component, try to reduce its slowest
-            mutation step by moving a small set of files from Slowest to Fastest. Use measured Files from ReportRun
-            (tested mutants, timeouts and covering tests), not file counts. Report timings and expected benefit.
-            Leave measured work in every shard. Defer for missing reports, runner noise or no well-supported move.
+            Inspect each Proposal in artifacts/audit/mutation-balance.json. Keep the slowest median mutation step
+            below 15 minutes. Try rebalancing first; add one shard only when that is insufficient. Below 10 minutes,
+            consider dropping one shard only if the projected peak stays below 15. Check ReportRun workloads,
+            timeouts and covering tests. Report current and estimated peaks, including PeakBeforeGrowth when
+            adding a shard. Defer noisy or unsupported plans.
             """;
         var mode = reportOnly ? "Report only. Do not edit. End with NO_CHANGE." : """
             Implement a focused, high-value set of related, well-supported improvements. Reproduce bugs with focused
@@ -50,9 +51,9 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             workflows, dependencies, quality gates or agent instructions. Do not weaken tests or invent busywork.
             For justified family changes only, write artifacts/audit/model-choices.json, for example
             {"implement":{"model":"<eligible ID>","evidence":"<specific catalog evidence>"}}. Omit all other roles.
-            For justified shard moves only, write artifacts/audit/mutation-moves.json as a map from tracked path to
-            destination part, e.g. {"DevTunnelSvc/Core/Example.cs":2}. Do not edit eng files yourself.
-            On revision, re-submit only nominations and moves that still hold. Submitting or withdrawing them counts
+            Accept justified shard proposals in artifacts/audit/mutation-choices.json as component to Proposal.Count,
+            e.g. {"Relay":3}. Include same-count rebalances. Omit deferred components. Do not edit eng files yourself.
+            On revision, re-submit only nominations and plans that still hold. Submitting or withdrawing them counts
             as READY. Leave routine same-family upgrades to the controller.
             Leave edits in the worktree. Include the report in the task_complete summary. End both the report and
             summary with one status line: READY if changed, NO_CHANGE if nothing merits publication, or BLOCKED
@@ -71,7 +72,7 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             var dirty = checkout.Git("status", "--porcelain", "-z").Split('\0', StringSplitOptions.RemoveEmptyEntries);
             if (dirty.Any(line => !revision || !line.StartsWith("M  ", StringComparison.Ordinal) || !ImprovementGit.IsSetting(line[3..])) ||
                 checkout.Head != head || File.Exists(Path.Combine(checkout.Root, ModelProfiles.Choices)) ||
-                File.Exists(Path.Combine(checkout.Root, MutationBalance.Moves)))
+                File.Exists(Path.Combine(checkout.Root, MutationBalance.Choices)))
                 throw new InvalidDataException("Copilot reported no changes with outstanding edits or nominations.");
         }
         if (reportOnly) return false;
@@ -107,8 +108,8 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             Check model changes independently against the fresh artifacts/audit/models.json and docs/quality.md.
             Require clear catalog evidence for any family switch; if uncertain, request REVISE to the listed
             sameFamily choice. Versions are comparable only within a family.
-            Check any shard reassignment against artifacts/audit/mutation-balance.json. Reject moves that do not
-            plausibly reduce the imbalance, skip sources, or change the gate.
+            Check shard plans independently against artifacts/audit/mutation-balance.json and docs/quality.md.
+            Reject avoidable growth, unsafe consolidation, implausible estimates, skipped sources or gate changes.
             If there are no actionable findings reply exactly APPROVED. Otherwise reply REVISE on its own first line,
             followed by specific actionable findings with paths and reasoning. If review is incomplete reply BLOCKED.
             """, Role.Review);
@@ -129,7 +130,7 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
                "--allow-tool=shell(git diff)", "--allow-tool=shell(git log)", "--allow-tool=shell(git show)",
                "--allow-tool=shell(git status)"];
         if (role == Role.Implement)
-            tools = [.. tools, $"--allow-tool=write({ModelProfiles.Choices})", $"--allow-tool=write({MutationBalance.Moves})",
+            tools = [.. tools, $"--allow-tool=write({ModelProfiles.Choices})", $"--allow-tool=write({MutationBalance.Choices})",
                      "--allow-tool=shell(dotnet build)", "--allow-tool=shell(dotnet test)", "--autopilot", "--max-autopilot-continues=30"];
         var start = new ProcessStartInfo("copilot",
         [

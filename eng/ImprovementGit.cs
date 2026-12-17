@@ -16,7 +16,7 @@ internal sealed class ImprovementGit(string root)
             return false;
 
         // File paths determine ownership. Count renames as a removal and addition, but allow content edits.
-        var sources = MutationBalance.Components.Select(component => $":(glob)DevTunnelSvc/{component}/**/*.cs");
+        var sources = MutationShards.Components.Select(component => $":(glob)DevTunnelSvc/{component}/**/*.cs");
         return Git(["diff", "--no-renames", "--diff-filter=ADT", "--name-only", first, second, "--", .. sources]).Length == 0;
     }
 
@@ -25,7 +25,7 @@ internal sealed class ImprovementGit(string root)
     internal bool UpdateSettings(ModelProfiles baseline, ModelCatalog catalog, MutationBalance[] balances)
     {
         var profiles = baseline.Upgrade(catalog, Read(ModelProfiles.Choices));
-        var shards = MutationBalance.Rebalance(Git("show", $"HEAD:{MutationShards.FileName}"), Read(MutationBalance.Moves), balances);
+        var shards = MutationBalance.Rebalance(Git("show", $"HEAD:{MutationShards.FileName}"), Read(MutationBalance.Choices), balances);
         var modelsChanged = Update(ModelProfiles.FileName, profiles);
         var shardsChanged = Update(MutationShards.FileName, shards);
         return modelsChanged || shardsChanged;
@@ -63,7 +63,7 @@ internal sealed class ImprovementGit(string root)
         draft.Git("cherry-pick", "--no-commit", candidate);
         if (stale)
         {
-            // Remove the move from the unpublished diff, so rebase inherits main's current layout.
+            // Remove the shard plan from the unpublished diff, so rebase inherits main's current layout.
             draft.Git("restore", "--source=HEAD", "--staged", "--worktree", "--", MutationShards.FileName);
             if (draft.Git("diff", "--cached", "--name-only").Length == 0) return (null, [], true);
         }
@@ -125,7 +125,7 @@ internal sealed class ImprovementGit(string root)
             }
             if (modes[0] is not (":000000" or ":100644") || modes[1] is not ("000000" or "100644") ||
                 !Editable(file))
-                throw new InvalidDataException("Automatic changes are limited to ordinary source, tests, documentation, model upgrades and shard moves.");
+                throw new InvalidDataException("Automatic changes are limited to ordinary source, tests, documentation, model upgrades and shard plans.");
         }
         Git("diff", "--check", parent, candidate);
     }
@@ -137,14 +137,31 @@ internal sealed class ImprovementGit(string root)
     {
         if (!ChangesShards(parent, candidate)) return;
         var before = new MutationShards(Git("show", $"{parent}:{MutationShards.FileName}"));
-        var after = new MutationShards(Git("show", $"{candidate}:{MutationShards.FileName}"));
-        var moved = before.Changes(after).ToDictionary(file => file, after.Owner);
-        if (moved.Count == 0 || !moved.Keys.All(Tracked(parent).Contains) || !moved.Keys.All(Tracked(candidate).Contains))
+        var settings = Git("show", $"{candidate}:{MutationShards.FileName}");
+        var after = new MutationShards(settings);
+        var sources = Tracked(parent);
+        var remaining = Tracked(candidate);
+        if (before.ChangedOverrides(after).Any(file => !sources.Contains(file) || !remaining.Contains(file)))
             throw new InvalidDataException("Rebalance only existing tracked mutation sources.");
-        if (balances != null) MutationBalance.VerifyMoves(before, moved, balances);
+
+        // Changing a count can also move directory defaults without changing any file override.
+        var choices = new Dictionary<string, int>();
+        foreach (var component in MutationShards.Components)
+        {
+            var files = sources.Where(file => file.StartsWith($"DevTunnelSvc/{component}/", StringComparison.Ordinal)).ToArray();
+            var moved = files.Where(file => before.Owner(file) != after.Owner(file)).ToArray();
+            var count = after.Count(component);
+            if (count == before.Count(component) && moved.Length == 0) continue;
+            if (Math.Abs(count - before.Count(component)) > 1 || moved.Length == 0 || !moved.All(remaining.Contains) ||
+                files.Where(remaining.Contains).Select(after.Owner).Distinct().Count() != count)
+                throw new InvalidDataException("Change at most one shard per component and keep tracked work in every part.");
+            choices.Add(component, count);
+        }
+        if (choices.Count == 0 || (balances != null && MutationBalance.Apply(before, choices, balances) != settings))
+            throw new InvalidDataException("The candidate must match the measured mutation plans.");
 
         HashSet<string> Tracked(string revision) => Git("ls-tree", "-r", "--name-only", "-z", revision, "--", "DevTunnelSvc")
-            .Split('\0').ToHashSet(StringComparer.Ordinal);
+            .Split('\0').Where(file => file.EndsWith(".cs", StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
     }
 
     private static bool Editable(string file)
