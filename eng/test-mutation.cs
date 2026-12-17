@@ -75,6 +75,10 @@ try
     File.Delete(JsonPath("Relay-2"));
     Check(success: false, "A full component report cannot replace a missing shard.", sharded: true);
 
+    WriteLayout(coreCount: 4, relayCount: 2, new() { ["DevTunnelSvc/Core/Removed.cs"] = 2 });
+    Check(success: false, "Reject a stale override before a later resize has to rewrite it.", operation: "mutation-matrix");
+    WriteLayout(coreCount: 5, relayCount: 2, []);
+    Check(success: false, "Do not schedule a newly added shard without tracked work.", operation: "mutation-matrix");
     WriteLayout(coreCount: 5, relayCount: 1, new() { [extra] = 5 });
     var matrix = JsonSerializer.Deserialize<string[]>(Check(success: true, "Emit the candidate matrix.", operation: "mutation-matrix"));
     if (matrix is null || !matrix.SequenceEqual(["Core-1", "Core-2", "Core-3", "Core-4", "Core-5", Repository.NativeHost, "RelayProtocol", "Relay-1"]))

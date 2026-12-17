@@ -23,19 +23,16 @@ internal sealed record MutationTarget(string Component, int Part = 0)
     internal IEnumerable<string> Filters()
     {
         if (Part == 0) return [];
-        var files = Sources().Where(Owns).ToArray();
+        var files = MutationShards.Sources(Component).Where(Owns).ToArray();
         if (files.Length == 0) throw new InvalidDataException($"No sources assigned to {Name}.");
         return files;
     }
-
-    private string[] Sources() => GitChanges.Git("-C", Path.Combine("DevTunnelSvc", Component), "ls-files", "-z", "--", "*.cs")
-        .Split('\0', StringSplitOptions.RemoveEmptyEntries);
 
     private bool Owns(string file) => Part == layout.Value.Owner($"DevTunnelSvc/{Component}/{file}");
 
     internal IEnumerable<(string Path, JsonElement Data)> Files(JsonElement report)
     {
-        var remaining = Part == 0 ? null : Sources().ToHashSet(StringComparer.Ordinal);
+        var remaining = Part == 0 ? null : MutationShards.Sources(Component).ToHashSet(StringComparer.Ordinal);
         var root = report.TryGetProperty("projectRoot", out var project) ? project.GetString()?.Replace('\\', '/').TrimEnd('/') : null;
         foreach (var entry in report.GetProperty("files").EnumerateObject())
         {

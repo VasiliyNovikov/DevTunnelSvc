@@ -5,10 +5,29 @@ internal sealed class MutationShards
     internal const string FileName = "eng/mutation-shards.json";
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Strict) { WriteIndented = true, NewLine = "\n" };
     internal static readonly string[] Components = ["Core", "Relay"];
+    private static readonly Lazy<Dictionary<string, string[]>> sources = new(() => Components.ToDictionary(component => component,
+        component => GitChanges.Git("-C", Path.Combine("DevTunnelSvc", component), "ls-files", "-z", "--", "*.cs")
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries)));
     private sealed record Layout(Dictionary<string, int> Counts, Dictionary<string, int> Files);
     private readonly Layout layout;
 
-    internal static MutationShards Load() => new(File.ReadAllText(Path.Combine(Repository.Root, FileName)));
+    internal static IEnumerable<string> Sources(string component) => sources.Value[component];
+
+    internal static MutationShards Load()
+    {
+        var current = new MutationShards(File.ReadAllText(Path.Combine(Repository.Root, FileName)));
+        var missing = current.layout.Files.Keys.ToHashSet(StringComparer.Ordinal);
+        foreach (var (component, files) in sources.Value)
+        {
+            var paths = files.Select(file => $"DevTunnelSvc/{component}/{file}").ToArray();
+            missing.ExceptWith(paths);
+            if (paths.Select(current.Owner).Distinct().Count() != current.Count(component))
+                throw new InvalidDataException($"Every {component} mutation shard must own a tracked source.");
+        }
+        if (missing.Count != 0)
+            throw new InvalidDataException($"Untracked sources in {FileName}: {string.Join(", ", missing)}");
+        return current;
+    }
 
     internal int Count(string component) => layout.Counts.GetValueOrDefault(component);
 
