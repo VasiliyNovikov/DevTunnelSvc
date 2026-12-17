@@ -7,6 +7,8 @@
 #:include MutationShards.cs
 #:include MutationTarget.cs
 #:include MutationBalance.cs
+#:include MutationScore.cs
+#:include MutationRepair.cs
 #:include ImprovementGit.cs
 #:include ImprovementModels.cs
 #:include ImprovementAgent.cs
@@ -55,8 +57,14 @@ switch (args)
     case ["publish"]:
         Publish();
         break;
+    case ["repair"]:
+        if (Required("DECISION") != "approved" || Required("CHECKS_RESULT") != "failure")
+            throw new InvalidOperationException("Only a reviewed candidate rejected by CI can need mutation repair.");
+        MutationFindings(Required("GITHUB_RUN_ID"), parent, candidate, Path.Combine(temp, "rejection"));
+        QueueRetry(revise: true);
+        break;
     default:
-        throw new ArgumentException("Expected propose, review, checkout or publish.");
+        throw new ArgumentException("Expected propose, review, checkout, publish or repair.");
 }
 
 ImprovementGit? Audit(ModelCatalog models)
@@ -89,12 +97,14 @@ ImprovementGit? Resume(ModelCatalog models)
     var revise = payload.GetProperty("revise").GetBoolean();
     using var response = JsonDocument.Parse(Gh("api", $"{api}/actions/runs/{run}"));
     var source = response.RootElement;
+    var conclusion = source.GetProperty("conclusion").GetString();
+    var repair = revise && conclusion == "failure";
     if (source.GetProperty("path").GetString() != ".github/workflows/self-improvement.yml" ||
         source.GetProperty("head_repository").GetProperty("full_name").GetString() != Required("GITHUB_REPOSITORY") ||
-        source.GetProperty("head_branch").GetString() != "main" || source.GetProperty("conclusion").GetString() != "success" ||
+        source.GetProperty("head_branch").GetString() != "main" || (conclusion != "success" && !repair) ||
         source.GetProperty("event").GetString() is not ("schedule" or "workflow_dispatch" or "repository_dispatch") ||
         sha.Length != 40 || !sha.All(char.IsAsciiHexDigit))
-        throw new InvalidDataException("Expected a checkpoint from a successful main self-improvement run.");
+        throw new InvalidDataException("Expected a completed main self-improvement checkpoint.");
 
     var previous = source.GetProperty("head_sha").GetString()!;
     var checkpoint = Path.Combine(temp, "checkpoint");
@@ -107,9 +117,15 @@ ImprovementGit? Resume(ModelCatalog models)
     var agent = new ImprovementAgent(draft, summary, profiles, models, Copilot);
     if (revise)
     {
-        Gh("run", "download", run, "-n", "feedback-" + sha, "-D", agent.Evidence);
+        if (repair)
+        {
+            // A dispatch is not proof of a repairable failure. Recheck the run and both ends of the rejected diff.
+            var findings = MutationFindings(run, previous, sha, Path.Combine(agent.Evidence, "mutation"));
+            File.WriteAllText(Path.Combine(agent.Evidence, "findings.txt"), findings);
+        }
+        else Gh("run", "download", run, "-n", "feedback-" + sha, "-D", agent.Evidence);
         if (!agent.Audit(reportOnly: false, revision: true, balances))
-            throw new InvalidDataException("Review findings were not addressed.");
+            throw new InvalidDataException("Revision findings were not addressed.");
     }
     if (revise || droppedMoves)
     {
@@ -124,11 +140,21 @@ ImprovementGit? Resume(ModelCatalog models)
     return draft;
 }
 
+static string MutationFindings(string run, string previous, string sha, string directory)
+{
+    var jobs = Gh("api", $"{api}/actions/runs/{run}/jobs?per_page=100", "--paginate", "--slurp");
+    MutationRepair.RequireIsolatedFailure(JsonElement.Parse(jobs));
+    Gh("run", "download", run, "-n", "mutation", "-D", directory);
+    return MutationRepair.Findings(directory, previous, sha);
+}
+
 void Publish()
 {
     var decision = Required("DECISION");
     if (decision is not ("approved" or "revise" or "rebase"))
         throw new InvalidOperationException("Independent review is required.");
+    if (decision == "approved" && Required("CHECKS_RESULT") != "success")
+        throw new InvalidOperationException("Publication requires successful full candidate CI.");
     var moved = main.MainAdvanced(parent);
     if (decision == "rebase" && !moved) throw new InvalidDataException("Main no longer matches the observed advance.");
     if (decision == "approved" && !moved && main.Push(parent, candidate))
@@ -139,8 +165,12 @@ void Publish()
         return;
     }
 
-    // One attempt per run gives every new SHA its own full review and CI time budget.
-    var revise = decision == "revise";
+    QueueRetry(revise: decision == "revise");
+}
+
+// One attempt per run gives every new SHA its own full review and CI time budget.
+void QueueRetry(bool revise)
+{
     Gh("api", "--method", "POST", $"{api}/dispatches", "-f", "event_type=self-improvement-retry",
         "-F", $"client_payload[run]={Required("GITHUB_RUN_ID")}", "-f", $"client_payload[candidate]={candidate}",
         "-F", $"client_payload[revise]={(revise ? "true" : "false")}");

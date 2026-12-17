@@ -234,6 +234,7 @@ jobs:
           path: |
             artifacts/mutation/*/reports/
             artifacts/mutation/changed-lines.json
+            artifacts/mutation/score.json
           if-no-files-found: error
 
   release:

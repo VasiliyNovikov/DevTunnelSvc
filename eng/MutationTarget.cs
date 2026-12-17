@@ -3,9 +3,36 @@ using System.Text.Json;
 internal sealed record MutationTarget(string Component, int Part = 0)
 {
     private static readonly Lazy<MutationShards> layout = new(MutationShards.Load);
+    private HashSet<string>? Selection { get; init; }
 
-    internal string Name => Part == 0 ? Component : $"{Component}-{Part}";
+    internal bool Scoped => Selection != null;
+    internal string Name => Scoped ? $"{Component}-scope" : Part == 0 ? Component : $"{Component}-{Part}";
     internal string Report => Repository.MutationReport(Name);
+
+    internal static HashSet<string> Sources() =>
+        GitChanges.Git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "DevTunnelSvc")
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries)
+            .Where(path => path.EndsWith(".cs", StringComparison.Ordinal) && path.Split('/') is [_, var component, ..] &&
+                Repository.Measured.Contains(component) && File.Exists(Path.Combine(Repository.Root, path)))
+            .ToHashSet(StringComparer.Ordinal);
+
+    internal static MutationTarget[] Scope(string[] paths, IReadOnlySet<string> sources)
+    {
+        if (paths.Length == 0) throw new ArgumentException("Specify at least one affected production source.");
+        var filters = new Dictionary<string, HashSet<string>>();
+        foreach (var input in paths)
+        {
+            var path = input.Replace('\\', '/');
+            if (path.StartsWith("./", StringComparison.Ordinal)) path = path[2..];
+            if (!sources.Contains(path) || path.IndexOfAny(['*', '?', '!', '[', ']', '{', '}']) >= 0)
+                throw new ArgumentException($"Expected a literal, measured production source: {input}");
+            var parts = path.Split('/', 3);
+            if (!filters.TryGetValue(parts[1], out var files))
+                filters.Add(parts[1], files = new(StringComparer.Ordinal));
+            files.Add(parts[2]);
+        }
+        return filters.Select(pair => new MutationTarget(pair.Key) { Selection = pair.Value }).ToArray();
+    }
 
     internal static IEnumerable<MutationTarget> All(bool sharded)
     {
@@ -22,6 +49,7 @@ internal sealed record MutationTarget(string Component, int Part = 0)
 
     internal IEnumerable<string> Filters()
     {
+        if (Selection != null) return Selection;
         if (Part == 0) return [];
         var files = MutationShards.Sources(Component).Where(Owns).ToArray();
         if (files.Length == 0) throw new InvalidDataException($"No sources assigned to {Name}.");
@@ -32,7 +60,7 @@ internal sealed record MutationTarget(string Component, int Part = 0)
 
     internal IEnumerable<(string Path, JsonElement Data)> Files(JsonElement report)
     {
-        var remaining = Part == 0 ? null : MutationShards.Sources(Component).ToHashSet(StringComparer.Ordinal);
+        var remaining = Part == 0 ? Selection?.ToHashSet(StringComparer.Ordinal) : MutationShards.Sources(Component).ToHashSet(StringComparer.Ordinal);
         var root = report.TryGetProperty("projectRoot", out var project) ? project.GetString()?.Replace('\\', '/').TrimEnd('/') : null;
         foreach (var entry in report.GetProperty("files").EnumerateObject())
         {
@@ -45,8 +73,9 @@ internal sealed record MutationTarget(string Component, int Part = 0)
             var path = $"DevTunnelSvc/{Component}/{file}";
             if (remaining is not null)
             {
-                if (!remaining.Remove(file)) throw new InvalidDataException($"Unexpected or duplicate file in {Name}: {file}");
-                var owned = Owns(file);
+                var owned = Selection?.Contains(file) ?? Owns(file);
+                if ((!Scoped || owned) && !remaining.Remove(file))
+                    throw new InvalidDataException($"Unexpected or duplicate file in {Name}: {file}");
                 VerifyOwnership(path, entry.Value, owned);
                 if (!owned) continue;
             }

@@ -117,10 +117,11 @@ jobs:
       !cancelled() && github.ref == 'refs/heads/main' && !inputs.review_only &&
       needs.propose.result == 'success' && needs.review.result == 'success' &&
       (needs.review.outputs.decision == 'revise' || needs.review.outputs.decision == 'rebase' ||
-       (needs.review.outputs.decision == 'approved' && needs.checks.result == 'success'))
+       (needs.review.outputs.decision == 'approved' && (needs.checks.result == 'success' || needs.checks.result == 'failure')))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v6
         with:
@@ -128,8 +129,14 @@ jobs:
       - *dotnet
       - *download
       - name: Publish only the validated SHA or queue a new attempt
-        env:
+        if: needs.review.outputs.decision != 'approved' || needs.checks.result == 'success'
+        env: &decision
           GITHUB_TOKEN: ${{ github.token }}
           CANDIDATE_SHA: ${{ needs.propose.outputs.candidate }}
           DECISION: ${{ needs.review.outputs.decision }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
         run: dotnet eng/self-improvement.cs publish
+      - name: Queue a revision only for a failed mutation gate
+        if: needs.review.outputs.decision == 'approved' && needs.checks.result == 'failure'
+        env: *decision
+        run: dotnet eng/self-improvement.cs repair

@@ -21,7 +21,10 @@ Everyone pushes directly to `main`. Do not create topic branches or pull request
 
 1. **Use a separate detached worktree for every agent.** Fetch with `git fetch --no-write-fetch-head origin main`, then `git worktree add --detach <unique-sibling-path> origin/main`. Give a reviewer its own worktree at the proposed commit instead. Work, build, test, and commit only in your worktree. Never switch, stash, clean, or reset someone else's checkout.
 2. After [independent review](#mandatory-agent-review) and [quality gates](#quality-gates), fetch again before pushing. If `origin/main` advanced, run `git rebase origin/main` in your detached worktree to replay only your unpublished commits. Preserve concurrent changes and stop for guidance if a conflict is ambiguous. Repeat review and checks on the new SHA, including clean Linux x64 coverage.
-3. Push with `git push --no-follow-tags origin HEAD:refs/heads/main`. If another push wins the race, repeat step 2 and retry. Never force-push, even with a lease. Fetch and verify `git merge-base --is-ancestor HEAD origin/main` before removing your worktree. Remove only worktrees you created; keep unpushed work.
+3. Push with `git push --no-follow-tags origin HEAD:refs/heads/main`. If another push wins the race, repeat step 2 and retry. Never force-push, even with a lease.
+4. **Follow `CI` on the exact SHA you pushed** before reporting completion. Find the run with `gh run list --workflow ci.yml --branch main --event push --commit <sha>` and use `gh run watch <run-id> --exit-status`. If mutation fails, inspect the failed jobs and [reports](docs/quality.md#changed-line-mutation-feedback), fix the cause on current `main` and repeat steps 2-4 for the fix. Continue until green or genuinely blocked. Report blockers with the run link; a missing, cancelled or different run is not success.
+
+Fetch and verify `git merge-base --is-ancestor HEAD origin/main` before removing your worktree. Remove only worktrees you created; keep unpushed work.
 
 ## Build and test
 
@@ -71,7 +74,7 @@ There is no round limit. Only push or report completion when a review of the fin
 
 ## Quality gates
 
-Run the [CI checks](docs/quality.md) from the repository root. Never weaken a gate to pass. Review changes to [numeric thresholds](code-metrics-baseline.props) explicitly. Run `dotnet eng/guard.cs origin/main` before pushing and after every rebase. Refresh any SHA-keyed justifications whose commits changed.
+Run the [pre-push checks](docs/quality.md) from the repository root. **Run mutation tests only on affected files and [estimate the full score](docs/quality.md#scoped-mutation-checks). Leave the full mutation suite to CI.** Never weaken a gate to pass. Review changes to [numeric thresholds](code-metrics-baseline.props) explicitly. Run `dotnet eng/guard.cs origin/main` before pushing and after every rebase. Refresh any SHA-keyed justifications whose commits changed.
 
 **Run `dotnet eng/quality.cs coverage` on the exact commit being pushed in a clean Linux x64 checkout. Do not push unless it passes, even for Windows-only or documentation changes.** On Windows use [disposable WSLC](docs/testing.md#disposable-linux). CRAP scores WinUI methods against Linux coverage; Windows tests or Roslyn metrics alone are insufficient.
 

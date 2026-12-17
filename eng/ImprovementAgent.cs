@@ -22,6 +22,9 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
         MutationBalance.Save(Evidence, balances);
         var task = revision ? """
             Review the staged proposal and artifacts/audit/findings.txt. Evaluate and fix all actionable findings.
+            For a CI mutation rejection, use artifacts/audit/mutation/changed-lines.json and the matching reports
+            to repair the behavior or strengthen its tests. Do not resubmit without a substantive fix. If there
+            is no safe way to address the failure within scope, return BLOCKED with the reason.
             If the timing evidence is empty, the controller already withdrew any stale shard plans. Do not
             reintroduce them. Return READY when the remaining proposal addresses all findings.
             Keep the original scope. Block if any real finding cannot be addressed safely.
@@ -46,8 +49,13 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             """;
         var mode = reportOnly ? "Report only. Do not edit. End with NO_CHANGE." : """
             Implement a focused, high-value set of related, well-supported improvements. Reproduce bugs with focused
-            tests before fixing them. Validate your changes. Only edit product sources under DevTunnelSvc, C# tests
-            under DevTunnelSvc.Tests, README.md or ARCHITECTURE.md. Do not change build or release configuration,
+            tests before fixing them. Run focused tests. Follow the scoped mutation rules in docs/quality.md:
+            only use dotnet eng/mutation-scope.cs on affected production files. Use --reference with
+            the rejected candidate's score.json or a comparable main mutation score in artifacts/audit when
+            available. Report measured scope and estimate separately. Never run the full suite, even in parts;
+            the controller owns full candidate CI, dispatching repairs and publication.
+            Only edit product sources under DevTunnelSvc, C# tests under DevTunnelSvc.Tests, README.md
+            or ARCHITECTURE.md. Do not change build or release configuration,
             workflows, dependencies, quality gates or agent instructions. Do not weaken tests or invent busywork.
             For justified family changes only, write artifacts/audit/model-choices.json, for example
             {"implement":{"model":"<eligible ID>","evidence":"<specific catalog evidence>"}}. Omit all other roles.
@@ -131,9 +139,11 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
                "--allow-tool=write(README.md)", "--allow-tool=write(ARCHITECTURE.md)",
                "--allow-tool=shell(git diff)", "--allow-tool=shell(git log)", "--allow-tool=shell(git show)",
                "--allow-tool=shell(git status)"];
+        // Copilot matches only the first dotnet subcommand. Keep the full quality driver out of this allowlist.
         if (role == Role.Implement)
             tools = [.. tools, $"--allow-tool=write({ModelProfiles.Choices})", $"--allow-tool=write({MutationBalance.Choices})",
-                     "--allow-tool=shell(dotnet build)", "--allow-tool=shell(dotnet test)", "--autopilot", "--max-autopilot-continues=30"];
+                     "--allow-tool=shell(dotnet build)", "--allow-tool=shell(dotnet test)",
+                     "--allow-tool=shell(dotnet eng/mutation-scope.cs)", "--autopilot", "--max-autopilot-continues=30"];
         var start = new ProcessStartInfo("copilot",
         [
             "--output-format=json", "--no-color", "--no-auto-update", "--no-ask-user", "--sync-session=off",

@@ -7,6 +7,9 @@
 #:include FixtureFiles.cs
 #:include MutationShards.cs
 #:include MutationBalance.cs
+#:include MutationTarget.cs
+#:include MutationScore.cs
+#:include MutationRepair.cs
 #:include ImprovementGit.cs
 #:include ImprovementModels.cs
 #:include ImprovementAgent.cs
@@ -45,6 +48,7 @@ var scratch = Directory.CreateTempSubdirectory("devtunnelsvc-improvement-");
 try
 {
     FixtureFiles.IsolateGit(scratch);
+    CheckMutationRepair(scratch.CreateSubdirectory("mutation").FullName);
     foreach (var role in new[] { "AUTHOR", "COMMITTER" })
     {
         Environment.SetEnvironmentVariable($"GIT_{role}_NAME", "Local fixture");
@@ -130,6 +134,35 @@ try
     CheckModels(controller.Worktree(PathIn("models"), final), scratch.FullName);
 }
 finally { FixtureFiles.DeleteGitFixture(scratch); }
+
+static void CheckMutationRepair(string directory)
+{
+    const string jobs = """
+        [{"jobs":[{"conclusion":"success"},{"conclusion":"skipped"}]},
+         {"jobs":[{"conclusion":"failure","steps":[
+            {"name":"Check the combined mutation score","conclusion":"failure"},
+            {"name":"Upload mutation reports","conclusion":"success"}]},
+            {"conclusion":null}]}]
+        """;
+    MutationRepair.RequireIsolatedFailure(JsonElement.Parse(jobs));
+    foreach (var unrelated in new[] { jobs.Replace("combined mutation score", "installer"), jobs.Replace("skipped", "failure"),
+        jobs.Replace("success", "cancelled"), jobs.Replace("failure", "success") })
+        Reject<InvalidDataException>(() => MutationRepair.RequireIsolatedFailure(JsonElement.Parse(unrelated)));
+
+    File.WriteAllText(Path.Combine(directory, "changed-lines.json"), """{"base":"main","head":"rejected","findings":[]}""");
+    var report = Path.Combine(directory, MutationScore.FileName);
+    var score = new MutationScore("Linux", [], []);
+    score.Add("Missed.cs", JsonElement.Parse("""{"mutants":[{"status":"Timeout"}]}"""));
+    File.WriteAllText(report, JsonSerializer.Serialize(score));
+    var feedback = MutationRepair.Findings(directory, "main", "rejected");
+    if (!feedback.Contains("Missed.cs", StringComparison.Ordinal))
+        throw new InvalidDataException("A per-file failure needs actionable evidence even without changed-line survivors.");
+    Reject<InvalidDataException>(() => MutationRepair.Findings(directory, "main", "different"));
+    Reject<InvalidDataException>(() => MutationRepair.Findings(directory, "older", "rejected"));
+    score.Failures.Clear();
+    File.WriteAllText(report, JsonSerializer.Serialize(score));
+    Reject<InvalidDataException>(() => MutationRepair.Findings(directory, "main", "rejected"));
+}
 
 static void CheckModels(ImprovementGit tree, string scratch)
 {
@@ -395,6 +428,9 @@ static string Reply(ProcessStartInfo start, string model, string text, bool read
 {
     var args = start.ArgumentList;
     string Option(string key) => args[args.IndexOf(key) + 1];
+    var permissions = args.Where(arg => arg.StartsWith("--allow-tool=shell(dotnet eng/", StringComparison.Ordinal));
+    if (!permissions.SequenceEqual(args.Contains("--autopilot") ? ["--allow-tool=shell(dotnet eng/mutation-scope.cs)"] : Array.Empty<string>()))
+        throw new InvalidDataException("Only the implementer may run the scoped mutation driver.");
     if (Option("--model") != model || Option("--reasoning-effort") != effort || Option("--context") != context ||
         args.Contains("--deny-tool=write") != readOnly || args.Contains("--deny-tool=shell") != readOnly)
         throw new InvalidDataException("Wrong role profile or tool permissions.");

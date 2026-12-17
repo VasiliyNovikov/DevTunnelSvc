@@ -1,6 +1,6 @@
 # Quality gates
 
-Follow the [worktree, review and push rules](../AGENTS.md). Run from the repository root using the [native build and disposable Linux setup](testing.md). Use the same checks as [CI](../.github/workflows/ci.yml). No global .NET tools are required. Run formatting after a build or restore.
+Follow the [worktree, review and push rules](../AGENTS.md). Run these checks and the [scoped mutation checks](#scoped-mutation-checks) from the repository root using the [native build and disposable Linux setup](testing.md). No global .NET tools are required. Run formatting after a build or restore.
 
 ```shell
 dotnet eng/guard.cs origin/main
@@ -14,10 +14,23 @@ dotnet eng/test-guard.cs
 dotnet eng/test-self-improvement.cs
 dotnet eng/test-mutation.cs
 dotnet eng/test-mutation-feedback.cs
-dotnet eng/quality.cs mutation
-dotnet eng/mutation-feedback.cs origin/main
 dotnet format whitespace DevTunnelSvc.slnx --no-restore --verify-no-changes
 ```
+
+## Scoped mutation checks
+
+Local agents and the Self-improvement implementer must mutate **only affected production files**, including the behavior exercised by changed tests. Apply this during development, before pushing and on revisions or rebases. Skip Stryker if no measured code is affected, for example on documentation-only changes. The mutation fixtures above use synthetic reports, not the full suite.
+
+Use the `mutation` artifact from a successful, comparable `main` [CI](../.github/workflows/ci.yml) run, preferably the base SHA. Download it once into a fresh directory. For example, on Linux x64:
+
+```shell
+gh run download <run-id> -n mutation -D artifacts/mutation-base
+dotnet eng/mutation-scope.cs --reference artifacts/mutation-base/score.json DevTunnelSvc/Core/Apps/AppHandoff.cs
+```
+
+Pass literal repository-relative `.cs` paths, not test names or globs. The driver groups them by project and writes separate `<component>-scope` reports. Inspect survivors, uncovered mutants and files without a kill. Strengthen behavioral tests where needed.
+
+The estimate replaces the reference's per-file counts with the measured counts, adds new files and drops deleted ones. Compare the summed detected/valid counts with the [threshold](#scope-and-diagnostics), not an average of percentages. Untested files and timeout behavior can change. Without a comparable reference, omit `--reference` and report the measured scope and uncertainty. Never fill gaps by running the full suite, even one shard at a time. Only CI can confirm the gate.
 
 ## Automated self-improvement
 
@@ -25,9 +38,11 @@ dotnet format whitespace DevTunnelSvc.slnx --no-restore --verify-no-changes
 
 The three-hour proposal step gives Copilot the tracked file inventory, the last 20 completed main CI runs, failed check annotations and the newest available `code-quality` and `mutation` artifacts. It uses [AGENTS.md](../AGENTS.md#coding-conventions) to prioritize changes. Read the run summary for findings, deferred work and the outcome. Copilot may edit only ordinary product source files, C# tests, `README.md` and `ARCHITECTURE.md`. Only the controller may update [model profiles](#model-profiles) or [mutation shard counts and assignments](#mutation-rebalancing), even when no product change is warranted. Instructions, automation code, build settings and gates remain off limits.
 
-An unpublished commit travels between isolated jobs as a Git bundle. Binary changes and `Quality-Exception` trailers are prohibited. A fresh read-only reviewer from a different vendor checks the full diff. Findings go back to Copilot for revision. If the approved candidate is still current, the same CI jobs as a push run on clean checkouts of that exact commit. Only the publisher can update `main`; it checks the parent and SHA again, pushes without tags and explicitly starts main CI because pushes by `GITHUB_TOKEN` do not trigger workflows. This cannot publish a release.
+The implementer uses the scoped checks above with the supplied `artifacts/audit/<run>/mutation/score.json` when available. An unpublished commit travels between isolated jobs as a Git bundle. Binary changes and `Quality-Exception` trailers are prohibited. A fresh read-only reviewer from a different vendor checks the full diff. Findings go back to Copilot for revision. If the approved candidate is still current, the same CI jobs as a push run on clean checkouts of that exact commit. Only the publisher can update `main`; it checks the parent and SHA again, pushes without tags and explicitly starts main CI because pushes by `GITHUB_TOKEN` do not trigger workflows. This cannot publish a release.
 
-If `main` advances, including during the push, the publisher dispatches another run with the checkpoint, not a new audit. Git rebases the proposal; only actual conflicts go to Copilot to reconcile both sides. Every revision or rebase needs fresh review and CI. There is no retry count limit for a moving `main`. Ambiguous conflicts, rewritten history, missing evidence of approval, failed checks and unrelated push errors stop publication. Inspect the failed run and its candidate artifact before intervening. Never force-push.
+If only the combined mutation gate fails, the run stays red and nothing is pushed. The controller verifies the failed step and the report's base and candidate SHAs, then queues a revision of that checkpoint. Copilot receives the rejection and `artifacts/audit/mutation/` reports, including the rejected score for extrapolation. Each repair needs a new diff, independent review and full candidate CI. Repeat until green or blocked, without a retry limit. Missing evidence, unrelated failures and unsafe or unchanged repairs stop publication.
+
+If `main` advances, including during the push, the publisher dispatches another run with the checkpoint, not a new audit. Git rebases the proposal; only actual conflicts go to Copilot to reconcile both sides. Every revision or rebase needs fresh review and CI. There is no retry count limit for a moving `main`. Ambiguous conflicts, rewritten history, missing evidence of approval and unrelated push errors stop publication. Inspect the failed run and its candidate artifact before intervening. Never force-push.
 
 ### Model profiles
 
@@ -71,16 +86,16 @@ Inspect `artifacts/coverage/` for Cobertura XML and CRAP JSON, `artifacts/metric
 
 ## Parallel mutation runs
 
-`dotnet eng/quality.cs mutation` runs all measured components locally and checks the combined result. `dotnet eng/quality.cs mutation Core` still runs the whole component. CI runs `dotnet eng/quality.cs mutation-matrix` on the commit under test, including unpublished candidates. This lists numbered Core and Relay shards plus the whole native host (Linux in CI) and RelayProtocol. Reproduce one with `dotnet eng/quality.cs mutation Core-1`. Use separate checkouts for parallel runs: Stryker modifies the shared test build.
+CI runs `dotnet eng/quality.cs mutation-matrix` on the commit under test, including unpublished candidates. This lists numbered Core and Relay shards plus the whole native host (Linux in CI) and RelayProtocol. Each runs `dotnet eng/quality.cs mutation <target>` in a separate checkout because Stryker modifies the shared test build. An unnumbered component selects the entire component; omitting the target runs all components. Neither is a substitute for `mutation-scope.cs` during iteration.
 
 [MutationTarget.cs](../eng/MutationTarget.cs) partitions tracked C# files, not tests. Stage new files before reproducing a shard. Directory defaults and [file exceptions](../eng/mutation-shards.json) determine ownership. Matrix planning reports inactive exceptions and rejects empty shards. The controller retires overrides for deleted or renamed paths without requiring a timing plan and defers plans that depended on those paths. Stryker includes even filtered files in every report, so the gate checks the file inventory and verifies that each shard mutated only its assigned files. See [mutation rebalancing](#mutation-rebalancing) for how the assignments evolve.
 
-The `mutation` job downloads the original HTML and JSON reports from the same run into `artifacts/mutation/`. All jobs must succeed. `dotnet eng/quality.cs mutation-check --sharded` scores the entire configured matrix without rerunning Stryker. Omit `--sharded` for whole-component reports. The gate sums counts, not percentages. Timeouts count as detections but not as kills.
+The `mutation` job downloads the original HTML and JSON reports from the same run into `artifacts/mutation/`. All jobs must succeed. `dotnet eng/quality.cs mutation-check --sharded` scores the entire configured matrix without rerunning Stryker and writes per-file counts and gate failures to `score.json`. The gate sums counts, not percentages. Timeouts count as detections but not as kills.
 
 ## Changed-line mutation feedback
 
-After a full mutation run on the committed checkout, run `dotnet eng/mutation-feedback.cs <base-revision>` against the same unchanged sources. The default is the previous commit locally or the workflow comparison base in CI. The reporter checks the source snapshot before matching each surviving or uncovered mutant to the first added or modified line inside its span. Deletions have no destination line. The report covers the same components as Stryker, not Windows-only or WebAssembly-only code on Linux.
+CI runs `dotnet eng/mutation-feedback.cs --sharded` on the full reports and the same committed sources. Never feed partial or mixed reports to the gate or reporter. The reporter checks the source snapshot before matching each surviving or uncovered mutant to the first added or modified line inside its span. Deletions have no destination line. The report covers the same components as Stryker, not Windows-only or WebAssembly-only code on Linux.
 
-For CI reports use `dotnet eng/mutation-feedback.cs --sharded <base-revision>`. Review the first ten grouped locations in the log or GitHub annotations. `artifacts/mutation/changed-lines.json` in the `mutation` artifact contains all findings with source path, line, operator and Stryker ID. Look up each ID in the component or shard named by `report`. Add a behavioral assertion if the mutation represents a real missed case. Findings are advisory; they neither fail the build nor replace the full mutation gate.
+Review the first ten grouped locations in the log or GitHub annotations. `artifacts/mutation/changed-lines.json` in the `mutation` artifact contains all findings with source path, line, operator and Stryker ID. Look up each ID in the component or shard named by `report`. Add a behavioral assertion if the mutation represents a real missed case. Findings are advisory; they neither fail the build nor replace the full mutation gate.
 
 The conventions and gates adapt [AuthBridge's contributor guidelines](https://github.com/VasiliyNovikov/AuthBridge/blob/f2b94d2a5aec4db6fd622a4b134941e40273b319/AGENTS.md).

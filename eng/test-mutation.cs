@@ -3,6 +3,9 @@
 #:include Repository.cs
 #:include GitChanges.cs
 #:include FixtureFiles.cs
+#:include MutationShards.cs
+#:include MutationTarget.cs
+#:include MutationScore.cs
 using System.Diagnostics;
 using System.Text.Json;
 
@@ -11,7 +14,8 @@ var fixture = Directory.CreateTempSubdirectory("devtunnel-mutation-");
 try
 {
     var eng = fixture.CreateSubdirectory("eng");
-    foreach (var file in new[] { "Repository.cs", "GitChanges.cs", "MutationShards.cs", "MutationTarget.cs", "quality.cs" })
+    foreach (var file in new[] { "Repository.cs", "GitChanges.cs", "MutationShards.cs", "MutationTarget.cs",
+        "MutationScore.cs", "QualityTools.cs", "quality.cs", "mutation-scope.cs" })
         File.Copy(Path.Combine(Repository.Root, "eng", file), Path.Combine(eng.FullName, file));
     var layout = Path.Combine(eng.FullName, "mutation-shards.json");
     WriteLayout(coreCount: 4, relayCount: 2, []);
@@ -48,9 +52,19 @@ try
 
     var score = Check(success: true, "Count each shard alongside the two whole projects.", sharded: true);
     if (!score.Contains("11/11", StringComparison.Ordinal)) throw new InvalidDataException($"Unexpected shard totals: {score}");
+    var summary = Path.Combine(fixture.FullName, "artifacts", "mutation", MutationScore.FileName);
+    CheckScope(MutationScore.Load(summary));
+    Check(success: false, "An empty scope must not launch all components.", operation: "scope");
+    WriteReport("RelayProtocol", "Killed", "Survived", "Survived", "Survived");
+    Check(success: false, "A failed aggregate still needs a score for the repair.", sharded: true);
+    var rejection = MutationScore.Load(summary);
+    if (rejection.Total != (10, 13) || rejection.Failures.Count == 0)
+        throw new InvalidDataException("Rejected candidates need their actual counts and the reason for rejection.");
+    WriteReport("RelayProtocol", "Killed", "Timeout");
     core["Apps/New.cs"] = 1;
     WriteShard("Core", core, part: 1);
     Check(success: false, "Two reports must not both count the same file.", sharded: true);
+    if (File.Exists(summary)) throw new InvalidDataException("An incomplete run must not retain stale rejection evidence.");
     core["Apps/New.cs"] = 2;
     core["NewFolder/Extra.cs"] = 2;
     WriteShard("Core", core, part: 1);
@@ -153,18 +167,53 @@ try
 
     string Check(bool success, string message, bool sharded = false, string operation = "mutation-check")
     {
-        var command = new ProcessStartInfo("dotnet", [Path.Combine(eng.FullName, "quality.cs"), operation])
+        var command = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = fixture.FullName,
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
         command.Environment.Remove("GITHUB_OUTPUT");
+        if (operation == "scope") command.ArgumentList.Add(Path.Combine(eng.FullName, "mutation-scope.cs"));
+        else
+        {
+            command.ArgumentList.Add(Path.Combine(eng.FullName, "quality.cs"));
+            command.ArgumentList.Add(operation);
+        }
         if (sharded) command.ArgumentList.Add("--sharded");
         var result = Process.RunAndCaptureText(command);
-        if ((result.ExitStatus.ExitCode == 0) != success)
+        if ((result.ExitStatus.ExitCode == 0) != success || (operation == "scope" && result.ExitStatus.ExitCode != 2))
             throw new InvalidDataException($"{message} {result.StandardOutput}{result.StandardError}");
         return result.StandardOutput;
     }
 }
 finally { FixtureFiles.DeleteGitFixture(fixture); }
+
+static void CheckScope(MutationScore previous)
+{
+    const string modified = "DevTunnelSvc/Core/New.cs";
+    const string added = "DevTunnelSvc/Relay/Browser/Added.cs";
+    var sources = previous.Files.Keys.ToHashSet(StringComparer.Ordinal);
+    sources.Remove("DevTunnelSvc/Relay/View.cs");
+    sources.Add(added);
+    var targets = MutationTarget.Scope([modified, modified.Replace('/', '\\'), added], sources);
+    if (targets.Length != 2 || !targets.Single(t => t.Component == "Core").Filters().SequenceEqual(["New.cs"]) ||
+        !targets.Single(t => t.Component == "Relay").Filters().SequenceEqual(["Browser/Added.cs"]) ||
+        targets.Any(t => t.Report == Repository.MutationReport(t.Component)))
+        throw new InvalidDataException("Filter only affected files and keep partial reports separate from the gate.");
+    try
+    {
+        MutationTarget.Scope([modified, "DevTunnelSvc.Tests/Example.cs"], sources);
+        throw new InvalidDataException("Reject an invalid scope rather than silently dropping a file.");
+    }
+    catch (ArgumentException) { }
+
+    var measured = new MutationScore(Repository.NativeHost, [], []);
+    measured.Add(modified, JsonElement.Parse("""{"mutants":[{"status":"Killed"},{"status":"Timeout"},{"status":"NoCoverage"},{"status":"Survived"}]}"""));
+    measured.Add(added, JsonElement.Parse("""{"mutants":[{"status":"Killed"}]}"""));
+    if (measured.Estimate(previous, sources) != (12, 14) || previous.Total != (11, 11))
+        throw new InvalidDataException("Replace counts for measured files, drop deletions and leave the reference unchanged.");
+    sources.Add("DevTunnelSvc/Core/Unmeasured.cs");
+    if (measured.Estimate(previous, sources) != null)
+        throw new InvalidDataException("Do not extrapolate over a source missing from both runs.");
+}

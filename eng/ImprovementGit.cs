@@ -12,7 +12,8 @@ internal sealed class ImprovementGit(string root)
     internal bool SameMutationLayout(string first, string second)
     {
         if (Git("diff", "--name-only", first, second, "--", MutationShards.FileName, "eng/MutationShards.cs", "eng/MutationTarget.cs",
-            "eng/quality.cs", "DevTunnelSvc.Tests/stryker-config.json", "dotnet-tools.json", ".github/workflows/ci.yml").Length != 0)
+            "eng/quality.cs", "eng/QualityTools.cs", "eng/MutationScore.cs", "DevTunnelSvc.Tests/stryker-config.json",
+            "dotnet-tools.json", ".github/workflows/ci.yml").Length != 0)
             return false;
 
         // File paths determine ownership. Count renames as a removal and addition, but allow content edits.
