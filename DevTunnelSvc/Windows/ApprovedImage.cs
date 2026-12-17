@@ -137,14 +137,18 @@ internal sealed class WindowsAppReview(string directory, CredentialProtection cr
         {
             var digest = server is null ? await images.PinAsync(offer.App!, ct) : await images.PinAsync(server, ct);
             var grant = await AuthorizeAsync(offer, previous, digest, ct);
-            var keys = offer.ApprovedKeys();
-            var access = new AppAccess(directory, credentials, () => keys);
-            var endpoint = server is null
-                ? new AppEndpoint(offer.App!, access, () => ApprovedEnvironment.Create(directory))
-                : new AppEndpoint(server, access, ServerEnvironment);
-            return new(grant, endpoint, images);
+            return new(grant, CreateEndpoint(offer, server), images);
         }
         catch { images.Dispose(); throw; }
+    }
+
+    private AppEndpoint CreateEndpoint(AppOffer offer, SshPrograms? server)
+    {
+        var keys = offer.ApprovedKeys();
+        var access = new AppAccess(directory, credentials, () => keys);
+        return server is null
+            ? new AppEndpoint(offer.App!, access, () => ApprovedEnvironment.Create(directory))
+            : new AppEndpoint(server, access, ServerEnvironment);
     }
 
     private IDictionary<string, string> ServerEnvironment()
