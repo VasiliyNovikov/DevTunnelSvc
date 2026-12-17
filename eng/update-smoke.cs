@@ -8,37 +8,49 @@ using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 
 if (Environment.GetEnvironmentVariable("DEVTUNNELSVC_MANAGED_FIXTURE") is { } feed)
-{
-    using var offline = new HttpClient(new OfflineRelease(feed));
-    if (args is ["__managed-scm", var owner])
-        return ManagedServiceHost.Dispatch(ManagedInstance.ForService(owner), offline, WindowsPlatform.UserProtection, OfflineRelay.Create);
-    if (args is ["smoke-login"] or ["smoke-pid"])
-    {
-        var reg = WindowsServiceRegistration.Require();
-        var platform = new WindowsPlatform(() => reg, _ => throw new InvalidOperationException("Unexpected launch."));
-        Console.WriteLine(args[0] == "smoke-login" ? await OfflineRelay.RegisterAsync(platform) :
-            await platform.SendAsync(new("service-pid"), CancellationToken.None));
-        return 0;
-    }
-    if (args is ["smoke-isolation", var credential])
-    {
-        var scope = WindowsServiceRegistration.Require().Instance!;
-        static void Denied(Func<FileStream> open)
-        {
-            try { using var file = open(); }
-            catch (UnauthorizedAccessException) { return; }
-            throw new InvalidOperationException("Unexpected access to the private service installation.");
-        }
-        Denied(() => File.OpenWrite(scope.Image));
-        Denied(() => File.OpenRead(Path.Combine(scope.State, "auth", Path.GetFileName(credential))));
-        return 0;
-    }
-    return await new WindowsEntry(offline, WindowsServiceRegistration.Find).RunAsync(args);
-}
+    return await ManagedSmoke.RunAsync(feed, args);
+
 var state = Environment.GetEnvironmentVariable("DEVTUNNELSVC_SMOKE_STATE") ?? throw new InvalidOperationException("Missing isolated state directory.");
+if (args is ["smoke-app-environment"])
+{
+    Console.WriteLine(ApprovedEnvironment.Create(state)["ProgramData"]);
+    return 0;
+}
 using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 using var http = new HttpClient(new OfflineRelease(state));
 return await new SmokeService(state, http, OfflineRelay.Create, limit.Token).RunAsync(args);
+
+internal static class ManagedSmoke
+{
+    internal static async Task<int> RunAsync(string feed, string[] args)
+    {
+        using var offline = new HttpClient(new OfflineRelease(feed));
+        if (args is ["__managed-scm", var owner])
+            return ManagedServiceHost.Dispatch(ManagedInstance.ForService(owner), offline, WindowsPlatform.UserProtection, OfflineRelay.Create);
+        if (args is ["smoke-login"] or ["smoke-pid"])
+        {
+            var reg = WindowsServiceRegistration.Require();
+            var platform = new WindowsPlatform(() => reg, _ => throw new InvalidOperationException("Unexpected launch."));
+            Console.WriteLine(args[0] == "smoke-login" ? await OfflineRelay.RegisterAsync(platform) :
+                await platform.SendAsync(new("service-pid"), CancellationToken.None));
+            return 0;
+        }
+        if (args is ["smoke-isolation", var credential])
+        {
+            var scope = WindowsServiceRegistration.Require().Instance!;
+            static void Denied(Func<FileStream> open)
+            {
+                try { using var file = open(); }
+                catch (UnauthorizedAccessException) { return; }
+                throw new InvalidOperationException("Unexpected access to the private service installation.");
+            }
+            Denied(() => File.OpenWrite(scope.Image));
+            Denied(() => File.OpenRead(Path.Combine(scope.State, "auth", Path.GetFileName(credential))));
+            return 0;
+        }
+        return await new WindowsEntry(offline, WindowsServiceRegistration.Find).RunAsync(args);
+    }
+}
 
 internal sealed class SmokeService(string state, HttpClient http, Func<HttpClient> createRelay, CancellationToken token)
 {

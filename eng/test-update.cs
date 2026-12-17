@@ -25,6 +25,8 @@ try
     // Embed symbols only in the replacement so the bundles differ in layout, not just version.
     var oldImage = Publish(fixture, rid, work.CreateSubdirectory("v1"), "1.0.0", "portable");
     var newImage = Publish(fixture, rid, work.CreateSubdirectory("v2"), "2.0.0", "embedded");
+    var helper = new FixtureCli(newImage, work.CreateSubdirectory("helper").FullName, Path.Combine(work.FullName, "bundles"));
+    helper.CheckApprovedEnvironment();
     var archive = Path.Combine(work.FullName, "payload.zip");
     using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
         zip.CreateEntryFromFile(newImage, "devtunnelsvc.exe");
@@ -206,6 +208,20 @@ internal enum Scenario { Success, BadDigest, StartFailure, Automatic, Tray, Tray
 
 internal sealed class FixtureCli(string image, string state, string bundles)
 {
+    internal void CheckApprovedEnvironment()
+    {
+        // A replacement can inherit the original bootstrap's minimal environment, without SystemDrive.
+        var start = new ProcessStartInfo(image, ["smoke-app-environment"]);
+        start.Environment.Clear();
+        start.Environment["SystemRoot"] = start.Environment["windir"] = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        start.Environment["PATH"] = Environment.SystemDirectory;
+        start.Environment["TEMP"] = start.Environment["TMP"] = state;
+        var actual = Invoke(start, null, []);
+        var expected = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        if (!Path.IsPathFullyQualified(actual) || !string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The approved terminal did not receive the system ProgramData directory.");
+    }
+
     internal string Run(string[] args, params int[] expectedExitCodes) => WithInput(args, null, expectedExitCodes);
 
     internal string WithInput(string[] args, string? input, params int[] expectedExitCodes) => Invoke(new(image, args), input, expectedExitCodes);
