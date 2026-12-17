@@ -8,7 +8,8 @@ using DevTunnelSvc.Updates;
 namespace DevTunnelSvc.Platform;
 
 internal sealed record TrayDialogContent(string Title, string Text, bool Scrollable = false);
-internal delegate Task TrayMappingChange(Request request, Action<LocalStatus> refresh, CancellationToken closed);
+internal delegate Task TrayOperation(Func<Request, Task<string>> send, CancellationToken ct);
+internal delegate Task<bool> TrayChange(TrayOperation? operation, Func<LocalStatus, TrayStatusTarget?> refresh, CancellationToken closed);
 
 internal readonly record struct TrayUpdateTarget(int ServicePid, int? TrayPid)
 {
@@ -21,17 +22,18 @@ internal readonly record struct TrayUpdateTarget(int ServicePid, int? TrayPid)
 }
 
 internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries queries, Func<string, Process> launchUpdate,
-    Func<LocalStatus, TrayMappingChange, TrayStatusTarget> openManage, Action<TrayDialogContent> show, Action notifyUpToDate, Action<string> writeEvent) : IDisposable
+    Func<LocalStatus, TrayChange, TrayStatusTarget> openManage, Action<TrayDialogContent> show, Action notifyUpToDate, Action<string> writeEvent) : IDisposable
 {
     internal const string UpdateWorker = "__tray-update";
     internal enum Command { Manage, About, Exit }
+    private readonly TrayStatusReader status = new(pipeName, queries.ListTunnels, writeEvent);
     private Process? updater;
     internal bool Updating => updater is { HasExited: false };
     internal string? AvailableTag => queries.Releases.AvailableTag;
     internal bool AutoUpdateEnabled => queries.AutoUpdateEnabled();
     internal Task PendingManage { get; private set; } = Task.CompletedTask;
-    internal Task PendingMappingChange { get; private set; } = Task.CompletedTask;
-    internal bool CanOpenManage => PendingManage.IsCompleted && PendingMappingChange.IsCompleted;
+    internal Task<bool> PendingChange { get; private set; } = Task.FromResult(true);
+    internal bool CanOpenManage => PendingManage.IsCompleted && PendingChange.IsCompleted;
     internal Task PendingConfiguration { get; private set; } = Task.CompletedTask;
     internal Task PendingUpdate { get; private set; } = Task.CompletedTask;
     internal bool NeedsRefresh => queries.Refresh is not null;
@@ -47,7 +49,7 @@ internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries qu
     {
         if (ct.IsCancellationRequested) return Task.CompletedTask;
         if (command != Command.Manage) return ExecuteAsync(command, ct);
-        if (!PendingMappingChange.IsCompleted) return PendingMappingChange;
+        if (!PendingChange.IsCompleted) return PendingChange;
         if (PendingManage.IsCompleted) PendingManage = ExecuteAsync(command, ct);
         return PendingManage;
     }
@@ -75,8 +77,8 @@ internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries qu
         switch (command)
         {
             case Command.Manage:
-                await new TrayStatusReader(pipeName, queries.ListTunnels, writeEvent).ShowAsync(
-                    local => openManage(local, (request, refresh, closed) => SubmitMappingChange(request, refresh, closed, ct)), ct);
+                await status.ShowAsync(local => openManage(local,
+                    (operation, refresh, closed) => SubmitChange(operation, refresh, closed, ct)), ct);
                 break;
             case Command.About:
                 show(new("About DevTunnelSvc", $"DevTunnelSvc {CliApplication.Version}\r\n\r\nHosts and forwards TCP ports through the DevTunnelSvc WebSocket relay."));
@@ -87,23 +89,25 @@ internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries qu
         }
     }, ct);
 
-    private Task SubmitMappingChange(Request request, Action<LocalStatus> refresh, CancellationToken closed, CancellationToken ct)
+    private Task<bool> SubmitChange(TrayOperation? operation, Func<LocalStatus, TrayStatusTarget?> refresh, CancellationToken closed, CancellationToken ct)
     {
-        if (PendingMappingChange.IsCompleted) PendingMappingChange = ChangeMappingAsync(request, refresh, closed, ct);
-        return PendingMappingChange;
+        if (PendingChange.IsCompleted) PendingChange = ChangeAsync(operation, refresh, closed, ct);
+        return PendingChange;
     }
 
-    private async Task ChangeMappingAsync(Request request, Action<LocalStatus> refresh, CancellationToken closed, CancellationToken ct)
+    private async Task<bool> ChangeAsync(TrayOperation? operation, Func<LocalStatus, TrayStatusTarget?> refresh, CancellationToken closed, CancellationToken ct)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(closed, ct);
         var token = lifetime.Token;
-        await WithFeedbackAsync(async () =>
+        return await WithFeedbackAsync(async () =>
         {
             token.ThrowIfCancellationRequested();
-            await Control.SendAsync(request, pipeName, token);
+            if (operation is not null) await operation(request => Control.SendAsync(request, pipeName, token), token);
             var local = await TrayStatusReader.ReadLocalAsync(pipeName, token);
             token.ThrowIfCancellationRequested();
-            refresh(local);
+            // Local actions must stay available even when another relay is slow or offline.
+            if (refresh(local) is { } view)
+                PendingManage = Task.WhenAll(PendingManage, status.ListAsync(local, view, ct));
         }, token);
     }
 
@@ -119,7 +123,7 @@ internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries qu
         return false;
     }
 
-    private static bool IsMenuFailure(Exception ex) => ex is Win32Exception or IOException or HttpRequestException or
+    private static bool IsMenuFailure(Exception ex) => ex is Win32Exception or IOException or HttpRequestException or ArgumentException or
         InvalidOperationException or InvalidDataException or JsonException or UnauthorizedAccessException or OperationCanceledException;
 
     private async Task CheckOrUpdateAsync(string? selectedTag, CancellationToken ct)

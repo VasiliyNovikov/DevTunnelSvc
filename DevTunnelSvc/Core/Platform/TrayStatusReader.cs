@@ -7,11 +7,19 @@ internal sealed record TrayStatusTarget(Action<IReadOnlyList<TunnelSummary>, str
 
 internal sealed class TrayStatusReader(ControlPipe pipeName, Func<CancellationToken, Task<TunnelListing>> listTunnels, Action<string> writeEvent)
 {
+    private long revision;
+
     internal async Task ShowAsync(Func<LocalStatus, TrayStatusTarget> open, CancellationToken ct)
     {
         var local = await ReadLocalAsync(pipeName, ct);
         ct.ThrowIfCancellationRequested();
-        var view = open(local);
+        await ListAsync(local, open(local), ct);
+    }
+
+    internal async Task ListAsync(LocalStatus local, TrayStatusTarget view, CancellationToken ct)
+    {
+        // A publish or removal can finish while an older catalog is still in flight.
+        var current = ++revision;
         if (!local.CanList) return;
 
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, view.Closed);
@@ -25,13 +33,13 @@ internal sealed class TrayStatusReader(ControlPipe pipeName, Func<CancellationTo
         }
         catch (Exception ex)
         {
-            if (lifetime.IsCancellationRequested) return;
+            if (lifetime.IsCancellationRequested || current != revision) return;
             writeEvent($"Tray tunnel list failed: {AppLog.ErrorCode(ex)}");
             var reason = ex is OperationCanceledException ? "The request timed out." : ControlServer.ErrorMessage(ex);
             view.SetTunnels([], $"Could not list tunnels: {reason}");
             return;
         }
-        if (!lifetime.IsCancellationRequested) view.SetTunnels(listing.Tunnels, listing.Error);
+        if (!lifetime.IsCancellationRequested && current == revision) view.SetTunnels(listing.Tunnels, listing.Error);
     }
 
     internal static async Task<LocalStatus> ReadLocalAsync(ControlPipe pipeName, CancellationToken ct)

@@ -15,7 +15,7 @@ public sealed class TrayMenuTests
         _ => throw new AssertFailedException("Unexpected tunnel list."));
 
     private static TrayMenu Menu(string pipe, Action exit, Action<TrayDialogContent> show, Action<string> log, TrayQueries? queries = null,
-        Func<LocalStatus, TrayMappingChange, TrayStatusTarget>? open = null, Func<string, Process>? launch = null, Action? notify = null) =>
+        Func<LocalStatus, TrayChange, TrayStatusTarget>? open = null, Func<string, Process>? launch = null, Action? notify = null) =>
         new(pipe, exit, queries ?? NoQueries, launch ?? (_ => throw new AssertFailedException("Unexpected updater.")),
             open ?? ((_, _) => throw new AssertFailedException("Unexpected Manage window.")), show, notify ?? UnexpectedToast, log);
 
@@ -92,7 +92,7 @@ public sealed class TrayMenuTests
     }
 
     private TrayMenu ManageMenu(TestPipe pipe, Func<CancellationToken, Task<IReadOnlyList<TunnelSummary>>> list,
-        Func<LocalStatus, TrayMappingChange, TrayStatusTarget> open) =>
+        Func<LocalStatus, TrayChange, TrayStatusTarget> open) =>
         Menu(pipe.Name, () => Assert.Fail("Unexpected tray exit."), dialogs.Add, _ => { }, NoQueries with { ListTunnels = async ct => new(await list(ct)) }, open);
 
     [TestMethod]
@@ -212,7 +212,7 @@ public sealed class TrayMenuTests
     {
         using var pipe = new TestPipe(10);
         using var server = pipe.Listen();
-        TrayMappingChange? connect = null;
+        TrayChange? connect = null;
         var tunnel = new TunnelSummary("lab/sample", 1, 0, null, [443]);
         using var menu = ManageMenu(pipe, _ => Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (_, submit) =>
         {
@@ -235,7 +235,7 @@ public sealed class TrayMenuTests
         Assert.IsNotNull(connect);
         var request = new Request("connect", tunnel.Tunnel, 443, 5443);
         List<LocalStatus> refreshed = [];
-        Task Submit(CancellationToken closed) => connect(request, refreshed.Add, closed);
+        Task Submit(CancellationToken closed) => connect((send, _) => send(request), local => { refreshed.Add(local); return null; }, closed);
         var attempt = Submit(CancellationToken.None);
         Assert.AreSame(attempt, Submit(CancellationToken.None));
         Assert.AreSame(attempt, ClickManage(menu, pipe.Token), "Don't start a competing status query while connecting.");
@@ -258,6 +258,53 @@ public sealed class TrayMenuTests
         await pending.WaitAsync(pipe.Token);
         Assert.HasCount(1, refreshed);
         Assert.HasCount(1, dialogs);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task PublishingWhileTheCatalogLoadsDoesNotWaitForOrDisplayTheStaleList(bool staleError)
+    {
+        using var pipe = new TestPipe(10);
+        var loading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stale = new TaskCompletionSource<IReadOnlyList<TunnelSummary>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var published = new TaskCompletionSource<TunnelSummary>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var host = new Request("host", "relay/lab/new", 8080, 3000);
+        var tunnel = new TunnelSummary("lab/new", 1, 0, null, [8080]);
+        var changes = new List<Request>();
+        var serving = ControlServer.RunAsync(pipe.Name, (request, _) =>
+        {
+            if (request.Command != LocalStatus.Command) changes.Add(request);
+            return Task.FromResult("""{"SignedIn":true,"Mappings":[]}""");
+        }, TextWriter.Null, _ => { }, pipe.Token);
+        var staleResults = 0;
+        TrayChange? apply = null;
+        using var menu = ManageMenu(pipe, token => loading.TrySetResult() ? stale.Task.WaitAsync(token)
+            : Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (_, submit) =>
+        {
+            apply = submit;
+            return new((_, _) => staleResults++, pipe.Token);
+        });
+        try
+        {
+            var first = ClickManage(menu, pipe.Token);
+            await loading.Task.WaitAsync(pipe.Token);
+            Assert.IsNotNull(apply);
+            Assert.IsTrue(await apply((send, _) => send(host), local =>
+            {
+                Assert.IsEmpty(local.Servers, "A service without the new status fields must still be readable.");
+                return new((rows, _) => published.SetResult(rows.Single()), pipe.Token);
+            }, pipe.Token));
+            Assert.IsFalse(first.IsCompleted);
+            Assert.AreSame(tunnel, await published.Task.WaitAsync(pipe.Token));
+            Assert.AreEqual(host, changes.Single());
+            if (staleError) stale.SetException(new IOException("Old catalog failed."));
+            else stale.SetResult([]);
+            await menu.PendingManage.WaitAsync(pipe.Token);
+            Assert.AreEqual(0, staleResults);
+            Assert.IsEmpty(dialogs);
+        }
+        finally { await pipe.StopAsync(serving); }
     }
 
     [TestMethod]

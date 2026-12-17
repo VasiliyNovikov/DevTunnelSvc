@@ -109,7 +109,7 @@ internal static class SmokeTray
             {
                 File.AppendAllText(Path.Combine(state, "toasts"), $"{Environment.ProcessId}|{title}|{text}\n");
                 return true;
-            }, (_, _, _) => { });
+            }, (_, _) => throw new InvalidOperationException("Unexpected sign-in."), (_, _, _) => { });
 
     internal static Command Command(HttpClient http, Func<UpdateInstallation> installation, string state) =>
         TrayUpdateUI.Command((pid, selected, worker, trayPid, ct) => TrayApplication.RunAsync(() =>

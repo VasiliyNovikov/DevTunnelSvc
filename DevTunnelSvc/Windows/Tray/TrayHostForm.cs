@@ -1,0 +1,84 @@
+using System.CommandLine.Parsing;
+using DevTunnelSvc.Apps;
+using DevTunnelSvc.Service;
+using DevTunnelSvc.Tunnels;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+
+namespace DevTunnelSvc.Platform;
+
+internal sealed class TrayHostForm
+{
+    private readonly SelectorBarItem port = Mode("Port", "\uE839"), app = Mode("App", "\uE71D"), ssh = Mode("SSH", "\uE756");
+    private readonly TextBlock hint = TrayEditor.Hint("");
+    private readonly ComboBox server;
+    private readonly TextBox tunnel = TrayEditor.TunnelName();
+    private readonly TextBox published = TrayEditor.Port("TunnelPort", "Tunnel port");
+    private readonly TextBox local = TrayEditor.Port("LocalPort", "Local target port");
+    private readonly TextBox executable = new() { Name = "Executable", Header = "Executable", PlaceholderText = @"C:\Tools\monitor.exe" };
+    private readonly TextBox arguments = new() { Name = "Arguments", Header = "Arguments (optional)", PlaceholderText = "Use double quotes around spaces" };
+    internal TrayEditor Editor { get; }
+
+    internal TrayHostForm(string[] servers, bool allowApps, TunnelKey? existing)
+    {
+        server = TrayEditor.ServerPicker(servers);
+        if (existing is not null)
+        {
+            server.SelectedItem = existing.Server;
+            tunnel.Text = existing.Id;
+        }
+        app.IsEnabled = ssh.IsEnabled = allowApps;
+        var selector = new SelectorBar { Name = "HostType", Items = { port, app, ssh }, SelectedItem = port };
+        AutomationProperties.SetName(selector, "Host type");
+        local.PlaceholderText = "Same as tunnel port";
+        var ports = new Grid { ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition() }, Children = { published, local } };
+        Grid.SetColumn(local, 1);
+        Editor = new("New host", "Start host", HostRequest, selector, hint, server, tunnel, ports, executable, arguments);
+        selector.SelectionChanged += (_, _) => SelectMode();
+        foreach (var box in new[] { tunnel, published, local, executable })
+            box.TextChanging += (_, _) => CheckInput();
+        SelectMode();
+    }
+
+    private static SelectorBarItem Mode(string text, string glyph) => new() { Text = text, Icon = new FontIcon { Glyph = glyph } };
+
+    private void SelectMode()
+    {
+        executable.Visibility = arguments.Visibility = app.IsSelected ? Visibility.Visible : Visibility.Collapsed;
+        local.Header = port.IsSelected ? "Local target port" : "Local SSH port";
+        hint.Text = HostHint();
+        CheckInput();
+    }
+
+    private string HostHint()
+    {
+        if (!app.IsEnabled) return "Forward to a local TCP port. App and SSH hosting require the per-user service.";
+        if (app.IsSelected) return @"Each key in .ssh\authorized_keys can run this app as you. Arguments are saved; don't include secrets.";
+        if (ssh.IsSelected) return @"Every accepted key in .ssh\authorized_keys grants full shell, command and file access as you.";
+        return "Forward traffic to a local TCP port. Enter a new or existing tunnel name.";
+    }
+
+    private void CheckInput() => Editor.Dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(tunnel.Text) &&
+        TrayEditor.ValidPort(published) && (local.Text.Length == 0 || TrayEditor.ValidPort(local)) && HasProgram();
+
+    private bool HasProgram() => !app.IsSelected || !string.IsNullOrWhiteSpace(executable.Text);
+
+    private Request HostRequest()
+    {
+        var key = TunnelKey.Relay(TrayEditor.SelectedServer(server), tunnel.Text.Trim());
+        var tunnelPort = TrayEditor.ReadPort(published);
+        var localPort = local.Text.Length == 0 ? tunnelPort : TrayEditor.ReadPort(local);
+        var map = Configure(new(Host: true, key, TunnelPort: tunnelPort, LocalPort: localPort));
+        return new(map.Kind, Service.Control.TunnelId(key), tunnelPort, localPort) { App = map.App };
+    }
+
+    private Mapping Configure(Mapping map)
+    {
+        if (port.IsSelected) return map;
+        if (ssh.IsSelected && ssh.IsEnabled) return map.WithSshServer();
+        if (app.IsSelected && app.IsEnabled)
+            return map.WithApp(HostedApp.FromCli([executable.Text.Trim(), .. CommandLineParser.SplitCommandLine(arguments.Text)]));
+        throw new ArgumentException("Select an available host type.");
+    }
+}

@@ -37,6 +37,8 @@ public sealed partial class ServiceTests
         }
         await using var restored = CreateService(backend);
         await WaitForStateAsync(restored, "host:lab/blue-tunnel:8080  Connected", ct);
+        var status = LocalStatus.Parse(await restored.ExecuteAsync(new(LocalStatus.Command), ct));
+        Assert.AreEqual("host-ssh", status.Mappings.Single().Kind);
         using var ssh = await LoginAsync(target.Port, target.Identity, target.Hosts, ct);
         var command = OperatingSystem.IsWindows()
             ? """powershell.exe -NoProfile -NonInteractive -Command "[Console]::OpenStandardInput().CopyTo([Console]::OpenStandardOutput()); [Console]::Error.Write('diagnostic'); exit 17" """

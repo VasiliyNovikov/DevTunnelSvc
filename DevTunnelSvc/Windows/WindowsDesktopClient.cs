@@ -51,7 +51,8 @@ internal static class WindowsDesktopClient
         var remote = new DesktopQueries(instance.Pipe);
         using var icon = new TrayIcon(instance.Pipe, log.Write, remote.Queries, ex => stopped.TrySetResult(ex), "DevTunnelSvc",
             tag => TrayMenu.StartWorker(registration.Worker, remote.ServicePid, tag, Process.Start, Environment.ProcessId),
-            (area, title, _) => ShellIconData.TryShowToast(area, title, "The tunnel service is already up to date."), (area, _, _) => area.Show());
+            (area, title, _) => ShellIconData.TryShowToast(area, title, "The tunnel service is already up to date."),
+            WindowsPlatform.SignInFromTrayAsync, (area, _, _) => area.Show());
         ready.Set();
         using var monitor = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var refresh = WatchVersionAsync(registration, log, monitor.Token);

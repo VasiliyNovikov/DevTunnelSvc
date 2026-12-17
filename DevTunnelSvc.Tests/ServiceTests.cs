@@ -639,6 +639,8 @@ public sealed partial class ServiceTests : IAsyncDisposable
         Assert.Contains("login --server other", partial.Error!);
         Assert.AreEqual("lab/web", partial.Tunnels.Single().Tunnel);
         await service.ExecuteAsync(new("server-default", Server: "other"), relay.Token);
+        var local = LocalStatus.Parse(await service.ExecuteAsync(new(LocalStatus.Command), relay.Token));
+        CollectionAssert.AreEqual(new LocalServerStatus[] { new("other", false), new("lab", true) }, local.Servers);
         Assert.Contains("login --server other", (await List()).Error);
         var result = await Cli.CaptureAsync(["list", "--server", "lab"], service.ExecuteAsync);
         Assert.AreEqual(0, result.Code);

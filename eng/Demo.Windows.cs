@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
@@ -10,6 +11,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using static DemoUI;
 
 if (args is ["--update-demo", var version, var outcome])
     return await TrayApplication.RunAsync(() => DemoUpdate.ShowUpdate(version, outcome));
@@ -20,22 +23,18 @@ return await new DemoState(args is ["--scenario", var scenario] ? scenario : "no
 
 internal sealed class DemoState(string scenario)
 {
-    internal const string Web = "demo/atlas-web";
-    private const string Api = "demo/demo-api", Tools = "demo/lab-tools";
     private readonly string pipe = $"DevTunnelSvc-demo-{Guid.NewGuid():N}";
-    private readonly List<LocalMappingStatus> mappings = [new(true, Web, 8080, 3000, "Connected"), new(false, Api, 443, 5443, "Connected"),
-        new(false, Tools, 22, 8422, "Restoring")];
-    private static readonly TunnelSummary[] Cloud = [Tunnel(Web, 2, 443, 8080), Tunnel(Api, 1, 443, 8443), Tunnel(Tools, 0, 22, 3000)];
+    private readonly DemoCatalog catalog = new(empty: scenario == "signed-out");
     private volatile bool autoUpdate;
 
-    private static TunnelSummary Tunnel(string name, ulong clients, params int[] ports) =>
-        new(name, 1, clients, new DateTime(2027, 3, 15, 14, 30, 0, DateTimeKind.Utc), ports);
+    private TrayQueries LocalQueries() => new(() => autoUpdate,
+        new ReleaseDiscovery(_ => Task.FromResult<ReleaseInfo?>(scenario == "current" ? null : new("v99.0.0", []))),
+        _ => scenario == "offline" ? throw new IOException("Demo cloud is offline.") : Task.FromResult(catalog.List()));
 
     internal async Task<int> RunAsync(string[] args)
     {
         using var lifetime = new CancellationTokenSource();
-        var local = new TrayQueries(() => autoUpdate, new ReleaseDiscovery(_ => Task.FromResult<ReleaseInfo?>(scenario == "current" ? null : new("v99.0.0", []))),
-            _ => scenario == "offline" ? throw new IOException("Demo cloud is offline.") : Task.FromResult(new TunnelListing(Cloud)));
+        var local = LocalQueries();
         var controls = ControlServer.RunAsync(pipe, Dispatch, TextWriter.Null, _ => { }, lifetime.Token);
         var server = DesktopQueries.ServeAsync(pipe, local, controls, TextWriter.Null, _ => { }, lifetime);
         var firstReply = args is ["--test"] ? new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) : null;
@@ -44,7 +43,8 @@ internal sealed class DemoState(string scenario)
         {
             var queries = await MenuQueriesAsync(firstReply, local.Releases, lifetime.Token);
             using var tray = new DevTunnelSvc.Platform.TrayIcon(pipe, Console.WriteLine, queries, stopped.SetResult,
-                "DevTunnelSvc Demo", StartUpdate, ShellIconData.TryShowToast, (icon, actions, windows) =>
+                "DevTunnelSvc Demo", StartUpdate, ShellIconData.TryShowToast, (_, _) => Task.FromResult(new DevTunnelSvc.Auth.GitHubCredential("demo-only")),
+                (icon, actions, windows) =>
                 {
                     if (args is not ["--test"]) icon.Show();
                     DispatcherQueue.GetForCurrentThread().TryEnqueue(async () =>
@@ -77,33 +77,114 @@ internal sealed class DemoState(string scenario)
         ct.ThrowIfCancellationRequested();
         switch (request.Command)
         {
-            case LocalStatus.Command:
-                var signedIn = scenario != "signed-out";
-                return Task.FromResult(JsonSerializer.Serialize(new LocalStatus(signedIn, signedIn ? [.. mappings] : []), StatusJson.Default.LocalStatus));
             case AutoUpdateConsent.Status: break;
             case AutoUpdateConsent.Enable: autoUpdate = true; break;
             case AutoUpdateConsent.Disable: autoUpdate = false; break;
-            default: return Task.FromResult(ChangeMapping(request));
+            default: return Task.FromResult(catalog.Execute(request));
         }
         return Task.FromResult(autoUpdate ? AutoUpdateConsent.Enabled : AutoUpdateConsent.Disabled);
-    }
-
-    private string ChangeMapping(Request request)
-    {
-        if (request.Command == "connect")
-        {
-            if (mappings.Any(m => m.LocalPort == request.LocalPort)) throw new InvalidOperationException("Demo: local port is already in use.");
-            mappings.Add(new(false, request.Tunnel!, request.TunnelPort, request.LocalPort, "Connected"));
-            return "Demo connection added.";
-        }
-        if (request.Command == "disconnect-tunnel-port" && mappings.RemoveAll(m => !m.Host && m.Name == request.Tunnel) == 1)
-            return "Demo connection removed.";
-        throw new InvalidOperationException("Not a demo mapping operation.");
     }
 
     private Process StartUpdate(string tag) => Process.Start(new ProcessStartInfo(Environment.ProcessPath!, new[] { "--update-demo", tag, scenario })
     { CreateNoWindow = true }) ?? throw new InvalidOperationException("Demo updater did not start.");
 
+}
+
+internal sealed class DemoCatalog(bool empty)
+{
+    internal const string Web = "demo/atlas-web";
+    private const string Api = "demo/demo-api", Tools = "demo/lab-tools";
+    private readonly Dictionary<string, (string Origin, bool SignedIn)> servers = empty ? [] : new() { ["demo"] = ("https://demo.invalid/", true) };
+    private readonly List<LocalMappingStatus> mappings = empty ? [] : [new(true, Web, 8080, 3000, "Connected"),
+        new(false, Api, 443, 5443, "Connected"), new(false, Tools, 22, 8422, "Restoring")];
+    // The desktop query pipe reads a snapshot independently of the serialized control pipe.
+    private volatile TunnelSummary[] cloud = empty ? [] : [Tunnel(Web, 2, 8080), Tunnel(Api, 1, 443, 8443),
+        Tunnel(Tools, 0, 22, 3000), Tunnel("demo/sandbox", 0)];
+
+    private static TunnelSummary Tunnel(string name, ulong clients, params int[] ports) => ports.Length == 0
+        ? new(name, 0, 0, new DateTime(2027, 3, 15, 14, 30, 0, DateTimeKind.Utc), [])
+        : new(name, 1, clients, null, ports);
+
+    internal TunnelListing List() => new(cloud);
+
+    internal string Execute(Request request) => request.Command switch
+    {
+        LocalStatus.Command => Status(),
+        "relay-add" => Add(request),
+        "relay-origin" => servers[request.Server!].Origin,
+        "relay-login" => SignIn(request),
+        "relay-create" => Create(request),
+        "connect" or "host" or "host-app" or "host-ssh" => Open(request.OpenMapping()),
+        "unhost" or "disconnect-tunnel-port" => Remove(request),
+        _ => throw new InvalidOperationException("Not a demo operation.")
+    };
+
+    private string Status()
+    {
+        var local = new LocalStatus(servers.Values.Any(s => s.SignedIn), [.. mappings], servers.Count != 0)
+        {
+            Servers = [.. servers.Select(s => new LocalServerStatus(s.Key, s.Value.SignedIn))]
+        };
+        return JsonSerializer.Serialize(local, StatusJson.Default.LocalStatus);
+    }
+
+    private string Add(Request request)
+    {
+        var name = request.Server ?? RelayServers.InitialAlias;
+        var origin = RelayServer.RequireOrigin(request.RelayOrigin);
+        if (!servers.TryAdd(name, (origin.AbsoluteUri, false))) throw new InvalidOperationException("Demo: server already exists.");
+        return "Demo server added.";
+    }
+
+    private string SignIn(Request request)
+    {
+        var alias = request.Server!;
+        var origin = servers[alias].Origin;
+        if (request.RelayOrigin != origin || request.SignIn?.AccessToken != "demo-only")
+            throw new InvalidOperationException("Expected a synthetic demo sign-in.");
+        servers[alias] = (origin, true);
+        return "Demo sign-in complete.";
+    }
+
+    private string Create(Request request)
+    {
+        var alias = request.Server!;
+        if (!servers[alias].SignedIn) throw new InvalidOperationException("Demo: sign in first.");
+        var tunnel = TunnelKey.Relay(alias, request.Tunnel ?? $"tunnel-{cloud.Length + 1}").ToString();
+        if (cloud.Any(t => t.Tunnel == tunnel)) throw new InvalidOperationException("Demo: tunnel already exists.");
+        cloud = [.. cloud, Tunnel(tunnel, 0)];
+        return tunnel;
+    }
+
+    private string Open(Mapping map)
+    {
+        if (!servers[map.Tunnel.Server].SignedIn) throw new InvalidOperationException("Demo: sign in first.");
+        if (mappings.Any(m => m.Name == map.Name)) throw new InvalidOperationException("Demo: mapping already exists.");
+        if ((!map.Host || map.HasSshEndpoint) && mappings.Any(m => m.LocalPort == map.LocalPort))
+            throw new InvalidOperationException("Demo: local port is already in use.");
+        var tunnel = map.Tunnel.ToString();
+        if (map.Host) Publish(tunnel, map.TunnelPort, add: true);
+        mappings.Add(new(map.Host, tunnel, map.TunnelPort, map.LocalPort, "Connected") { Kind = map.HasSshEndpoint ? map.Kind : null });
+        return "Demo mapping added.";
+    }
+
+    private string Remove(Request request)
+    {
+        var host = request.Command == "unhost";
+        var mapping = mappings.Single(m => m.Host == host && m.Name == request.RemovalName);
+        if (host) Publish(mapping.Tunnel, mapping.TunnelPort, add: false);
+        mappings.Remove(mapping);
+        return "Demo mapping removed.";
+    }
+
+    private void Publish(string name, int port, bool add)
+    {
+        var previous = cloud.SingleOrDefault(t => t.Tunnel == name);
+        var ports = previous?.TunnelPorts ?? [];
+        if (add && ports.Contains(port)) throw new InvalidOperationException("Demo: port already published.");
+        var changed = add ? ports.Append(port) : ports.Where(p => p != port);
+        cloud = [.. cloud.Where(t => t.Tunnel != name), Tunnel(name, previous?.ClientConnections ?? 0, [.. changed])];
+    }
 }
 
 internal static class DemoUpdate
@@ -129,14 +210,6 @@ internal static class DemoUI
         else await menu.SelectAsync(TrayMenu.Command.Manage, ct);
         var view = windows.Manage ?? throw new InvalidOperationException("No Manage window.");
         view.Title = "DevTunnelSvc Demo - synthetic tunnels";
-        var root = (FrameworkElement)view.Content;
-        var tunnels = (ListView)root.FindName("Tunnels");
-        if (tunnels.Items.Count != 0)
-        {
-            tunnels.SelectedIndex = 0;
-            ((ComboBox)root.FindName("Ports")).SelectedItem = 8080;
-            ((TextBox)root.FindName("Listener")).Text = "5000";
-        }
         if (args is [] or ["--scenario", _]) return;
         if (args is ["--capture", var path])
         {
@@ -146,7 +219,9 @@ internal static class DemoUI
         else
         {
             await DemoTheme.CheckAsync(view, icon);
-            await CheckMappings(root, menu);
+            var manage = new DemoManage(view, menu);
+            await manage.CheckMappingsAsync();
+            await manage.CheckHostingAsync();
             await CheckMenu(menu, icon, ct);
             Console.WriteLine("Isolated WinUI tray passed.");
         }
@@ -190,25 +265,6 @@ internal static class DemoUI
             "The open menu did not reflect the service reply.");
     }
 
-    private static async Task CheckMappings(FrameworkElement root, TrayMenu menu)
-    {
-        var mappingsList = (ListView)root.FindName("Mappings");
-        var listener = (TextBox)root.FindName("Listener");
-        var connect = (Button)root.FindName("ConnectButton");
-        var disconnect = (Button)root.FindName("Disconnect");
-        listener.Text = "65536";
-        await WaitFor(() => !connect.IsEnabled, "Invalid local listener accepted.");
-        listener.Text = "5000";
-        await ChangeMappingAsync(connect, menu);
-        Require(mappingsList.Items.Count == 4 && ((ListViewItem)mappingsList.Items[3]).Tag is LocalMappingStatus
-            { Host: false, Tunnel: DemoState.Web, TunnelPort: 8080, LocalPort: 5000 }, "Wrong client mapping.");
-        mappingsList.SelectedIndex = 0;
-        Require(!disconnect.IsEnabled, "Host can be disconnected as a client.");
-        mappingsList.SelectedIndex = 3;
-        await ChangeMappingAsync(disconnect, menu);
-        Require(mappingsList.Items.Count == 3, "Disconnect did not refresh the table.");
-    }
-
     private static async Task CheckMenu(TrayMenu menu, NotificationArea icon, CancellationToken ct)
     {
         await menu.ConfigureAutoUpdateAsync(true, (question, _) => Task.FromResult(question == AutoUpdateConsent.Question), ct);
@@ -230,30 +286,142 @@ internal static class DemoUI
         Require(!await consent, "Closing a consent prompt must not opt in.");
     }
 
-    private static void Invoke(AutomationPeer peer) => ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+    internal static void Invoke(AutomationPeer peer) => ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
 
-    private static async Task ChangeMappingAsync(Button button, TrayMenu menu)
-    {
-        // Refresh updates the list before the command finishes. Don't race the next click
-        // against the previous operation, which the tray deliberately coalesces.
-        await WaitFor(() => button.IsEnabled && menu.CanOpenManage, "Expected an enabled " + button.Content);
-        var previous = menu.PendingMappingChange;
-        Invoke(new ButtonAutomationPeer(button));
-        await WaitFor(() => menu.PendingMappingChange != previous, "The tray did not submit " + button.Name);
-        await menu.PendingMappingChange.WaitAsync(TimeSpan.FromSeconds(10));
-    }
-
-    private static async Task WaitFor(Func<bool> ready, string error)
+    internal static async Task WaitFor(Func<bool> ready, string error)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (!ready() && !limit.IsCancellationRequested) await Task.Delay(20);
         Require(ready(), error);
     }
 
-    private static void Require(bool value, string message)
+    internal static void Require(bool value, string message)
     {
         if (!value) throw new InvalidOperationException(message);
     }
+}
+
+internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
+{
+    private FrameworkElement Root => (FrameworkElement)view.Content;
+    private ListView Cloud => (ListView)Root.FindName("Tunnels");
+    private ListView Mappings => (ListView)Root.FindName("Mappings");
+
+    internal async Task CheckMappingsAsync()
+    {
+        var dialog = await OpenEditorAsync(PortButton(DemoCatalog.Web, 8080));
+        var listener = Field<TextBox>(dialog, "LocalPort");
+        Require(listener.Text == "8080", "A connection should default to the published port.");
+        listener.Text = "65536";
+        await WaitFor(() => !dialog.IsPrimaryButtonEnabled, "Invalid local listener accepted.");
+        listener.Text = "5000";
+        await ChangeAsync(Primary(dialog));
+        Require(Mappings.Items.Count == 4 && ((ListViewItem)Mappings.Items[3]).Tag is LocalMappingStatus
+            { Host: false, Tunnel: DemoCatalog.Web, TunnelPort: 8080, LocalPort: 5000 }, "Wrong client mapping.");
+        Require(!PortButton(DemoCatalog.Web, 8080).IsEnabled, "A second client can map the same port.");
+        await ChangeAsync(DisconnectButton(0));
+        Require(Mappings.Items.Count == 3 && ((ListViewItem)Mappings.Items[2]).Tag is LocalMappingStatus
+            { Host: false, Tunnel: DemoCatalog.Web, TunnelPort: 8080 }, "Removing the host must leave its client mapping alone.");
+        Require(FindTunnel(DemoCatalog.Web).Tag is TunnelSummary { TunnelPorts.Count: 0 }, "Unhost left the port published.");
+        await ChangeAsync(DisconnectButton(2));
+        Require(Mappings.Items.Count == 2, "Disconnect did not refresh the table.");
+    }
+
+    private ListViewItem FindTunnel(string name) => Cloud.Items.Cast<ListViewItem>().Single(row => ((TunnelSummary)row.Tag).Tunnel == name);
+
+    private Button PortButton(string name, int port) =>
+        ((Grid)FindTunnel(name).Content).Children.OfType<VariableSizedWrapGrid>().Single()
+            .Children.OfType<Button>().Single(button => Equals(button.Tag, port));
+
+    private Button DisconnectButton(int index) =>
+        ((Grid)((ListViewItem)Mappings.Items[index]).Content).Children.OfType<Button>().SingleOrDefault()
+        ?? throw new InvalidOperationException("Missing inline disconnect action.");
+
+    internal async Task CheckHostingAsync()
+    {
+        var add = await OpenEditorAsync((Button)Root.FindName("AddServer"));
+        Field<TextBox>(add, "Alias").Text = "lab";
+        var address = Field<TextBox>(add, "Origin");
+        address.Text = "http://example.invalid";
+        Invoke(new ButtonAutomationPeer(Primary(add)));
+        await WaitFor(() => Elements(add).OfType<InfoBar>().Any(e => e.IsOpen), "Accepted an insecure server.");
+        address.Text = "https://example.invalid";
+        await ChangeAsync(Primary(add));
+        var create = await OpenEditorAsync((Button)Root.FindName("CreateTunnel"));
+        Field<ComboBox>(create, "Server").SelectedItem = "lab";
+        Field<TextBox>(create, "TunnelName").Text = "work";
+        await ChangeAsync(Primary(create));
+        var reserved = FindTunnel("lab/work");
+        Require(reserved.Tag is TunnelSummary { HostConnections: 0, TunnelPorts.Count: 0 }, "Create published a port.");
+        foreach (var mode in new[] { "Port", "App", "SSH" })
+            await StartHostAsync(mode);
+        var updated = (TunnelSummary)FindTunnel("lab/work").Tag;
+        Require(updated.TunnelPorts.Order().ToArray() is [8022, 8080, 9022], "Adding a host lost another port.");
+    }
+
+    private async Task StartHostAsync(string mode)
+    {
+        var host = await OpenEditorAsync((Button)Root.FindName("NewHost"));
+        var selector = Field<SelectorBar>(host, "HostType");
+        selector.SelectedItem = selector.Items.Single(item => item.Text == mode);
+        Field<ComboBox>(host, "Server").SelectedItem = "lab";
+        Field<TextBox>(host, "TunnelName").Text = "work";
+        var port = Field<TextBox>(host, "TunnelPort");
+        port.Text = "0";
+        await WaitFor(() => !host.IsPrimaryButtonEnabled, "Zero tunnel port permitted.");
+        port.Text = mode switch { "Port" => "8080", "App" => "8022", _ => "9022" };
+        if (mode == "Port") Field<TextBox>(host, "LocalPort").Text = "3000";
+        if (mode == "App") await SpecifyProgramAsync(host);
+        await ChangeAsync(Primary(host));
+        var result = (LocalMappingStatus)Mappings.Items.Cast<ListViewItem>().Last().Tag;
+        Require(result.Host && result.Tunnel == "lab/work" && result.LocalPort == (mode == "Port" ? 3000 : result.TunnelPort),
+            "Wrong host name or local port.");
+        Require(result.Kind == (mode switch { "App" => "host-app", "SSH" => "host-ssh", _ => null }), "Wrong host kind.");
+    }
+
+    private static async Task SpecifyProgramAsync(ContentDialog host)
+    {
+        var program = Field<TextBox>(host, "Executable");
+        await WaitFor(() => program.Visibility == Visibility.Visible && !host.IsPrimaryButtonEnabled, "Missing app accepted.");
+        program.Text = @"C:\Demo Tools\sample.exe";
+        Field<TextBox>(host, "Arguments").Text = "--label \"two words\"";
+    }
+
+    private async Task<ContentDialog> OpenEditorAsync(Button button)
+    {
+        await WaitFor(() => button.IsEnabled && view.Editor is null, "Editor unavailable: " + button.Name);
+        Invoke(new ButtonAutomationPeer(button));
+        await WaitFor(() => view.Editor is { IsLoaded: true } dialog && Elements(dialog).OfType<Button>().Any(b => b.Name == "PrimaryButton"),
+            "Expected a connection or management dialog.");
+        return view.Editor!;
+    }
+
+    private static Button Primary(ContentDialog dialog) => Field<Button>(dialog, "PrimaryButton");
+    private static T Field<T>(ContentDialog dialog, string name) where T : FrameworkElement =>
+        Elements(dialog).OfType<T>().Single(element => element.Name == name);
+
+    private static IEnumerable<DependencyObject> Elements(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var item in Elements(child)) yield return item;
+        }
+    }
+
+    private async Task ChangeAsync(Button button)
+    {
+        // Refresh updates the list before the command finishes. Don't race the next click
+        // against the previous operation, which the tray deliberately coalesces.
+        await WaitFor(() => button.IsEnabled && menu.CanOpenManage, "Expected an enabled " + button.Content);
+        var previous = menu.PendingChange;
+        Invoke(new ButtonAutomationPeer(button));
+        await WaitFor(() => menu.PendingChange != previous, "The tray did not submit " + button.Name);
+        Require(await menu.PendingChange.WaitAsync(TimeSpan.FromSeconds(10)), "Demo action failed.");
+        await WaitFor(() => menu.CanOpenManage, "The updated catalog did not load.");
+    }
+
 }
 
 internal static partial class DemoTheme

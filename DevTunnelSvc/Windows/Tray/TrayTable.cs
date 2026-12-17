@@ -13,30 +13,35 @@ internal sealed class TrayTable
     {
         this.list = list;
         this.columns = columns;
-        // These short lists are replaced as a snapshot; old rows must not animate over the new selection.
+        // Old buttons must not animate over the new snapshot.
         list.ItemContainerTransitions = [];
         var header = Row(columns.Select(c => c.Title), header: true);
         header.Margin = new Thickness(12, 8, 12, 4);
         list.Header = header;
     }
 
-    internal void Fill<T>(IEnumerable<T> rows, Func<T, string[]> cells)
+    internal void Fill<T>(IEnumerable<T> rows, Func<T, string[]> cells, Func<T, FrameworkElement> actions)
     {
         list.Items.Clear();
         foreach (var row in rows)
         {
             var values = cells(row);
-            var item = new ListViewItem { Tag = row, Content = Row(values, header: false), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            var grid = Row(values.Take(columns.Length - 1), header: false);
+            var action = actions(row);
+            Grid.SetColumn(action, columns.Length - 1);
+            grid.Children.Add(action);
+            var item = new ListViewItem { Tag = row, Content = grid, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             AutomationProperties.SetName(item, string.Join("; ", columns.Zip(values, (column, value) => $"{column.Title}: {value}")));
             list.Items.Add(item);
         }
+        list.Visibility = list.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private Grid Row(IEnumerable<string> cells, bool header)
     {
         var grid = new Grid { ColumnSpacing = 8 };
         foreach (var column in columns)
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(column.Weight, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = column.Weight == 0 ? new GridLength(40) : new GridLength(column.Weight, GridUnitType.Star) });
         foreach (var value in cells)
         {
             var text = new TextBlock { Text = value, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };

@@ -47,8 +47,7 @@ internal sealed class TunnelService : IAsyncDisposable
         return request.Command switch
         {
             "status" => () => Task.FromResult(Status()),
-            LocalStatus.Command => () => Task.FromResult(JsonSerializer.Serialize(
-                new LocalStatus(relays.SignedIn, [.. sessions.Values.Select(LocalMappingStatus.From)], relays.All.Count != 0), StatusJson.Default.LocalStatus)),
+            LocalStatus.Command => () => Task.FromResult(StatusDetails()),
             "service-pid" => () => Task.FromResult(Environment.ProcessId.ToString(CultureInfo.InvariantCulture)),
             "logout" => () => EndSessionAsync(logout: true),
             "host" or "host-app" or "host-elevated-app" or "host-ssh" or "host-elevated-ssh" or "connect" => () => OpenAsync(request, ct),
@@ -104,6 +103,16 @@ internal sealed class TunnelService : IAsyncDisposable
     private string Status() => string.Join(Environment.NewLine,
         sessions.Values.Select(s => $"{s.Map.Name}  {s.State}  {s.Description}")
             .Prepend(relays.SignedIn ? "Service running; signed in." : "Service running; signed out."));
+
+    private string StatusDetails()
+    {
+        // A registered server may have no tunnels yet. Keep the default first and never include grants.
+        var status = new LocalStatus(relays.SignedIn, [.. sessions.Values.Select(LocalMappingStatus.From)], relays.All.Count != 0)
+        {
+            Servers = [.. relays.All.Select(r => new LocalServerStatus(r.Server.Name, r.Login.SignedIn))]
+        };
+        return JsonSerializer.Serialize(status, StatusJson.Default.LocalStatus);
+    }
 
     private Task<string> PrepareElevationAsync(Request request)
     {

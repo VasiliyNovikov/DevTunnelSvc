@@ -1,10 +1,13 @@
 using System.Diagnostics;
 using System.Drawing;
+using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Controls;
 
 namespace DevTunnelSvc.Platform;
+
+internal delegate Task<GitHubCredential> TrayLogin(TextWriter instructions, CancellationToken ct);
 
 internal sealed class TrayIcon : IDisposable
 {
@@ -17,17 +20,17 @@ internal sealed class TrayIcon : IDisposable
         {
             requirePublished();
             return TrayMenu.StartWorker(ServiceLifetime.ApplicationExecutable(), Environment.ProcessId, tag, Process.Start);
-        }, ShellIconData.TryShowToast, (icon, _, _) => icon.Show())
+        }, ShellIconData.TryShowToast, WindowsPlatform.SignInFromTrayAsync, (icon, _, _) => icon.Show())
     { }
 
     internal TrayIcon(ControlPipe pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
         string title, Func<string, Process> launchUpdate, Func<ShellIconData, string, string, bool> tryShowToast,
-        Action<NotificationArea, TrayMenu, TrayWindows> initialize)
+        TrayLogin login, Action<NotificationArea, TrayMenu, TrayWindows> initialize)
     {
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pump = TrayApplication.RunAsync(async () =>
         {
-            using var windows = new TrayWindows();
+            using var windows = new TrayWindows(login, allowApps: pipe is not ManagedPipe);
             using var flyout = new TrayFlyout();
             using var icon = new NotificationArea(flyout, title, tryShowToast, shutdown.Token);
             using var actions = new TrayMenu(pipe, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, icon.NotifyUpToDate, log);
@@ -39,7 +42,7 @@ internal sealed class TrayIcon : IDisposable
             using var stop = shutdown.Token.Register(() => queue.TryEnqueue(() => { flyout.Dismiss(); finished.TrySetResult(); }));
             ready.SetResult();
             await finished.Task;
-            await Task.WhenAll(actions.PendingManage, actions.PendingMappingChange, actions.PendingConfiguration, actions.PendingUpdate, actions.PendingRefresh);
+            await Task.WhenAll(actions.PendingManage, actions.PendingChange, actions.PendingConfiguration, actions.PendingUpdate, actions.PendingRefresh);
             return 0;
         });
         try { Task.WhenAny(ready.Task, pump).GetAwaiter().GetResult().GetAwaiter().GetResult(); }
@@ -142,17 +145,17 @@ internal sealed class TrayPopup
     }
 }
 
-internal sealed class TrayWindows : IDisposable
+internal sealed class TrayWindows(TrayLogin login, bool allowApps) : IDisposable
 {
     private readonly Dictionary<string, TrayDialog> notices = new(StringComparer.Ordinal);
     private TrayManageDialog? manage;
     internal TrayManageDialog? Manage => manage;
 
-    internal TrayStatusTarget Open(LocalStatus local, TrayMappingChange change)
+    internal TrayStatusTarget Open(LocalStatus local, TrayChange change)
     {
         if (manage is null)
         {
-            manage = new(change);
+            manage = new(change, login, allowApps);
             manage.Closed += (_, _) => manage = null;
         }
         var target = manage.Refresh(local);

@@ -33,8 +33,16 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
         bytes => ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser),
         bytes => ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser));
 
-    public LoginDesktop Desktop { get; } = new(page => new ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true },
+    private static LoginDesktop UserDesktop { get; } = new(page => new ProcessStartInfo(page.AbsoluteUri) { UseShellExecute = true },
         () => (ProcessStartInfo[])[new(Path.Combine(Environment.SystemDirectory, "clip.exe"))]);
+    public LoginDesktop Desktop => UserDesktop;
+
+    internal static async Task<GitHubCredential> SignInFromTrayAsync(TextWriter instructions, CancellationToken ct)
+    {
+        using var http = GitHubOAuth.CreateClient();
+        var login = new DeviceLogin(http, Task.Delay, UserDesktop.OpenAsync, UserDesktop.CopyUserCodeAsync);
+        return await login.SignInAsync(instructions, ct);
+    }
 
     public bool IsPublished(string executable)
     {
