@@ -29,7 +29,7 @@ internal sealed record MutationTarget(string Component, int Part = 0)
         .Split('\0', StringSplitOptions.RemoveEmptyEntries);
 
     // Keep new files in their directory's group. The exceptions balance tested mutants,
-    // timeouts and covering tests from CI 144 without fetching past runs in CI.
+    // timeouts and covering tests from CI 144-145 without fetching past runs in CI.
     private bool Owns(string file) => Part == (Component switch
     {
         "Core" => file switch
@@ -45,7 +45,12 @@ internal sealed record MutationTarget(string Component, int Part = 0)
                 _ => 1
             }
         },
-        "Relay" => file.StartsWith("Browser/", StringComparison.Ordinal) ? 1 : 2,
+        "Relay" => file switch
+        {
+            "RelayApplication.cs" or "RelayEndpoints.cs" => 1,
+            "Browser/BrowserAccess.cs" => 2,
+            _ => file.StartsWith("Browser/", StringComparison.Ordinal) ? 1 : 2
+        },
         _ => throw new InvalidOperationException($"No mutation partition for {Component}.")
     });
 
@@ -61,30 +66,45 @@ internal sealed record MutationTarget(string Component, int Part = 0)
             if (file.StartsWith('/') || file.Contains(':') || file.Split('/').Contains(".."))
                 throw new InvalidDataException($"Mutation file outside the reported {Component} root: {entry.Name}");
             if (file.StartsWith("./", StringComparison.Ordinal)) file = file[2..];
+            var path = $"DevTunnelSvc/{Component}/{file}";
             if (remaining is not null)
             {
                 if (!remaining.Remove(file)) throw new InvalidDataException($"Unexpected or duplicate file in {Name}: {file}");
                 var owned = Owns(file);
-                CheckFilter(file, entry.Value.GetProperty("mutants").EnumerateArray(), owned);
+                VerifyOwnership(path, entry.Value, owned);
                 if (!owned) continue;
             }
-            yield return ($"DevTunnelSvc/{Component}/{file}", entry.Value);
+            yield return (path, entry.Value);
         }
         if (remaining is { Count: > 0 })
             throw new InvalidDataException($"Missing files in {Name}: {string.Join(", ", remaining)}");
     }
 
-    private void CheckFilter(string file, JsonElement.ArrayEnumerator mutants, bool owned)
+    private void VerifyOwnership(string path, JsonElement file, bool owned)
     {
-        // Stryker reports all files. Compile failures precede its file filter and appear in every shard.
-        foreach (var mutant in mutants)
+        var mutants = file.GetProperty("mutants").EnumerateArray();
+        if (!owned)
         {
-            var status = mutant.GetProperty("status").GetString();
-            if (status == "CompileError") continue;
-            var filtered = status == "Ignored" && mutant.TryGetProperty("statusReason", out var reason) &&
-                reason.GetString() == "Removed by mutate filter";
-            if (filtered == owned)
-                throw new InvalidDataException($"Expected {Name} to {(owned ? "mutate" : "filter out")} {file}.");
+            // Compilation and other exclusions can precede the file filter.
+            if (mutants.Any(m => m.GetProperty("status").GetString() is not ("Ignored" or "CompileError")))
+                throw new InvalidDataException($"{Name} unexpectedly measured {path}.");
+            return;
         }
+
+        // Filtered subdirectories get placeholder source and no mutants. Root files keep
+        // their source and explicitly mark individual mutants as filtered.
+        VerifySource(path, file, File.ReadAllText(Path.Combine(Repository.Root, path)));
+        if (mutants.Any(m => m.GetProperty("status").GetString() == "Ignored" &&
+            m.TryGetProperty("statusReason", out var reason) && reason.GetString() == "Removed by mutate filter"))
+            throw new InvalidDataException($"{Name} filtered out its own file {path}.");
+    }
+
+    internal static void VerifySource(string path, JsonElement file, string expected)
+    {
+        var source = file.GetProperty("source").GetString() ?? throw new InvalidDataException($"Missing source for {path}.");
+        if (!string.Equals(Normalize(source), Normalize(expected), StringComparison.Ordinal))
+            throw new InvalidDataException($"Stale or filtered mutation source for {path}. Rerun mutation testing on the committed checkout.");
+
+        static string Normalize(string text) => text.ReplaceLineEndings("\n").TrimStart('\uFEFF').TrimEnd('\n');
     }
 }

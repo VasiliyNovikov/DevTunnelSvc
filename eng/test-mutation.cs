@@ -6,6 +6,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 
+const string fixtureSource = "class Fixture {}";
 var fixture = Directory.CreateTempSubdirectory("devtunnel-mutation-");
 try
 {
@@ -49,6 +50,10 @@ try
     WriteShard("Core", core, part: 1);
     Check(success: false, "Two reports must not both count the same file.", sharded: true);
     core["Apps/New.cs"] = 2;
+    core["NewFolder/Extra.cs"] = 2;
+    WriteShard("Core", core, part: 1);
+    Check(success: false, "A placeholder for an owned subdirectory file must fail even with no mutants.", sharded: true);
+    core["NewFolder/Extra.cs"] = 1;
     core["New.cs"] = 2;
     WriteShard("Core", core, part: 1);
     Check(success: false, "A filtered-out source must not disappear from the gate.", sharded: true);
@@ -76,7 +81,7 @@ try
         {
             var path = Path.Combine(fixture.FullName, "DevTunnelSvc", component, file);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, "class Fixture {}");
+            File.WriteAllText(path, fixtureSource);
         }
         foreach (var part in owners.Values.Distinct())
         {
@@ -87,15 +92,25 @@ try
 
     void WriteShard(string component, Dictionary<string, int> owners, int part)
     {
-        var files = owners.ToDictionary(pair => pair.Key, pair => new
+        var files = owners.ToDictionary(pair => pair.Key, pair => FileReport(pair.Key, pair.Value == part));
+        File.WriteAllText(JsonPath($"{component}-{part}"), JsonSerializer.Serialize(new { files }));
+    }
+
+    static object FileReport(string file, bool selected)
+    {
+        if (!selected && file.Contains('/'))
+            return new { language = "none", source = "File ignored by mutate filter", mutants = Array.Empty<object>() };
+        return new
         {
+            language = "cs",
+            source = fixtureSource,
             mutants = new object[]
             {
                 new { status = "CompileError" },
-                pair.Value == part ? new { status = "Killed" } : new { status = "Ignored", statusReason = "Removed by mutate filter" }
+                new { status = "Ignored", statusReason = "Excluded before the mutate filter" },
+                selected ? new { status = "Killed" } : new { status = "Ignored", statusReason = "Removed by mutate filter" }
             }
-        });
-        File.WriteAllText(JsonPath($"{component}-{part}"), JsonSerializer.Serialize(new { files }));
+        };
     }
 
     void WriteReport(string component, params string[] statuses)

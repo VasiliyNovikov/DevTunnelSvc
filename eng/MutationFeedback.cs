@@ -10,9 +10,7 @@ internal static class MutationFeedback
         foreach (var (path, file) in target.Files(report))
         {
             if (!changed.TryGetValue(path, out var lines) || lines.Length == 0) continue;
-            var source = file.GetProperty("source").GetString() ?? throw new InvalidDataException($"Missing source for {path}.");
-            if (!string.Equals(Normalize(source), Normalize(committedSource(path)), StringComparison.Ordinal))
-                throw new InvalidDataException($"Stale mutation source for {path}. Run the full mutation gate on the committed checkout first.");
+            MutationTarget.VerifySource(path, file, committedSource(path));
 
             foreach (var mutant in file.GetProperty("mutants").EnumerateArray())
             {
@@ -27,8 +25,6 @@ internal static class MutationFeedback
                 if (line != 0)
                     yield return new(path, line, mutant.GetProperty("id").GetString()!, status, mutant.GetProperty("mutatorName").GetString()!, target.Name);
             }
-
-            static string Normalize(string text) => text.ReplaceLineEndings("\n").TrimStart('\uFEFF').TrimEnd('\n');
         }
     }
 
