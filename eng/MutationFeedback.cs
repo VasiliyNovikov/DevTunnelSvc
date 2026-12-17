@@ -1,28 +1,20 @@
 using System.Text.Json;
 
-internal sealed record MutationFinding(string File, int Line, string Id, string Status, string Mutator);
+internal sealed record MutationFinding(string File, int Line, string Id, string Status, string Mutator, string Report);
 
 internal static class MutationFeedback
 {
-    internal static IEnumerable<MutationFinding> Find(JsonElement report, string component, IReadOnlyDictionary<string, int[]> changed,
+    internal static IEnumerable<MutationFinding> Find(JsonElement report, MutationTarget target, IReadOnlyDictionary<string, int[]> changed,
         Func<string, string> committedSource)
     {
-        var root = report.TryGetProperty("projectRoot", out var project) ? project.GetString()?.Replace('\\', '/').TrimEnd('/') : null;
-        foreach (var entry in report.GetProperty("files").EnumerateObject())
+        foreach (var (path, file) in target.Files(report))
         {
-            // Stryker.NET uses absolute keys; the report schema also permits project-relative keys.
-            var name = entry.Name.Replace('\\', '/');
-            if (root is not null && name.StartsWith(root + "/", StringComparison.Ordinal)) name = name[(root.Length + 1)..];
-            if (name.StartsWith('/') || name.Contains(':') || name.Split('/').Contains(".."))
-                throw new InvalidDataException($"Mutation file outside the reported {component} root: {entry.Name}");
-            if (name.StartsWith("./", StringComparison.Ordinal)) name = name[2..];
-            var path = $"DevTunnelSvc/{component}/{name}";
             if (!changed.TryGetValue(path, out var lines) || lines.Length == 0) continue;
-            var source = entry.Value.GetProperty("source").GetString() ?? throw new InvalidDataException($"Missing source for {path}.");
+            var source = file.GetProperty("source").GetString() ?? throw new InvalidDataException($"Missing source for {path}.");
             if (!string.Equals(Normalize(source), Normalize(committedSource(path)), StringComparison.Ordinal))
                 throw new InvalidDataException($"Stale mutation source for {path}. Run the full mutation gate on the committed checkout first.");
 
-            foreach (var mutant in entry.Value.GetProperty("mutants").EnumerateArray())
+            foreach (var mutant in file.GetProperty("mutants").EnumerateArray())
             {
                 var status = mutant.GetProperty("status").GetString();
                 if (status is not ("Survived" or "NoCoverage")) continue;
@@ -33,7 +25,7 @@ internal static class MutationFeedback
                 var last = end.GetProperty("line").GetInt32() - (end.GetProperty("column").GetInt32() == 1 ? 1 : 0);
                 var line = Array.Find(lines, n => n >= start && n <= last);
                 if (line != 0)
-                    yield return new(path, line, mutant.GetProperty("id").GetString()!, status, mutant.GetProperty("mutatorName").GetString()!);
+                    yield return new(path, line, mutant.GetProperty("id").GetString()!, status, mutant.GetProperty("mutatorName").GetString()!, target.Name);
             }
 
             static string Normalize(string text) => text.ReplaceLineEndings("\n").TrimStart('\uFEFF').TrimEnd('\n');

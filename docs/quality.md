@@ -47,18 +47,20 @@ Edit [code-metrics-baseline.props](../code-metrics-baseline.props) to change num
 - **Maintainability:** production builds enforce Roslyn complexity, inheritance, coupling and maintainability limits. `eng/metrics.cs` also caps source and executable lines per declared method. It runs on Linux and Windows x64 and includes BrowserSsh.
 - **Argument names:** `DTS003` checks handwritten production calls to repository APIs. Name literal `bool` and `bool?` flags (`Forward(host: true)`). For multiple `int` port parameters name the argument unless its identifier or member already matches the parameter (`LocalPort: clientListenPort`).
 
-Inspect `artifacts/coverage/` for Cobertura XML and CRAP JSON, `artifacts/metrics/report.json` for symbol measurements, `artifacts/duplication/report.json` for copy locations and `artifacts/mutation/<component>/reports/` for Stryker HTML and JSON. GitHub Actions uploads Linux x64 reports as `code-quality` and `mutation`.
+Inspect `artifacts/coverage/` for Cobertura XML and CRAP JSON, `artifacts/metrics/report.json` for symbol measurements, `artifacts/duplication/report.json` for copy locations and `artifacts/mutation/<component-or-shard>/reports/` for Stryker HTML and JSON. GitHub Actions uploads Linux x64 reports as `code-quality` and `mutation`.
 
 ## Parallel mutation runs
 
-`dotnet eng/quality.cs mutation` runs all measured components locally and checks the combined result. CI runs `dotnet eng/quality.cs mutation <component>` in separate Linux jobs for Core, Linux, RelayProtocol and Relay. Use separate checkouts for parallel runs: Stryker modifies the shared test build.
+`dotnet eng/quality.cs mutation` runs all measured components locally and checks the combined result. `dotnet eng/quality.cs mutation Core` still runs the whole component. CI uses `Core-1` through `Core-4`, `Relay-1` and `Relay-2`, plus whole `Linux` and `RelayProtocol` jobs. Reproduce one with `dotnet eng/quality.cs mutation Core-1`. Use separate checkouts for parallel runs: Stryker modifies the shared test build.
 
-The `mutation` job downloads the component reports from the same run into `artifacts/mutation/` and runs `dotnet eng/quality.cs mutation-check` without rerunning Stryker. All jobs must succeed and every measured component must supply both reports. The gate sums counts, not percentages. Timeouts count as detections but not as kills.
+[MutationTarget.cs](../eng/MutationTarget.cs) partitions tracked C# files, not tests. Stage new files before reproducing a shard. Stryker includes even filtered files in every report, so the gate checks the file inventory and verifies that each shard mutated only its assigned files. Rebalance using tested mutants, timeouts and covering tests, not just file counts.
+
+The `mutation` job downloads the original HTML and JSON reports from the same run into `artifacts/mutation/`. All jobs must succeed. `dotnet eng/quality.cs mutation-check --sharded` scores the eight reports together without rerunning Stryker. Omit `--sharded` for whole-component reports. The gate sums counts, not percentages. Timeouts count as detections but not as kills.
 
 ## Changed-line mutation feedback
 
 After a full mutation run on the committed checkout, run `dotnet eng/mutation-feedback.cs <base-revision>` against the same unchanged sources. The default is the previous commit locally or the workflow comparison base in CI. The reporter checks the source snapshot before matching each surviving or uncovered mutant to the first added or modified line inside its span. Deletions have no destination line. The report covers the same components as Stryker, not Windows-only or WebAssembly-only code on Linux.
 
-Review the first ten grouped locations in the log or GitHub annotations. `artifacts/mutation/changed-lines.json` in the `mutation` artifact contains all findings with source path, line, operator and Stryker ID. Use those IDs in the corresponding component's report. Add a behavioral assertion if the mutation represents a real missed case. Findings are advisory; they neither fail the build nor replace the full mutation gate.
+For CI reports use `dotnet eng/mutation-feedback.cs --sharded <base-revision>`. Review the first ten grouped locations in the log or GitHub annotations. `artifacts/mutation/changed-lines.json` in the `mutation` artifact contains all findings with source path, line, operator and Stryker ID. Look up each ID in the component or shard named by `report`. Add a behavioral assertion if the mutation represents a real missed case. Findings are advisory; they neither fail the build nor replace the full mutation gate.
 
 The conventions and gates adapt [AuthBridge's contributor guidelines](https://github.com/VasiliyNovikov/AuthBridge/blob/f2b94d2a5aec4db6fd622a4b134941e40273b319/AGENTS.md).

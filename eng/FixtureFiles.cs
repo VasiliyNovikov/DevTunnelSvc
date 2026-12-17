@@ -3,6 +3,24 @@ using System.Text.Json;
 
 internal static class FixtureFiles
 {
+    internal static void IsolateGit(DirectoryInfo scratch)
+    {
+        Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", Path.Combine(scratch.FullName, "gitconfig"));
+        Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", "1");
+        Environment.SetEnvironmentVariable("GIT_ALLOW_PROTOCOL", "file");
+    }
+
+    internal static void DeleteGitFixture(DirectoryInfo scratch)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // Git marks loose objects read-only. These fixtures never share objects with another checkout.
+            foreach (var file in scratch.EnumerateFiles("*", SearchOption.AllDirectories).Where(file => file.IsReadOnly))
+                file.IsReadOnly = false;
+        }
+        scratch.Delete(recursive: true);
+    }
+
     internal static string InstalledCli(string home) => OperatingSystem.IsWindows()
         ? Path.Combine(home, "Programs", "DevTunnelSvc", "devtunnelsvc.exe")
         : Path.Combine(home, ".local", "bin", "devtunnelsvc");

@@ -160,7 +160,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [Core, Linux, RelayProtocol, Relay]
+        component: [Core-1, Core-2, Core-3, Core-4, Linux, RelayProtocol, Relay-1, Relay-2]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -206,10 +206,10 @@ jobs:
             echo "::error::Not all mutation jobs succeeded."
             exit 1
           fi
-          dotnet eng/quality.cs mutation-check
+          dotnet eng/quality.cs mutation-check --sharded
       - name: Annotate survivors and uncovered mutants on changed lines
         if: ${{ !cancelled() }}
-        run: dotnet eng/mutation-feedback.cs
+        run: dotnet eng/mutation-feedback.cs --sharded
       - name: Upload mutation reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

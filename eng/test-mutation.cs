@@ -1,6 +1,8 @@
 #!/usr/bin/env dotnet
 #:property PublishAot=false
 #:include Repository.cs
+#:include GitChanges.cs
+#:include FixtureFiles.cs
 using System.Diagnostics;
 using System.Text.Json;
 
@@ -8,7 +10,7 @@ var fixture = Directory.CreateTempSubdirectory("devtunnel-mutation-");
 try
 {
     var eng = fixture.CreateSubdirectory("eng");
-    foreach (var file in new[] { "Repository.cs", "quality.cs" })
+    foreach (var file in new[] { "Repository.cs", "GitChanges.cs", "MutationTarget.cs", "quality.cs" })
         File.Copy(Path.Combine(Repository.Root, "eng", file), Path.Combine(eng.FullName, file));
     File.WriteAllText(Path.Combine(fixture.FullName, Repository.BaselineFile), """
         <Project><PropertyGroup><detectedMutants>4</detectedMutants><validMutants>5</validMutants></PropertyGroup></Project>
@@ -16,9 +18,7 @@ try
 
     foreach (var component in Repository.Measured)
     {
-        var path = JsonPath(component);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(Path.ChangeExtension(path, "html"), "<html></html>");
+        AddHtml(component);
         WriteReport(component, "Killed", "Timeout");
     }
 
@@ -33,8 +33,70 @@ try
     File.Delete(JsonPath("Core"));
     Check(success: false, "A missing component must fail even when all the other reports are perfect.");
 
-    string JsonPath(string component) =>
-        Path.Combine(fixture.FullName, "artifacts", "mutation", component, "reports", "mutation-report.json");
+    var core = new Dictionary<string, int>
+    {
+        ["New.cs"] = 1, ["NewFolder/Extra.cs"] = 1, ["Apps/New.cs"] = 2, ["Service/New.cs"] = 3, ["Updates/New.cs"] = 4
+    };
+    AddShards("Core", core);
+    AddShards("Relay", new() { ["Browser/View.cs"] = 1, ["View.cs"] = 2 });
+    FixtureFiles.IsolateGit(fixture);
+    GitChanges.Git("init", "--quiet", fixture.FullName);
+    GitChanges.Git("-C", fixture.FullName, "add", "--", "DevTunnelSvc");
+
+    var score = Check(success: true, "Count each shard alongside the two whole projects.", sharded: true);
+    if (!score.Contains("11/11", StringComparison.Ordinal)) throw new InvalidDataException($"Unexpected shard totals: {score}");
+    core["Apps/New.cs"] = 1;
+    WriteShard("Core", core, part: 1);
+    Check(success: false, "Two reports must not both count the same file.", sharded: true);
+    core["Apps/New.cs"] = 2;
+    core["New.cs"] = 2;
+    WriteShard("Core", core, part: 1);
+    Check(success: false, "A filtered-out source must not disappear from the gate.", sharded: true);
+    core.Remove("New.cs");
+    WriteShard("Core", core, part: 1);
+    Check(success: false, "The source inventory must catch a file absent from the report.", sharded: true);
+    core["New.cs"] = 1;
+    WriteShard("Core", core, part: 1);
+    File.Delete(JsonPath("Relay-2"));
+    Check(success: false, "A full component report cannot replace a missing shard.", sharded: true);
+
+    string JsonPath(string name) =>
+        Path.Combine(fixture.FullName, "artifacts", "mutation", name, "reports", "mutation-report.json");
+
+    void AddHtml(string name)
+    {
+        var path = JsonPath(name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(Path.ChangeExtension(path, "html"), "<html></html>");
+    }
+
+    void AddShards(string component, Dictionary<string, int> owners)
+    {
+        foreach (var file in owners.Keys)
+        {
+            var path = Path.Combine(fixture.FullName, "DevTunnelSvc", component, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "class Fixture {}");
+        }
+        foreach (var part in owners.Values.Distinct())
+        {
+            AddHtml($"{component}-{part}");
+            WriteShard(component, owners, part);
+        }
+    }
+
+    void WriteShard(string component, Dictionary<string, int> owners, int part)
+    {
+        var files = owners.ToDictionary(pair => pair.Key, pair => new
+        {
+            mutants = new object[]
+            {
+                new { status = "CompileError" },
+                pair.Value == part ? new { status = "Killed" } : new { status = "Ignored", statusReason = "Removed by mutate filter" }
+            }
+        });
+        File.WriteAllText(JsonPath($"{component}-{part}"), JsonSerializer.Serialize(new { files }));
+    }
 
     void WriteReport(string component, params string[] statuses)
     {
@@ -42,16 +104,19 @@ try
         File.WriteAllText(JsonPath(component), JsonSerializer.Serialize(new { files = new { example = new { mutants } } }));
     }
 
-    void Check(bool success, string message)
+    string Check(bool success, string message, bool sharded = false)
     {
-        var result = Process.RunAndCaptureText(new ProcessStartInfo("dotnet", [Path.Combine(eng.FullName, "quality.cs"), "mutation-check"])
+        var command = new ProcessStartInfo("dotnet", [Path.Combine(eng.FullName, "quality.cs"), "mutation-check"])
         {
             WorkingDirectory = fixture.FullName,
             RedirectStandardOutput = true,
             RedirectStandardError = true
-        });
+        };
+        if (sharded) command.ArgumentList.Add("--sharded");
+        var result = Process.RunAndCaptureText(command);
         if ((result.ExitStatus.ExitCode == 0) != success)
             throw new InvalidDataException($"{message} {result.StandardOutput}{result.StandardError}");
+        return result.StandardOutput;
     }
 }
-finally { fixture.Delete(true); }
+finally { FixtureFiles.DeleteGitFixture(fixture); }

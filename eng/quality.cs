@@ -1,18 +1,22 @@
 #!/usr/bin/env dotnet
 #:property PublishAot=false
 #:include Repository.cs
+#:include GitChanges.cs
+#:include MutationTarget.cs
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Xml.Linq;
 
-if (args is ["mutation-check"])
-    return CheckMutation();
+if (args is ["mutation-check"] or ["mutation-check", "--sharded"])
+    return CheckMutation(sharded: args.Length == 2);
 
-if (args is not (["coverage"] or ["mutation"]) &&
-    !(args is ["mutation", var target] && Repository.Measured.Contains(target)))
+var selected = args is ["mutation", var name]
+    ? MutationTarget.All(sharded: false).Concat(MutationTarget.All(sharded: true)).FirstOrDefault(target => target.Name == name)
+    : null;
+if (args is not (["coverage"] or ["mutation"]) && selected is null)
 {
-    Console.Error.WriteLine("Usage: dotnet eng/quality.cs <coverage|mutation [component]|mutation-check>");
+    Console.Error.WriteLine("Usage: dotnet eng/quality.cs <coverage|mutation [component-or-shard]|mutation-check [--sharded]>");
     return 2;
 }
 
@@ -22,14 +26,14 @@ if (restore != 0)
     return restore;
 
 if (args is ["coverage"]) return Coverage(root);
-if (args is ["mutation", var selected]) return Mutate(selected);
+if (selected is not null) return Mutate(selected);
 
-foreach (var component in Repository.Measured)
+foreach (var target in MutationTarget.All(sharded: false))
 {
-    var result = Mutate(component);
+    var result = Mutate(target);
     if (result != 0) return result;
 }
-return CheckMutation();
+return CheckMutation(sharded: false);
 
 static int Coverage(string root)
 {
@@ -71,27 +75,32 @@ static (int Detected, int Valid) MutationBaseline()
     return (Repository.Threshold("detectedMutants", valid), valid);
 }
 
-static int Mutate(string component)
+static int Mutate(MutationTarget target)
 {
     var (baselineDetected, baselineValid) = MutationBaseline();
     // Stryker accepts only whole percentages and requires high >= low >= break.
     var percent = 100L * baselineDetected / baselineValid;
     var floor = percent.ToString(CultureInfo.InvariantCulture);
     var high = Math.Max(percent, Repository.Threshold("mutationReportHigh", 100)).ToString(CultureInfo.InvariantCulture);
-    var directory = Path.Combine(Repository.MutationOutput, component);
-    var json = Repository.MutationReport(component);
+    var directory = Path.Combine(Repository.MutationOutput, target.Name);
+    var json = target.Report;
     Directory.CreateDirectory(Path.GetDirectoryName(json)!);
     File.Delete(json);
     File.Delete(Path.ChangeExtension(json, "html"));
 
     // Only the combined counts determine whether the score passes.
     var process = new ProcessStartInfo("dotnet", ["tool", "run", "dotnet-stryker", "--",
-        "--skip-version-check", "--project", Path.GetFileName(Repository.Project(component)), "--output", directory,
+        "--skip-version-check", "--project", Path.GetFileName(Repository.Project(target.Component)), "--output", directory,
         "--break-at", "0", "--threshold-low", floor, "--threshold-high", high])
     {
         WorkingDirectory = Path.Combine(Repository.Root, "DevTunnelSvc.Tests")
     };
-    if (component == "Relay")
+    foreach (var file in target.Filters())
+    {
+        process.ArgumentList.Add("--mutate");
+        process.ArgumentList.Add(file);
+    }
+    if (target.Component == "Relay")
     {
         // Stryker's Roslyn host can't load the SDK's newer Razor generator. Compile views
         // separately, without waiting for the Razor server's idle timeout during analysis.
@@ -101,16 +110,15 @@ static int Mutate(string component)
     return Process.Run(process).ExitCode;
 }
 
-static int CheckMutation()
+static int CheckMutation(bool sharded)
 {
     var (baselineDetected, baselineValid) = MutationBaseline();
     int detected = 0, valid = 0;
-    foreach (var component in Repository.Measured)
+    foreach (var target in MutationTarget.All(sharded))
     {
-        var json = Repository.MutationReport(component);
-        if (new FileInfo(Path.ChangeExtension(json, "html")).Length == 0)
-            throw new InvalidDataException($"Empty mutation report for {component}.");
-        var counts = CountMutants(json);
+        if (new FileInfo(Path.ChangeExtension(target.Report, "html")).Length == 0)
+            throw new InvalidDataException($"Empty mutation report for {target.Name}.");
+        var counts = CountMutants(target);
         detected += counts.Detected;
         valid += counts.Valid;
     }
@@ -123,28 +131,28 @@ static int CheckMutation()
     return 0;
 }
 
-static (int Detected, int Valid) CountMutants(string json)
+static (int Detected, int Valid) CountMutants(MutationTarget target)
 {
-    using var report = JsonDocument.Parse(File.ReadAllBytes(json));
+    using var report = JsonDocument.Parse(File.ReadAllBytes(target.Report));
     int totalKilled = 0, detected = 0, valid = 0;
-    foreach (var file in report.RootElement.GetProperty("files").EnumerateObject())
+    foreach (var (path, file) in target.Files(report.RootElement))
     {
-        var statuses = file.Value.GetProperty("mutants").EnumerateArray()
+        var statuses = file.GetProperty("mutants").EnumerateArray()
             .Select(m => m.GetProperty("status").GetString()).ToArray();
         if (statuses.Any(s => s is not ("Killed" or "Survived" or "NoCoverage" or "Timeout" or "Ignored" or "CompileError" or "RuntimeError")))
-            throw new InvalidDataException($"Unrecognized mutant status in {file.Name}.");
+            throw new InvalidDataException($"Unrecognized mutant status in {path}.");
         var killed = statuses.Count(s => s == "Killed");
         var found = killed + statuses.Count(s => s == "Timeout");
         var fileValid = found + statuses.Count(s => s is "Survived" or "NoCoverage");
         if (fileValid > 0 && killed == 0)
-            throw new InvalidDataException($"No mutant was killed in {file.Name}.");
+            throw new InvalidDataException($"No mutant was killed in {path}.");
         totalKilled += killed;
         detected += found;
         valid += fileValid;
     }
 
     if (totalKilled == 0)
-        throw new InvalidDataException($"No production mutant was killed in {json}; check mutation scope and test discovery.");
+        throw new InvalidDataException($"No production mutant was killed in {target.Report}; check mutation scope and test discovery.");
     return (detected, valid);
 }
 

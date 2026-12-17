@@ -1,9 +1,13 @@
 #!/usr/bin/env dotnet
 #:property PublishAot=false
+#:include Repository.cs
+#:include GitChanges.cs
+#:include MutationTarget.cs
 #:include MutationFeedback.cs
 using System.Text.Json;
 
 const string path = "DevTunnelSvc/Core/Service/Mapping.cs";
+var target = new MutationTarget("Core");
 var changes = new Dictionary<string, int[]>(StringComparer.Ordinal) { [path] = [7, 8, 20] };
 var report = JsonElement.Parse("""
     {"projectRoot":"C:\\src\\Core","files":{
@@ -16,20 +20,20 @@ var report = JsonElement.Parse("""
       "Other/Mapping.cs":{"mutants":[{"status":"NoCoverage"}]}
     }}
     """);
-var findings = MutationFeedback.Find(report, "Core", changes, _ => "fixture\n").ToArray();
-if (findings is not [{ Line: 7, Id: "1", Status: "Survived" }, { Line: 20, Id: "2", Status: "NoCoverage" }])
+var findings = MutationFeedback.Find(report, target, changes, _ => "fixture\n").ToArray();
+if (findings is not [{ Line: 7, Id: "1", Status: "Survived", Report: "Core" }, { Line: 20, Id: "2", Status: "NoCoverage" }])
     throw new InvalidDataException("Match each relevant mutant once on its first changed line, not an adjacent line or same-named file.");
 var relative = JsonElement.Parse("""
     {"files":{"Service/Mapping.cs":{"source":"fixture","mutants":[
       {"id":"3","mutatorName":"condition","status":"Survived","location":{"start":{"line":8,"column":2},"end":{"line":8,"column":4}}}
     ]}}}
     """);
-if (MutationFeedback.Find(relative, "Core", changes, _ => "fixture").Single().File != path ||
+if (MutationFeedback.Find(relative, target, changes, _ => "fixture").Single().File != path ||
     MutationFeedback.EscapePath("a%,b:\r\n") != "a%25%2Cb%3A%0D%0A")
     throw new InvalidDataException("Project-relative paths must resolve and annotation properties must be escaped.");
 try
 {
-    _ = MutationFeedback.Find(relative, "Core", changes, _ => "new content").ToArray();
+    _ = MutationFeedback.Find(relative, target, changes, _ => "new content").ToArray();
     throw new InvalidOperationException("A stale report cannot identify affected lines.");
 }
 catch (InvalidDataException ex) when (ex.Message.Contains(path, StringComparison.Ordinal)) { }

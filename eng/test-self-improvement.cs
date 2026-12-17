@@ -2,6 +2,7 @@
 #:property PublishAot=false
 #:include Repository.cs
 #:include GitChanges.cs
+#:include FixtureFiles.cs
 #:include ImprovementGit.cs
 #:include ImprovementAgent.cs
 
@@ -31,9 +32,7 @@ Reject<InvalidDataException>(() => ImprovementAgent.ReadAnswer(continuation.Repl
 var scratch = Directory.CreateTempSubdirectory("devtunnelsvc-improvement-");
 try
 {
-    Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", Path.Combine(scratch.FullName, "gitconfig"));
-    Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", "1");
-    Environment.SetEnvironmentVariable("GIT_ALLOW_PROTOCOL", "file");
+    FixtureFiles.IsolateGit(scratch);
     foreach (var role in new[] { "AUTHOR", "COMMITTER" })
     {
         Environment.SetEnvironmentVariable($"GIT_{role}_NAME", "Local fixture");
@@ -116,16 +115,7 @@ try
     File.WriteAllBytes(Path.Combine(binary.Root, "README.md"), [0, 1, 2]);
     Reject<InvalidDataException>(() => binary.Commit(final, "Not reviewable as text"));
 }
-finally
-{
-    if (OperatingSystem.IsWindows())
-    {
-        // Git marks loose objects read-only. This fixture never shares objects with another checkout.
-        foreach (var file in scratch.EnumerateFiles("*", SearchOption.AllDirectories).Where(file => file.IsReadOnly))
-            file.IsReadOnly = false;
-    }
-    scratch.Delete(recursive: true);
-}
+finally { FixtureFiles.DeleteGitFixture(scratch); }
 
 static void Reject<T>(Action action) where T : Exception
 {

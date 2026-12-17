@@ -2,25 +2,28 @@
 #:property PublishAot=false
 #:include Repository.cs
 #:include GitChanges.cs
+#:include MutationTarget.cs
 #:include MutationFeedback.cs
 using System.Text.Json;
 
-if (args.Length > 1)
+var sharded = args is ["--sharded", ..];
+var revisions = sharded ? args[1..] : args;
+if (revisions.Length > 1)
 {
-    Console.Error.WriteLine("Usage: dotnet eng/mutation-feedback.cs [base-revision]");
+    Console.Error.WriteLine("Usage: dotnet eng/mutation-feedback.cs [--sharded] [base-revision]");
     return 2;
 }
 
 var output = Path.Combine(Repository.MutationOutput, "changed-lines.json");
 File.Delete(output);
-var changes = GitChanges.ForRun(args.SingleOrDefault());
+var changes = GitChanges.ForRun(revisions.SingleOrDefault());
 var changed = changes.Files.Where(path => path.StartsWith("DevTunnelSvc/", StringComparison.Ordinal) && path.EndsWith(".cs", StringComparison.Ordinal))
     .ToDictionary(path => path, path => changes.Lines(path).Where(line => !line.Removed).Select(line => line.Number).ToArray(), StringComparer.Ordinal);
 var findings = new List<MutationFinding>();
-foreach (var component in Repository.Measured)
+foreach (var target in MutationTarget.All(sharded))
 {
-    using var report = JsonDocument.Parse(File.ReadAllBytes(Repository.MutationReport(component)));
-    findings.AddRange(MutationFeedback.Find(report.RootElement, component, changed, file => GitChanges.Git("show", $"HEAD:{file}")));
+    using var report = JsonDocument.Parse(File.ReadAllBytes(target.Report));
+    findings.AddRange(MutationFeedback.Find(report.RootElement, target, changed, file => GitChanges.Git("show", $"HEAD:{file}")));
 }
 var ordered = findings.OrderBy(f => f.File, StringComparer.Ordinal).ThenBy(f => f.Line).ThenBy(f => f.Id, StringComparer.Ordinal).ToArray();
 var head = GitChanges.Git("rev-parse", "HEAD").Trim();
