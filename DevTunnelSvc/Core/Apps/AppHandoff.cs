@@ -28,7 +28,7 @@ internal static class AppHandoff
             for (var i = 0; i < header.Count; i++)
             {
                 var grant = await Control.ReadAsync(pipe, AppOfferJson.Default.AppGrant, ct);
-                if (UpdateMigrations.RetiresApproval(grant)) continue;
+                if (UpdateMigrations.RetiresTunnel(grant.Offer.Tunnel)) continue;
                 var app = await adopt(grant, ct);
                 try { broker.Add(app); }
                 catch { await app.DisposeAsync(); throw; }

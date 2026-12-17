@@ -481,8 +481,15 @@ public sealed partial class ServiceTests : IAsyncDisposable
             """u8.ToArray());
         using var updating = InstanceLease.Acquire(stateDirectory.FullName);
         Assert.ThrowsExactly<InvalidDataException>(() => mappings.Read());
-        await UpdateInstallation.FinishInstallAsync(Path.Combine(stateDirectory.FullName, "installed"), stateDirectory.FullName,
-            (_, _, _) => Task.CompletedTask, refreshOnly: true, CancellationToken.None);
+        var image = Path.Combine(stateDirectory.FullName, "installed");
+        var startup = Path.Combine(stateDirectory.FullName, "startup");
+        Task Register(string executable, bool refreshOnly, CancellationToken ct)
+        {
+            Assert.IsTrue(refreshOnly, "Migration must not enable startup.");
+            return File.WriteAllTextAsync(startup, executable, ct);
+        }
+        await UpdateInstallation.FinishInstallAsync(image, stateDirectory.FullName, Register, refreshOnly: true, CancellationToken.None);
+        Assert.AreEqual(image, File.ReadAllText(startup));
         var saved = ReadMappingsV2(path);
         Assert.AreEqual("lab/terminal", saved[0].GetProperty("tunnel").GetString());
         Assert.AreEqual("b22e23ba-dba0-430f-ac1e-683b95301276", saved[0].GetProperty("approvalId").GetString());
@@ -547,10 +554,14 @@ public sealed partial class ServiceTests : IAsyncDisposable
     }
 
     [TestMethod]
+    [DataRow("null")]
     [DataRow("""{"version":3,"mappings":[]}""")]
+    [DataRow("""{"version":2,"mappings":[null]}""")]
     [DataRow("""{"version":2,"mappings":[{"kind":"host","tunnel":"relay/lab/web","tunnelPort":80,"localPort":80}]}""")]
     [DataRow("""{"version":2,"mappings":[{"kind":"connect","tunnel":"lab/web","tunnelPort":443,"localPort":443},{"kind":"connect","tunnel":"lab/web","tunnelPort":443,"localPort":5443}]}""")]
     [DataRow("""{"version":1,"mappings":[null]}""")]
+    [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"ssh//web","tunnelPort":80,"localPort":3000}]}""")]
+    [DataRow("""{"version":1,"mappings":[{"kind":"connect","tunnel":"web.","tunnelPort":80,"localPort":5000}]}""")]
     [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"old.use2","tunnelPort":80,"localPort":80},{"kind":"connect","tunnel":"relay/bad.alias/web","tunnelPort":80,"localPort":5000}]}""")]
     [DataRow("""{"version":1,"mappings":[{"kind":"typo","tunnel":"relay/lab/blue-tunnel","tunnelPort":8080,"localPort":3000}]}""")]
     [DataRow("""{"version":1,"mappings":[{"kind":"host","tunnel":"relay/lab/blue-tunnel","tunnelPort":8080,"localPort":0}]}""")]
