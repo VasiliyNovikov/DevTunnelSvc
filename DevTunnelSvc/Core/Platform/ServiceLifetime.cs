@@ -10,13 +10,12 @@ namespace DevTunnelSvc.Platform;
 
 internal static class ServiceLifetime
 {
-    internal static SshKeyHome UserHome => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { } home && Path.IsPathFullyQualified(home)
+    internal static SshHostIdentity UserHome => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) is { } home && Path.IsPathFullyQualified(home)
         ? new(home) : throw new InvalidOperationException("A per-user home directory is required.");
 
-    internal static async Task RunAsync(TextWriter log, ControlPipe name, string stateDirectory, SshKeyHome home, AutoUpdateActions backgroundUpdates,
+    internal static async Task RunAsync(TextWriter log, ControlPipe name, string stateDirectory, SshHostIdentity home, AutoUpdateActions backgroundUpdates,
         CredentialProtection credentials, Func<HttpClient> createRelayTransport, CancellationToken ct, TrayLifetime.Factory? createTray = null,
-        Func<CancellationTokenSource, IDisposable?>? registerShutdown = null, bool serveDesktop = false, AppElevation? elevation = null,
-        Func<string, SshPrograms>? createSshServer = null)
+        Func<CancellationTokenSource, IDisposable?>? registerShutdown = null, bool serveDesktop = false, AppElevation? elevation = null)
     {
         var events = new AppLog(stateDirectory, "service", log.WriteLine);
         events.Write($"Starting DevTunnelSvc {CliApplication.Version}.");
@@ -29,7 +28,7 @@ internal static class ServiceLifetime
             using var term = registerShutdown?.Invoke(lifetime);
             using var transport = createRelayTransport();
             await ServiceHost.RunAsync(name, stateDirectory, home, log, events.Write, backgroundUpdates, credentials, transport,
-                createTray, lifetime, serveDesktop, elevation, createSshServer);
+                createTray, lifetime, serveDesktop, elevation);
         }
         catch (Exception ex) { events.Write($"Service failed: {AppLog.ErrorCode(ex)}"); throw; }
         events.Write("Service stopped.");

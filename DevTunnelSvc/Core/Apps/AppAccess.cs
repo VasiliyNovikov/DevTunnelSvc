@@ -12,7 +12,10 @@ using HostKey = Microsoft.DevTunnels.Ssh.Algorithms.ECDsa.KeyPair;
 
 namespace DevTunnelSvc.Apps;
 
-internal sealed record SshKeyHome(string Root, bool ServiceOwned = false);
+internal sealed record SshHostIdentity(string Root, bool ServiceOwned = false)
+{
+    internal Func<string, SshPrograms>? CreateServer { get; init; }
+}
 
 internal sealed record AppPublicKey(string Algorithm, string Blob)
 {
@@ -38,10 +41,10 @@ internal sealed class AppAccess(string directory, CredentialProtection protectio
 
     internal SshPrograms OpenServer() => server?.Invoke() ?? throw new InvalidOperationException("Hosting SSH requires the per-user service.");
 
-    internal AppAccess(string directory, SshKeyHome home, CredentialProtection protection, Func<string, SshPrograms>? createSshServer = null)
+    internal AppAccess(string directory, SshHostIdentity home, CredentialProtection protection)
         : this(directory, protection, () => ReadKeys(home))
     {
-        if (!home.ServiceOwned && createSshServer is not null) server = () => createSshServer(home.Root);
+        if (!home.ServiceOwned && home.CreateServer is { } create) server = () => create(home.Root);
     }
 
     internal static string Fingerprint(ReadOnlySpan<byte> key) => "SHA256:" + Convert.ToBase64String(SHA256.HashData(key)).TrimEnd('=');
@@ -66,7 +69,7 @@ internal sealed class AppAccess(string directory, CredentialProtection protectio
             e.AuthenticationTask = Task.FromResult<ClaimsPrincipal?>(new ClaimsPrincipal(new ClaimsIdentity(AuthenticationMethods.PublicKey)));
     }
 
-    internal static IReadOnlySet<AppPublicKey> ReadKeys(SshKeyHome home)
+    internal static IReadOnlySet<AppPublicKey> ReadKeys(SshHostIdentity home)
     {
         if (home.ServiceOwned) throw new InvalidOperationException("Hosting apps requires the per-user service, not Windows Service mode.");
         var folder = Path.Combine(home.Root, ".ssh");

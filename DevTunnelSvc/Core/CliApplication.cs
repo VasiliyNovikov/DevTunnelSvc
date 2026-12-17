@@ -84,8 +84,9 @@ internal sealed class CliApplication(IHostPlatform platform)
     }
 
     public Task RunServiceAsync(TextWriter log, CancellationToken ct, TrayLifetime.Factory? tray = null, bool serveDesktop = false) =>
-        ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory, ServiceLifetime.UserHome, BackgroundUpdates, platform.Credentials,
-            RelayTransport.CreateClient, ct, tray, platform.RegisterShutdown, serveDesktop, platform.AppElevation, platform.CreateSshServer);
+        ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory,
+            ServiceLifetime.UserHome with { CreateServer = platform.CreateSshServer }, BackgroundUpdates, platform.Credentials,
+            RelayTransport.CreateClient, ct, tray, platform.RegisterShutdown, serveDesktop, platform.AppElevation);
 
     internal static async Task<int> RunAsync(string[] args, TextReader input, TextWriter output, TextWriter error,
         Func<Request, CancellationToken, Task<string>> send, LocalActions actions)

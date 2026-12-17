@@ -62,7 +62,7 @@ public sealed partial class ServiceTests
         using var deadline = AppDeadline();
         var home = stateDirectory.FullName;
         var probe = new CommandPipeProbe(new NativeSshServer(home));
-        var access = new AppAccess(home, new(home), Cli.Credentials, _ => probe);
+        var access = new AppAccess(home, new(home) { CreateServer = _ => probe }, Cli.Credentials);
         await using var worker = new TunnelService(backend, mappings, RecordEvent, access);
         var target = await PublishSshAsync(worker, deadline.Token);
         using var client = await LoginAsync(target.Port, target.Identity, target.Hosts, deadline.Token);
