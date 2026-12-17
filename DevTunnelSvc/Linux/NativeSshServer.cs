@@ -24,15 +24,15 @@ internal sealed partial class NativeSshServer(string home) : SshPrograms
         // setsid makes the command the leader of a new session and process group, retaining the redirected pipes.
         start.StartDetached = true;
         var child = Process.Start(start)!;
-        return (child, new CommandGroup(child));
+        return (child, new CommandGroup(child.Id));
     }
 
-    private sealed class CommandGroup(Process leader) : IDisposable
+    private sealed class CommandGroup(int groupId) : IDisposable
     {
         public void Dispose()
         {
             const int sigkill = 9, noSuchProcess = 3;
-            if (leader.HasExited || KillGroup(leader.Id, sigkill) == 0) return;
+            if (KillGroup(groupId, sigkill) == 0) return;
             var error = Marshal.GetLastPInvokeError();
             if (error != noSuchProcess) throw new Win32Exception(error);
         }

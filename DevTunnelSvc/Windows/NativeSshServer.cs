@@ -66,7 +66,9 @@ internal static partial class CommandJob
 
     internal static Process Start(SafeFileHandle job, ProcessStartInfo start)
     {
-        // Assign before any command can spawn children. A service such as Herdr can explicitly break away.
+        // Restrict inheritance to this command's pipes on Windows. The Unix equivalent requires Linux 5.11.
+        start.InheritedHandles = [];
+        // Assign before the command can spawn children. Only processes requesting breakaway leave this job.
         start.StartSuspended = true;
         var child = Process.Start(start)!;
         try

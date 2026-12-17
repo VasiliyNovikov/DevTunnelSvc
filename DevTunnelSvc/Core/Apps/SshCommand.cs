@@ -14,24 +14,30 @@ internal static class SshCommand
         using var io = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var command = server.Start(start);
         using var process = command.Child;
+        var exit = EndGroupAsync(process, command.Group, io.Token);
         var input = SendInputAsync(stream, process, io.Token);
         var stdout = output.CopyAsync(process.StandardOutput.BaseStream, stderr: false, io.Token);
         var stderr = output.CopyAsync(process.StandardError.BaseStream, stderr: true, io.Token);
         try
         {
-            await DrainAsync(process.WaitForExitAsync(ct), stdout, stderr, input, ct);
+            await DrainAsync(exit, stdout, stderr, input, ct);
         }
         finally
         {
             await io.CancelAsync();
-            try
-            {
-                command.Group.Dispose();
-                await process.WaitForExitAsync(CancellationToken.None);
-            }
+            try { await exit; }
             finally { await Task.WhenAll(input, stdout, stderr).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); }
         }
         await stream.Channel.CloseAsync((uint)process.ExitCode, ct);
+    }
+
+    private static async Task EndGroupAsync(Process leader, IDisposable group, CancellationToken ct)
+    {
+        // Don't wait for output EOF to terminate attached children: they can hold the pipes open after the shell exits.
+        try { await leader.WaitForExitAsync(ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally { group.Dispose(); }
+        await leader.WaitForExitAsync(CancellationToken.None);
     }
 
     private static ProcessStartInfo StartInfo(HostedApp program, Func<IDictionary<string, string>>? environment)
@@ -40,7 +46,6 @@ internal static class SshCommand
         {
             WorkingDirectory = program.WorkingDirectory,
             UseShellExecute = false,
-            InheritedHandles = [],
             CreateNoWindow = true,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

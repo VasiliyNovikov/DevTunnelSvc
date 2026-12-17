@@ -129,30 +129,37 @@ public sealed partial class ServiceTests
     });
 
     [TestMethod]
-    public Task SshServerUnhostLeavesAnExplicitlyDetachedServiceRunning()
+    [DataRow(false)]
+    [DataRow(true)]
+    public Task SshServerClosesAttachedChildrenButNotDetachedServices(bool detached)
     {
         RequireOpenSshFixture();
-        return WithSshServerAsync(CheckDetachedServiceAsync);
+        return WithSshServerAsync((service, ssh, ct) => CheckChildLifetimeAsync(service, ssh, detached, ct));
     }
 
-    private async Task CheckDetachedServiceAsync(TunnelService service, SshClient ssh, CancellationToken ct)
+    private async Task CheckChildLifetimeAsync(TunnelService service, SshClient ssh, bool detached, CancellationToken ct)
     {
         var hold = Path.Combine(stateDirectory.FullName, "hold");
         File.WriteAllText(hold, "");
-        // Like a Herdr core started by its connect command, the child opens a new session and closes inherited pipes.
-        using var command = await ssh.ExecuteAsync("""
+        // Only the detached service leaves the group and closes its copy of the SSH pipes.
+        var start = detached ? "setsid" : "";
+        var redirect = detached ? "</dev/null >/dev/null 2>&1" : "";
+        var finish = detached ? "wait" : "exit 37";
+        using var command = await ssh.ExecuteAsync($"""
             IFS= read -r root && cd "$root" || exit 1
-            setsid timeout 30 /bin/sh -c 'touch ready; while test -f hold; do sleep 0.02; done; touch finished' </dev/null >/dev/null 2>&1 &
-            wait
+            {start} timeout --foreground 30 /bin/sh -c 'touch ready; while test -f hold; do sleep 0.02; done; touch finished' {redirect} &
+            while ! test -f ready; do sleep 0.02; done
+            {finish}
             """, ct);
         try
         {
             await command.WriteLineAsync(stateDirectory.FullName, ct);
             await WaitForMarkerAsync("ready", ct);
+            if (!detached) Assert.AreEqual(37, await command.GetExitCodeAsync(ct));
             await service.ExecuteAsync(Request.RemoveMapping(true, "host:lab/blue-tunnel:8080"), ct).WaitAsync(ct);
         }
         finally { File.Delete(hold); }
-        await WaitForMarkerAsync("finished", ct);
+        if (detached) await WaitForMarkerAsync("finished", ct);
     }
 
     private async Task WaitForMarkerAsync(string name, CancellationToken ct)

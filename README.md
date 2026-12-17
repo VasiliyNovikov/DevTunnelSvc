@@ -136,7 +136,9 @@ The SSH library supports server-initiated key rotation. Clients that initiate an
 
 Modern `scp` and `sftp` use the system's `sftp-server` program, not the system SSH service. On Windows this is `System32\OpenSSH\sftp-server.exe` from the OpenSSH Server feature; on Debian/Ubuntu install `openssh-sftp-server`. Without the helper, shell and command sessions still work. After installing it, unhost and publish again.
 
-For Herdr with the remote core already installed, run `hc machine add app@127.0.0.1:2222 --name work`. For `hc machine add --install`, use an SSH config alias with `HostName 127.0.0.1`, `Port 2222` and `User app` so both `ssh` and `scp` use the same destination. `devtunnelsvc unhost work:8022` closes the listener and its SSH sessions and forgets the mapping. Services that explicitly detach from a command, including Herdr's remote core, can keep running; stop them separately.
+`devtunnelsvc unhost work:8022` closes the listener and its SSH sessions and forgets the mapping. Services that explicitly detach from a command can keep running; stop them separately.
+
+**Example: Herdr.** With the remote core already installed, run `hc machine add app@127.0.0.1:2222 --name work`. For `hc machine add --install`, use an SSH config alias with `HostName 127.0.0.1`, `Port 2222` and `User app` so both `ssh` and `scp` use the same destination.
 
 #### Windows: approve an elevated app for this sign-in
 

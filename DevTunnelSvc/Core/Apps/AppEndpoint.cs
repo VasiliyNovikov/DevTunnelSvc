@@ -58,7 +58,7 @@ internal sealed class AppEndpoint : IAppEndpoint
     {
         try { await run(); }
         catch (OperationCanceledException) { /* Peer disconnect, handshake deadline or unhost. */ }
-        // Killing a command tree can report one native error per descendant that could not be stopped.
+        // Concurrent session shutdown can report several failures. Don't mask unexpected ones.
         catch (Exception ex) when (IsSessionError(ex) ||
             ex is AggregateException { InnerExceptions.Count: > 0 } group && group.Flatten().InnerExceptions.All(IsSessionError))
         {
