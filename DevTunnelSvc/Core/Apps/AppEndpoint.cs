@@ -27,7 +27,7 @@ internal sealed class AppEndpoint : IAppEndpoint
     private readonly TraceSource trace = new("DevTunnelSvc.SshApp", SourceLevels.Off);
 
     internal static AppEndpoint ForUser(Mapping map, AppAccess access) => map.IsSshServer
-        ? new(SshPrograms.ForHome(access.UserHome), access)
+        ? new(access.OpenServer(), access)
         : new(map.App ?? throw new ArgumentException("Missing hosted application."), access);
 
     internal AppEndpoint(SshPrograms server, AppAccess access, Func<IDictionary<string, string>>? environment = null)

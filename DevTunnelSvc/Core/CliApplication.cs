@@ -18,6 +18,7 @@ internal interface IHostPlatform
     Task<string> SendAsync(Request request, CancellationToken ct) => Control.SendAsync(request, Endpoint, ct);
     Func<UpdateOptions, CancellationToken, Task<string>>? NativeUpdate => null;
     AppElevation? AppElevation => null;
+    SshPrograms CreateSshServer(string home);
     Task LaunchServiceAsync(CancellationToken ct);
     Task<string> StopAsync(Func<CancellationToken, Task<string>> stopForeground, CancellationToken ct) => stopForeground(ct);
     void RequireForegroundAllowed() { }
@@ -84,7 +85,7 @@ internal sealed class CliApplication(IHostPlatform platform)
 
     public Task RunServiceAsync(TextWriter log, CancellationToken ct, TrayLifetime.Factory? tray = null, bool serveDesktop = false) =>
         ServiceLifetime.RunAsync(log, Control.PipeName, InstanceLease.DefaultDirectory, ServiceLifetime.UserHome, BackgroundUpdates, platform.Credentials,
-            RelayTransport.CreateClient, ct, tray, platform.RegisterShutdown, serveDesktop, platform.AppElevation);
+            RelayTransport.CreateClient, ct, tray, platform.RegisterShutdown, serveDesktop, platform.AppElevation, platform.CreateSshServer);
 
     internal static async Task<int> RunAsync(string[] args, TextReader input, TextWriter output, TextWriter error,
         Func<Request, CancellationToken, Task<string>> send, LocalActions actions)

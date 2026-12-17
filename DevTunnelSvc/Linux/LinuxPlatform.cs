@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using DevTunnelSvc.Apps;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Updates;
 
@@ -25,6 +26,7 @@ internal sealed class LinuxPlatform(string configDirectory, string dataDirectory
 
     public CredentialProtection Credentials { get; } = new("github.json", bytes => bytes, bytes => bytes);
     public LoginDesktop Desktop { get; } = LinuxDesktop.Create(Environment.GetEnvironmentVariable);
+    public SshPrograms CreateSshServer(string home) => new NativeSshServer(home);
 
     [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Linux bundles load this assembly from memory.")]
     public bool IsPublished(string executable) => typeof(LinuxPlatform).Assembly.Location.Length == 0;

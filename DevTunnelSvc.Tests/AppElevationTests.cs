@@ -1,6 +1,7 @@
 using System.IO.Pipes;
 using System.Security.Cryptography;
 using DevTunnelSvc.Apps;
+using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using Tmds.Ssh;
@@ -98,7 +99,7 @@ public sealed partial class ServiceTests
             var pin = new MemoryStream();
             pins.Add(pin);
             var endpoint = grant.Offer.IsSshServer
-                ? new AppEndpoint(SshPrograms.ForHome(test.stateDirectory.FullName), auth)
+                ? new AppEndpoint(new NativeSshServer(test.stateDirectory.FullName), auth)
                 : new AppEndpoint(grant.Offer.App!, auth);
             return Task.FromResult(new ApprovedApp(grant, endpoint, pin));
         }
@@ -266,6 +267,9 @@ public sealed partial class ServiceTests
         var previousId = mappings.Read().Single().ApprovalId;
         await using var restarted = fixture.Worker();
         await WaitForStateAsync(restarted, "Awaiting elevation", fixture.Token);
+        var mismatch = await Cli.CaptureAsync(["host-ssh", $"blue-tunnel:8080:{port}", "--elevated"],
+            restarted.ExecuteAsync, Cli.NoLocalActions with { Elevation = fixture.Client });
+        Assert.Contains("already exists", mismatch.Error);
         Assert.AreEqual(1, fixture.Launches);
         fixture.Decline = true;
         Assert.Contains("declined", (await fixture.HostAsync(restarted, port)).Error);
@@ -307,7 +311,7 @@ public sealed partial class ServiceTests
         await using var fixture = new ApprovalFixture(this);
         await fixture.WithApprovedAppAsync(worker => worker.ExecuteAsync(new("shutdown"), fixture.Token));
         var map = mappings.Read().Single();
-        foreach (var changed in new[] { map with { Tunnel = TunnelKey.Parse("lab/other-tunnel") },
+        foreach (var changed in new[] { map.WithSshServer(), map with { Tunnel = TunnelKey.Parse("lab/other-tunnel") },
             map with { TunnelPort = 9876 }, map with { LocalPort = 0 } })
         {
             var denied = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => fixture.Client.AttachAsync(changed, fixture.Token));
@@ -494,12 +498,12 @@ public sealed partial class ServiceTests
         var empty = new AppOffer("relay/lab/blue-tunnel", 8022, 8023, app, [], AppOffer.CurrentVersion);
         Assert.Contains("SSH keys", Assert.ThrowsExactly<InvalidDataException>(() => empty.Validate()).Message);
         Assert.Contains("protocol", Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Version = 0 }).Validate()).Message);
-        Assert.ThrowsExactly<InvalidDataException>(() => (empty with { App = null }).Validate());
-        Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Version = AppOffer.SshVersion }).Validate());
         AuthorizeTestKey();
         var key = AppAccess.ReadKeys(new(stateDirectory.FullName)).Single();
-        Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Keys = [key, null!] }).Validate());
-        Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Keys = [.. Enumerable.Repeat(key, 13)] }).Validate());
+        var valid = empty with { Keys = [key] };
+        AppOffer[] invalid = [valid with { App = null }, valid with { Version = AppOffer.SshVersion },
+            valid with { Keys = [key, null!] }, valid with { Keys = [.. Enumerable.Repeat(key, 13)] }];
+        foreach (var offer in invalid) Assert.ThrowsExactly<InvalidDataException>(() => offer.Validate());
         Assert.Contains("encoding", Assert.ThrowsExactly<InvalidDataException>(() => (key with { Algorithm = "ssh-ed25519" }).Describe()).Message);
         Assert.ThrowsExactly<InvalidDataException>(() => (key with { Blob = "invalid!" }).Describe());
         Assert.ThrowsExactly<InvalidDataException>(() => (key with { Algorithm = "unsupported" }).Describe());

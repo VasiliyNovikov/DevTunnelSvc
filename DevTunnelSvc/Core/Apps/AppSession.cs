@@ -29,7 +29,7 @@ internal sealed class AppSession(HostedApp app, SshPrograms? server, Func<IDicti
         var program = await start.Task.WaitAsync(channelLifetime.Token);
         lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
         if (terminal.Requested) await terminal.RunAsync(program, stream!, channelLifetime.Token);
-        else await SshCommand.RunAsync(program, stream!, session.Output!, environment, channelLifetime.Token);
+        else await SshCommand.RunAsync(server!, program, stream!, session.Output!, environment, channelLifetime.Token);
         // OpenSSH sends its disconnect after the channel closes. Cutting the transport first can
         // replace a successful exit status with a broken pipe (255).
         await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);

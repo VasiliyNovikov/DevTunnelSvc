@@ -12,6 +12,7 @@ internal sealed class WindowsPlatform(Func<WindowsServiceRegistration?> registra
 {
     internal Func<UpdateOptions, CancellationToken, Task<string>>? ManagedUpdate { get; init; }
     public AppElevation? AppElevation { get; init; }
+    public SshPrograms CreateSshServer(string home) => new NativeSshServer(home);
     public ControlPipe Endpoint => registration()?.Instance?.Pipe ?? new ControlPipe(Control.PipeName);
 
     public Task<string> SendAsync(Request request, CancellationToken ct) =>

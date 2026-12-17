@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using DevTunnelSvc.Apps;
+using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
 using Microsoft.DevTunnels.Ssh.IO;
 using Tmds.Ssh;
@@ -83,26 +84,81 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
-    public async Task SshServerRejectsUnauthenticatedAndUnsupportedRequestsAndStopsActiveCommands()
+    public async Task SshServerRejectsUnauthenticatedAndUnsupportedRequests()
     {
         using var deadline = AppDeadline();
         var ct = deadline.Token;
         await using var service = CreateService(backend);
         var (port, key, hosts) = await PublishSshAsync(service, ct);
         await Assert.ThrowsAsync<SshConnectionException>(() => LoginAsync(port, key, hosts, ct, "other"));
+        await AssertRequestDeniedAsync(port, key, hosts, peer => peer.ExecuteAsync("echo ok\0suffix", ct), ct);
         await AssertRequestDeniedAsync(port, key, hosts, peer => peer.ExecuteSubsystemAsync("other", ct), ct);
         await AssertRequestDeniedAsync(port, key, hosts, peer => peer.OpenTcpConnectionAsync("127.0.0.1", port, ct), ct);
-        if (SshPrograms.ForHome(stateDirectory.FullName).Sftp is null)
+        if (new NativeSshServer(stateDirectory.FullName).Sftp is null)
             await AssertRequestDeniedAsync(port, key, hosts, peer => peer.ExecuteSubsystemAsync("sftp", ct), ct);
-        using var ssh = await LoginAsync(port, key, hosts, ct);
+    }
+
+    private async Task WithSshServerAsync(Func<TunnelService, SshClient, CancellationToken, Task> exercise)
+    {
+        using var deadline = AppDeadline();
+        await using var worker = CreateService(backend);
+        var (port, identity, hosts) = await PublishSshAsync(worker, deadline.Token);
+        using var client = await LoginAsync(port, identity, hosts, deadline.Token);
+        await exercise(worker, client, deadline.Token);
+    }
+
+    [TestMethod]
+    [DataRow("TERM")]
+    [DataRow("unhost")]
+    public Task SshServerStopsOnlyTheSelectedCommandOrMapping(string action) => WithSshServerAsync(async (worker, ssh, ct) =>
+    {
         using var running = await ssh.ExecuteAsync(OperatingSystem.IsWindows() ? "echo ready & set /p input=" : "echo ready; read input", ct);
         await ReadUntilAsync(running, "ready", ct);
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var observe = running.ExecutionAborted.Register(() => closed.TrySetResult());
-        await service.ExecuteAsync(Request.RemoveMapping(true, "host:lab/blue-tunnel:8080"), ct).WaitAsync(ct);
+        var map = mappings.Read().Single();
+        if (action == "unhost") await worker.ExecuteAsync(Request.RemoveMapping(true, map.Name), ct).WaitAsync(ct);
+        else Assert.IsTrue(running.SendSignal(action));
         await closed.Task.WaitAsync(ct);
-        AssertPortFree(port);
-        Assert.IsEmpty(mappings.Read());
+        if (action == "unhost")
+        {
+            AssertPortFree(map.LocalPort);
+            Assert.IsEmpty(mappings.Read());
+        }
+        else Assert.Contains($"{map.Name}  Connected", await worker.ExecuteAsync(new("status"), ct));
+    });
+
+    [TestMethod]
+    public Task SshServerUnhostLeavesAnExplicitlyDetachedServiceRunning()
+    {
+        RequireOpenSshFixture();
+        return WithSshServerAsync(CheckDetachedServiceAsync);
+    }
+
+    private async Task CheckDetachedServiceAsync(TunnelService service, SshClient ssh, CancellationToken ct)
+    {
+        var hold = Path.Combine(stateDirectory.FullName, "hold");
+        File.WriteAllText(hold, "");
+        // Like a Herdr core started by its connect command, the child opens a new session and closes inherited pipes.
+        using var command = await ssh.ExecuteAsync("""
+            IFS= read -r root && cd "$root" || exit 1
+            setsid timeout 30 /bin/sh -c 'touch ready; while test -f hold; do sleep 0.02; done; touch finished' </dev/null >/dev/null 2>&1 &
+            wait
+            """, ct);
+        try
+        {
+            await command.WriteLineAsync(stateDirectory.FullName, ct);
+            await WaitForMarkerAsync("ready", ct);
+            await service.ExecuteAsync(Request.RemoveMapping(true, "host:lab/blue-tunnel:8080"), ct).WaitAsync(ct);
+        }
+        finally { File.Delete(hold); }
+        await WaitForMarkerAsync("finished", ct);
+    }
+
+    private async Task WaitForMarkerAsync(string name, CancellationToken ct)
+    {
+        var path = Path.Combine(stateDirectory.FullName, name);
+        while (!File.Exists(path)) await Task.Delay(15, ct);
     }
 
     [TestMethod]

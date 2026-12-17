@@ -50,4 +50,6 @@ The WebSocket relay restores only offline metadata, never leases, routes or API 
 
 Hosted SSH is per-user only. `AppTunnel` owns the listener and endpoint. `host-app` accepts only a PTY-backed shell request for its fixed program. Only the distinct `host-ssh` mapping supplies `SshPrograms` for a shell, `exec` or the system SFTP subsystem. `AppTerminal` owns PTYs, while `SshCommand` pipes bytes without a terminal and `CommandOutput` accounts for stdout and stderr against one SSH window.
 
+The native hosts select the programs and own each non-terminal command's process group. Stop the Windows job or Linux process group, not a tree of parent PIDs: a remote service like Herdr can explicitly leave the group to outlive the SSH transport.
+
 Windows [elevated approvals](README.md#windows-approve-an-elevated-app-for-this-sign-in) belong to the sign-in helper, not SCM. Bind each approval to its route and access type. A fixed app uses a v1 offer; an SSH server uses a v2 offer with no caller-supplied program. The helper selects and pins its own programs, including the optional SFTP helper, and checks the same selection on handoff. Persist the mapping kind and approval ID, not the elevated command or approved keys. A missing approval must not trigger a prompt during startup or an incoming connection.

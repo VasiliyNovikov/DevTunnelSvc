@@ -99,7 +99,7 @@ internal sealed class ApprovedPrograms : IDisposable
         return await image.DigestAsync(ct);
     }
 
-    internal async Task<string> PinAsync(SshPrograms server, CancellationToken ct)
+    internal async Task<string> PinAsync(NativeSshServer server, CancellationToken ct)
     {
         async Task<string> DescribeAsync(HostedApp app) =>
             $"{app.Executable}\nSHA-256: {await PinAsync(app, ct)}";
@@ -131,7 +131,7 @@ internal sealed class WindowsAppReview(string directory, CredentialProtection cr
     private async Task<ApprovedApp> OpenAsync(AppOffer offer, AppGrant? previous, CancellationToken ct)
     {
         offer.Validate();
-        var server = offer.IsSshServer ? SshPrograms.Windows(ApprovedEnvironment.UserHome, elevated: true) : null;
+        var server = offer.IsSshServer ? new NativeSshServer(ApprovedEnvironment.UserHome, elevated: true) : null;
         var images = new ApprovedPrograms();
         try
         {

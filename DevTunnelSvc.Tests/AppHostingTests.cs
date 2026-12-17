@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using DevTunnelSvc.Apps;
+using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using Microsoft.DevTunnels.Ssh.Events;
@@ -19,7 +20,8 @@ namespace DevTunnelSvc.Tests;
 public sealed partial class ServiceTests
 {
     private string AuthorizedKeys => Path.Combine(stateDirectory.FullName, ".ssh", "authorized_keys");
-    private AppAccess Access(bool managed = false) => new(stateDirectory.FullName, new(stateDirectory.FullName, managed), Cli.Credentials);
+    private AppAccess Access(bool managed = false) =>
+        new(stateDirectory.FullName, new(stateDirectory.FullName, managed), Cli.Credentials, home => new NativeSshServer(home));
     private static CancellationTokenSource AppDeadline(int seconds = 15) => new(TimeSpan.FromSeconds(seconds));
 
     private string AuthorizeTestKey()
@@ -200,6 +202,7 @@ public sealed partial class ServiceTests
         Task DeniedAsync(Func<SshClient, Task> request) => AssertRequestDeniedAsync(port, identity, known, request, ct);
         await Assert.ThrowsAsync<SshConnectionException>(() => LoginAsync(port, identity, known, ct, "other"));
         await DeniedAsync(client => client.ExecuteAsync("not-the-hosted-app", ct));
+        await DeniedAsync(client => client.ExecuteAsync("not-the-hosted-app", new ExecuteOptions { AllocateTerminal = true }, ct));
         await DeniedAsync(client => client.ExecuteShellAsync(ct));
         await DeniedAsync(client => client.ExecuteSubsystemAsync("sftp", ct));
         await DeniedAsync(client => client.OpenTcpConnectionAsync("127.0.0.1", port, ct));

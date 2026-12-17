@@ -5,14 +5,15 @@ namespace DevTunnelSvc.Apps;
 
 internal static class SshCommand
 {
-    internal static async Task RunAsync(HostedApp program, SshStream stream, CommandOutput output,
+    internal static async Task RunAsync(SshPrograms server, HostedApp program, SshStream stream, CommandOutput output,
         Func<IDictionary<string, string>>? environment, CancellationToken ct)
     {
         program.RequireAvailable();
         var start = StartInfo(program, environment);
         ct.ThrowIfCancellationRequested();
-        using var process = Process.Start(start)!;
         using var io = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var command = server.Start(start);
+        using var process = command.Child;
         var input = SendInputAsync(stream, process, io.Token);
         var stdout = output.CopyAsync(process.StandardOutput.BaseStream, stderr: false, io.Token);
         var stderr = output.CopyAsync(process.StandardError.BaseStream, stderr: true, io.Token);
@@ -23,18 +24,14 @@ internal static class SshCommand
         finally
         {
             await io.CancelAsync();
-            try { await StopAsync(process); }
+            try
+            {
+                command.Group.Dispose();
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
             finally { await Task.WhenAll(input, stdout, stderr).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); }
         }
         await stream.Channel.CloseAsync((uint)process.ExitCode, ct);
-    }
-
-    private static async Task StopAsync(Process process)
-    {
-        if (process.HasExited) return;
-        try { process.Kill(entireProcessTree: true); }
-        catch (InvalidOperationException) when (process.HasExited) { return; }
-        await process.WaitForExitAsync(CancellationToken.None);
     }
 
     private static ProcessStartInfo StartInfo(HostedApp program, Func<IDictionary<string, string>>? environment)
@@ -43,6 +40,7 @@ internal static class SshCommand
         {
             WorkingDirectory = program.WorkingDirectory,
             UseShellExecute = false,
+            InheritedHandles = [],
             CreateNoWindow = true,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
