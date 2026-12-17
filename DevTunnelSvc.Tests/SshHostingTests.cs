@@ -169,6 +169,38 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
+    public Task SshServerDrainsInputWhenTheCommandClosesStdinBeforeExiting()
+    {
+        RequireOpenSshFixture();
+        return WithSshServerAsync(async (_, ssh, ct) =>
+        {
+            var gate = Path.Combine(stateDirectory.FullName, "pending");
+            File.WriteAllText(gate, "");
+            using var command = await ssh.ExecuteAsync("""
+                IFS= read -r root && cd "$root" || exit 1
+                exec 0<&-
+                echo ready
+                while test -f pending; do sleep 0.02; done
+                printf completed
+                printf warning >&2
+                exit 19
+                """, ct);
+            try
+            {
+                await command.WriteLineAsync(stateDirectory.FullName, ct);
+                await ReadUntilAsync(command, "ready", ct);
+                // More than a channel window, so the sender needs credit even after the reader stopped.
+                await command.WriteAsync(new byte[5 * 1024 * 1024], ct);
+            }
+            finally { File.Delete(gate); }
+            var (output, error) = await command.ReadToEndAsStringAsync(ct);
+            Assert.Contains("completed", output);
+            Assert.AreEqual("warning", error);
+            Assert.AreEqual(19, await command.GetExitCodeAsync(ct));
+        });
+    }
+
+    [TestMethod]
     public async Task SshServerDoesNotAcceptAnAppOrRunUnderAServiceAccount()
     {
         var request = Host with { Command = "host-ssh", LocalPort = appPorts.Reserve() };

@@ -65,8 +65,22 @@ internal static class SshCommand
     {
         // SSH EOF closes only the child's input; a filter can still produce its entire result.
         await using var input = process.StandardInput.BaseStream;
-        try { await stream.CopyToAsync(input, ct); }
-        catch (IOException) when (process.HasExited) { }
+        var buffer = new byte[16384];
+        int count;
+        while ((count = await stream.ReadAsync(buffer, ct)) != 0)
+        {
+            try
+            {
+                await input.WriteAsync(buffer.AsMemory(0, count), ct);
+                await input.FlushAsync(ct);
+            }
+            catch (IOException)
+            {
+                // A command may close stdin before exiting. Keep returning SSH window credit without losing its output.
+                await stream.CopyToAsync(Stream.Null, ct);
+                return;
+            }
+        }
     }
 
     private static async Task DrainAsync(Task exit, Task stdout, Task stderr, Task input, CancellationToken ct)
