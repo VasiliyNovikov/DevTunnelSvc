@@ -14,11 +14,12 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
 
     internal string Evidence { get; } = Directory.CreateDirectory(Path.Combine(checkout.Root, "artifacts", "audit")).FullName;
 
-    internal bool Audit(bool reportOnly, bool revision)
+    internal bool Audit(bool reportOnly, bool revision, MutationBalance[] balances)
     {
         var head = checkout.Head;
         var baseline = checkout.Profiles(head);
         baseline.Describe(catalog, Evidence);
+        MutationBalance.Save(Evidence, balances);
         var task = revision ? """
             Review the staged proposal and artifacts/audit/findings.txt. Evaluate and fix all actionable findings.
             Keep the original scope. Block if any real finding cannot be addressed safely.
@@ -30,11 +31,15 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             reproducible defects, flakes and gaps in behavioral tests. Rank worthwhile improvements using AGENTS.md
             and docs/quality.md, even when CI is green. Report the scope covered, evidence, changes and deferred work.
             """;
-        const string models = """
+        const string maintenance = """
             Assess every role in artifacts/audit/models.json against the model policy in docs/quality.md.
             The controller selects the newest eligible version in each current family by default. Use another
             family only if catalog evidence clearly establishes a stronger model from the same vendor. Otherwise
             use the default. Explain the evidence and any ambiguity in your report.
+            Inspect artifacts/audit/mutation-balance.json. For each Unbalanced component, try to reduce its slowest
+            mutation step by moving a small set of files from Slowest to Fastest. Use measured Files from ReportRun
+            (tested mutants, timeouts and covering tests), not file counts. Report timings and expected benefit.
+            Leave measured work in every shard. Defer for missing reports, runner noise or no well-supported move.
             """;
         var mode = reportOnly ? "Report only. Do not edit. End with NO_CHANGE." : """
             Implement a focused, high-value set of related, well-supported improvements. Reproduce bugs with focused
@@ -43,13 +48,15 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             workflows, dependencies, quality gates or agent instructions. Do not weaken tests or invent busywork.
             For justified family changes only, write artifacts/audit/model-choices.json, for example
             {"implement":{"model":"<eligible ID>","evidence":"<specific catalog evidence>"}}. Omit all other roles.
-            On revision, nominate again only choices that still hold. Never edit eng/model-profiles.json yourself.
-            Nominating or withdrawing a family change counts as READY. Leave routine same-family upgrades to the controller.
+            For justified shard moves only, write artifacts/audit/mutation-moves.json as a map from tracked path to
+            destination part, e.g. {"DevTunnelSvc/Core/Example.cs":2}. Do not edit eng files yourself.
+            On revision, re-submit only nominations and moves that still hold. Submitting or withdrawing them counts
+            as READY. Leave routine same-family upgrades to the controller.
             Leave edits in the worktree. Include the report in the task_complete summary. End both the report and
             summary with one status line: READY if changed, NO_CHANGE if nothing merits publication, or BLOCKED
             if the task cannot be completed or intent is ambiguous.
             """;
-        var answer = Ask($"{task}\n{models}\n{mode}", reportOnly ? Role.Report : Role.Implement);
+        var answer = Ask($"{task}\n{maintenance}\n{mode}", reportOnly ? Role.Report : Role.Implement);
         var ready = Status(answer) switch
         {
             "READY" when !reportOnly => true,
@@ -58,15 +65,16 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
         };
         if (!ready)
         {
-            // Only a staged profile-only proposal can be withdrawn without revising product code.
-            var expected = revision ? $"M  {ModelProfiles.FileName}" : "";
-            if (checkout.Git("status", "--porcelain").TrimEnd() != expected || checkout.Head != head ||
-                File.Exists(Path.Combine(checkout.Root, ModelProfiles.Choices)))
+            // A revision may withdraw controller-owned changes without editing product code.
+            var dirty = checkout.Git("status", "--porcelain", "-z").Split('\0', StringSplitOptions.RemoveEmptyEntries);
+            if (dirty.Any(line => !revision || !line.StartsWith("M  ", StringComparison.Ordinal) || !ImprovementGit.IsSetting(line[3..])) ||
+                checkout.Head != head || File.Exists(Path.Combine(checkout.Root, ModelProfiles.Choices)) ||
+                File.Exists(Path.Combine(checkout.Root, MutationBalance.Moves)))
                 throw new InvalidDataException("Copilot reported no changes with outstanding edits or nominations.");
         }
         if (reportOnly) return false;
-        var upgraded = checkout.UpdateProfiles(baseline, catalog);
-        if (upgraded) File.AppendAllText(summary, "The controller updated the proposed model profiles.\n");
+        var upgraded = checkout.UpdateSettings(baseline, catalog, balances);
+        if (upgraded) File.AppendAllText(summary, "The controller updated the proposed maintenance settings.\n");
         return ready || upgraded;
     }
 
@@ -82,9 +90,11 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             """, Role.Resolve) == "RESOLVED";
     }
 
-    internal bool Review(string feedback)
+    internal bool Review(string feedback, MutationBalance[] balances)
     {
         checkout.Profiles("HEAD").RequireAvailable(catalog);
+        checkout.VerifyShards("HEAD^", "HEAD", balances);
+        MutationBalance.Save(Evidence, balances);
         profiles.Describe(catalog, Evidence);
         File.WriteAllText(Path.Combine(Evidence, "proposal.diff"), checkout.Git("diff", "--no-renames", "HEAD^", "HEAD"));
         var answer = Ask("""
@@ -95,6 +105,8 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             Check model changes independently against the fresh artifacts/audit/models.json and docs/quality.md.
             Require clear catalog evidence for any family switch; if uncertain, request REVISE to the listed
             sameFamily choice. Versions are comparable only within a family.
+            Check any shard reassignment against artifacts/audit/mutation-balance.json. Reject moves that do not
+            plausibly reduce the imbalance, skip sources, or change the gate.
             If there are no actionable findings reply exactly APPROVED. Otherwise reply REVISE on its own first line,
             followed by specific actionable findings with paths and reasoning. If review is incomplete reply BLOCKED.
             """, Role.Review);
@@ -115,8 +127,8 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
                "--allow-tool=shell(git diff)", "--allow-tool=shell(git log)", "--allow-tool=shell(git show)",
                "--allow-tool=shell(git status)"];
         if (role == Role.Implement)
-            tools = [.. tools, $"--allow-tool=write({ModelProfiles.Choices})", "--allow-tool=shell(dotnet build)",
-                     "--allow-tool=shell(dotnet test)", "--autopilot", "--max-autopilot-continues=30"];
+            tools = [.. tools, $"--allow-tool=write({ModelProfiles.Choices})", $"--allow-tool=write({MutationBalance.Moves})",
+                     "--allow-tool=shell(dotnet build)", "--allow-tool=shell(dotnet test)", "--autopilot", "--max-autopilot-continues=30"];
         var start = new ProcessStartInfo("copilot",
         [
             "--output-format=json", "--no-color", "--no-auto-update", "--no-ask-user", "--sync-session=off",

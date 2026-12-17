@@ -2,6 +2,7 @@
 #:property PublishAot=false
 #:include Repository.cs
 #:include GitChanges.cs
+#:include MutationShards.cs
 #:include MutationTarget.cs
 using System.Diagnostics;
 using System.Globalization;

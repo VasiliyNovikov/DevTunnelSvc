@@ -4,6 +4,9 @@
 #:package Microsoft.Copilot.SDK
 #:include Repository.cs
 #:include GitChanges.cs
+#:include MutationShards.cs
+#:include MutationTarget.cs
+#:include MutationBalance.cs
 #:include ImprovementGit.cs
 #:include ImprovementModels.cs
 #:include ImprovementAgent.cs
@@ -44,7 +47,7 @@ switch (args)
     case ["review"]:
         var reviewer = new ImprovementAgent(main.Worktree(tree, candidate), summary, profiles,
             await ModelCatalog.DiscoverAsync(Required("GITHUB_TOKEN"), temp), Copilot);
-        var approved = reviewer.Review(Path.Combine(temp, "findings.txt"));
+        var approved = reviewer.Review(Path.Combine(temp, "findings.txt"), MutationBalance.Load(Path.Combine(temp, "proposal")));
         // Don't spend the full mutation run on a commit that is already stale after the audit.
         if (!approved) Output("decision", "revise");
         else Output("decision", Gh("api", $"{api}/git/ref/heads/main", "--jq", ".object.sha").Trim() == parent ? "approved" : "rebase");
@@ -61,9 +64,11 @@ ImprovementGit? Audit(ModelCatalog models)
     var draft = main.Worktree(tree, parent);
     var agent = new ImprovementAgent(draft, summary, profiles, models, Copilot);
     File.WriteAllText(Path.Combine(agent.Evidence, "tracked.txt"), draft.Git("ls-files"));
-    CollectEvidence(agent.Evidence);
+    var balances = CollectEvidence(agent.Evidence);
     var reportOnly = bool.Parse(Required("REVIEW_ONLY"));
-    return agent.Audit(reportOnly, revision: false) ? Commit(draft, parent, allowWithdrawal: false) : null;
+    if (!agent.Audit(reportOnly, revision: false, balances)) return null;
+    MutationBalance.Save(temp, balances);
+    return Commit(draft, parent, allowWithdrawal: false);
 }
 
 ImprovementGit? Commit(ImprovementGit draft, string start, bool allowWithdrawal)
@@ -96,21 +101,24 @@ ImprovementGit? Resume(ModelCatalog models)
     Gh("run", "download", run, "-n", "candidate-" + sha, "-D", checkpoint);
     main.Load(Path.Combine(checkpoint, "candidate.bundle"), previous, sha);
     if (main.Contains(parent, sha)) return null;
+    var balances = main.SameMutationLayout(previous, parent) ? MutationBalance.Load(checkpoint) : [];
+    main.VerifyShards(previous, sha, balances);
     var draft = main.Worktree(tree, revise ? previous : sha);
     var agent = new ImprovementAgent(draft, summary, profiles, models, Copilot);
     if (revise)
     {
         draft.Git("cherry-pick", "--no-commit", sha);
         Gh("run", "download", run, "-n", "feedback-" + sha, "-D", agent.Evidence);
-        if (!agent.Audit(reportOnly: false, revision: true))
+        if (!agent.Audit(reportOnly: false, revision: true, balances))
             throw new InvalidDataException("Review findings were not addressed.");
-        var profilesOnly = main.Git("diff", "--name-only", previous, sha).TrimEnd() == ModelProfiles.FileName;
-        if (Commit(draft, previous, allowWithdrawal: profilesOnly) == null) return null;
+        var files = main.Git("diff", "--no-renames", "--name-only", "-z", previous, sha).Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        if (Commit(draft, previous, allowWithdrawal: files.All(ImprovementGit.IsSetting)) == null) return null;
         if (draft.Git("diff", "--name-only", sha, "HEAD").Length == 0)
             throw new InvalidDataException("The revision is identical to the rejected proposal.");
     }
     File.AppendAllText(summary, $"Continuing run {run}, candidate `{sha}` on `{parent}`.\n");
     draft.Rebase(parent, agent.Resolve);
+    MutationBalance.Save(temp, balances);
     return draft;
 }
 
@@ -137,35 +145,78 @@ void Publish()
     File.AppendAllText(summary, $"Queued a {(revise ? "revision" : "rebase")} of `{candidate}`. Nothing was pushed.\n");
 }
 
-static void CollectEvidence(string directory)
+MutationBalance[] CollectEvidence(string directory)
 {
     var runs = Gh("run", "list", "--workflow", "ci.yml", "--branch", "main", "--status", "completed", "--limit", "20",
         "--json", "databaseId,headSha,conclusion,createdAt,event,url", "--jq", """map(select(.event == "push" or .event == "repository_dispatch"))""");
     File.WriteAllText(Path.Combine(directory, "runs.json"), runs);
     using var history = JsonDocument.Parse(runs);
+    var comparable = new List<(long Run, JsonElement Jobs)>();
+    long? mutationRun = null;
     var reports = new HashSet<string>(["code-quality", "mutation"], StringComparer.Ordinal);
     foreach (var entry in history.RootElement.EnumerateArray())
     {
-        var run = entry.GetProperty("databaseId").GetInt64().ToString(CultureInfo.InvariantCulture);
+        var id = entry.GetProperty("databaseId").GetInt64();
+        var run = id.ToString(CultureInfo.InvariantCulture);
         var folder = Directory.CreateDirectory(Path.Combine(directory, run)).FullName;
         var jobs = Gh("api", $"{api}/actions/runs/{run}/jobs?per_page=100", "--jq",
             "[.jobs[] | {name,conclusion,started_at,completed_at,steps,check_run_url}]");
         File.WriteAllText(Path.Combine(folder, "jobs.json"), jobs);
         using var results = JsonDocument.Parse(jobs);
-        foreach (var job in results.RootElement.EnumerateArray().Where(j => j.GetProperty("conclusion").GetString() == "failure"))
-        {
-            var check = long.Parse(job.GetProperty("check_run_url").GetString()!.Split('/')[^1], CultureInfo.InvariantCulture);
-            var annotations = Gh("api", $"{api}/check-runs/{check}/annotations?per_page=100", "--jq",
-                "[.[] | {path,start_line,title,message}]");
-            File.WriteAllText(Path.Combine(folder, $"{check}.json"), annotations);
-        }
-        if (reports.Count == 0) continue;
+        var matches = entry.GetProperty("conclusion").GetString() == "success" &&
+            main.SameMutationLayout(entry.GetProperty("headSha").GetString()!, parent);
+        if (matches) comparable.Add((id, results.RootElement.Clone()));
+        CollectFailures(results.RootElement, folder);
+        if (reports.Count == 0 && (!matches || mutationRun != null)) continue;
         var available = Gh("api", $"{api}/actions/runs/{run}/artifacts", "--jq", ".artifacts[] | select(.expired == false) | .name");
-        foreach (var name in available.Split('\n', StringSplitOptions.TrimEntries).Where(reports.Remove))
+        foreach (var name in available.Split('\n', StringSplitOptions.TrimEntries))
+        {
+            var reference = name == "mutation" && matches && mutationRun == null;
+            if (!reports.Remove(name) && !reference) continue;
             Gh("run", "download", run, "-n", name, "-D", Path.Combine(folder, name));
+            if (reference) mutationRun = id;
+        }
     }
     if (reports.Count != 0)
         File.WriteAllText(Path.Combine(directory, "unavailable.txt"), $"No recent unexpired reports for {string.Join(", ", reports)}.");
+    var balances = Repository.Measured.Where(component => MutationShards.Count(component) > 1)
+        .Select(component => MutationBalance.Measure(component, comparable)).ToArray();
+    if (mutationRun is { } sample)
+    {
+        var folder = Path.Combine(directory, sample.ToString(CultureInfo.InvariantCulture), "mutation");
+        foreach (var balance in balances.Where(b => b.Unbalanced && b.Runs.Contains(sample)))
+            AddWorkloads(balance, sample, folder);
+    }
+    return balances;
+}
+
+static void CollectFailures(JsonElement jobs, string folder)
+{
+    foreach (var job in jobs.EnumerateArray().Where(j => j.GetProperty("conclusion").GetString() == "failure"))
+    {
+        var check = long.Parse(job.GetProperty("check_run_url").GetString()!.Split('/')[^1], CultureInfo.InvariantCulture);
+        var annotations = Gh("api", $"{api}/check-runs/{check}/annotations?per_page=100", "--jq",
+            "[.[] | {path,start_line,title,message}]");
+        File.WriteAllText(Path.Combine(folder, $"{check}.json"), annotations);
+    }
+}
+
+static void AddWorkloads(MutationBalance balance, long run, string directory)
+{
+    var reports = new[] { balance.Slowest, balance.Fastest }.ToDictionary(part => part,
+        part => Path.Combine(directory, new MutationTarget(balance.Component, part).Name, "reports", "mutation-report.json"));
+    if (!reports.Values.All(File.Exists))
+    {
+        Console.WriteLine($"Deferring {balance.Component} rebalancing: missing mutation reports in run {run}.");
+        return;
+    }
+    // A historical report may predate a file addition. Inspect its tested mutants, not today's inventory.
+    var component = new MutationTarget(balance.Component);
+    foreach (var (part, path) in reports)
+    {
+        using var report = JsonDocument.Parse(File.ReadAllBytes(path));
+        balance.AddReport(run, part, component.Files(report.RootElement));
+    }
 }
 
 static string Copilot(ProcessStartInfo start)

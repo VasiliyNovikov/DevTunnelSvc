@@ -5,6 +5,8 @@
 #:include Repository.cs
 #:include GitChanges.cs
 #:include FixtureFiles.cs
+#:include MutationShards.cs
+#:include MutationBalance.cs
 #:include ImprovementGit.cs
 #:include ImprovementModels.cs
 #:include ImprovementAgent.cs
@@ -13,6 +15,7 @@ using System.Text.Json;
 using Microsoft.Copilot.Rpc;
 
 _ = new ModelProfiles(File.ReadAllText(Path.Combine(Repository.Root, ModelProfiles.FileName)));
+_ = new MutationShards(File.ReadAllText(Path.Combine(Repository.Root, MutationShards.FileName)));
 
 const string success = "\n{\"type\":\"result\",\"exitCode\":0}";
 const string review = """
@@ -140,6 +143,7 @@ static void CheckModels(ImprovementGit tree, string scratch)
     Directory.CreateDirectory(Path.Combine(tree.Root, "eng"));
     var path = Path.Combine(tree.Root, ModelProfiles.FileName);
     File.WriteAllText(path, initial);
+    File.WriteAllText(Path.Combine(tree.Root, MutationShards.FileName), "{}\n");
     File.WriteAllText(Path.Combine(tree.Root, ".gitignore"), "/artifacts/\n");
     tree.Git("add", "-A");
     tree.Git("commit", "-m", "Configure roles");
@@ -162,10 +166,10 @@ static void CheckModels(ImprovementGit tree, string scratch)
     var summary = Path.Combine(scratch, "summary");
     ImprovementAgent Agent(Func<ProcessStartInfo, string> run) => new(tree, summary, baseline, catalog, run);
     var report = Agent(start => Reply(start, "gpt-4-report", "NO_CHANGE", readOnly: true, effort: "high", context: "default"));
-    if (report.Audit(reportOnly: true, revision: false) || tree.Git("status", "--porcelain").Length != 0)
+    if (report.Audit(reportOnly: true, revision: false, []) || tree.Git("status", "--porcelain").Length != 0)
         throw new InvalidDataException("Report mode must not apply model upgrades.");
     var implement = Agent(start => Reply(start, "gpt-6.9-astra", "NO_CHANGE", readOnly: false));
-    if (!implement.Audit(reportOnly: false, revision: false) || !tree.Commit(parent, "Models only"))
+    if (!implement.Audit(reportOnly: false, revision: false, []) || !tree.Commit(parent, "Models only"))
         throw new InvalidDataException("A model-only upgrade must reach review even without product changes.");
     var candidate = tree.Profiles(tree.Head);
     if (candidate[Role.Implement].Model != "gpt-6.10-astra" || candidate[Role.Review].Model != "claude-opus-6" ||
@@ -173,9 +177,10 @@ static void CheckModels(ImprovementGit tree, string scratch)
         throw new InvalidDataException("Choose the newest eligible release numerically within each family, without churn.");
     var reviewer = Agent(start => Reply(start, "claude-opus-5.5", "APPROVED", readOnly: true));
     var resolver = Agent(start => Reply(start, "gpt-5-merge", "RESOLVED", readOnly: false));
-    if (!reviewer.Review(Path.Combine(scratch, "feedback")) || !resolver.Resolve(["README.md"]))
+    if (!reviewer.Review(Path.Combine(scratch, "feedback"), []) || !resolver.Resolve(["README.md"]))
         throw new InvalidDataException("A candidate must not select its own agents.");
 
+    CheckBalance(tree.Worktree(Path.Combine(scratch, "balance"), tree.Head), catalog, scratch);
     CheckNominations(tree, scratch, catalog);
     Reject<InvalidDataException>(() => candidate.VerifyUpgrade(baseline));
     Reject<InvalidDataException>(() => baseline.VerifyUpgrade(new ModelProfiles(initial.Replace("\"max\"", "\"low\""))));
@@ -201,7 +206,7 @@ static void CheckNominations(ImprovementGit tree, string scratch, ModelCatalog c
         File.WriteAllText(Path.Combine(tree.Root, ModelProfiles.Choices), choice);
         return Reply(start, "gpt-6.10-astra", "READY", readOnly: false);
     });
-    if (!proposer.Audit(reportOnly: false, revision: false) || !tree.Commit(parent, "Family switch"))
+    if (!proposer.Audit(reportOnly: false, revision: false, []) || !tree.Commit(parent, "Family switch"))
         throw new InvalidDataException("Missing model nomination.");
     var cross = tree.Profiles(tree.Head);
     if (cross[Role.Implement].Model != "gpt-11-other" || cross[Role.Review] != baseline[Role.Review])
@@ -211,8 +216,74 @@ static void CheckNominations(ImprovementGit tree, string scratch, ModelCatalog c
     retry.Git("cherry-pick", "--no-commit", tree.Head);
     var revision = new ImprovementAgent(retry, summary, baseline, catalog,
         start => Reply(start, "gpt-6.10-astra", "NO_CHANGE", readOnly: false));
-    if (!revision.Audit(reportOnly: false, revision: true) || retry.Commit(parent, "Withdraw"))
+    if (!revision.Audit(reportOnly: false, revision: true, []) || retry.Commit(parent, "Withdraw"))
         throw new InvalidDataException("Dropping a disputed nomination must restore the existing family without an empty commit.");
+}
+
+static MutationBalance CheckTimings()
+{
+    static JsonElement Timings(int first, int second, string conclusion = "success")
+    {
+        var start = DateTimeOffset.UnixEpoch;
+        return JsonSerializer.SerializeToElement(new[] { first, second }.Select((duration, index) => new
+        {
+            name = $"Mutation (Relay-{index + 1})", conclusion,
+            steps = new[] { new { name = "Run mutation tests", conclusion, started_at = start, completed_at = start.AddSeconds(duration) } }
+        }));
+    }
+
+    var slow = Timings(600, 480);
+    var noisy = Timings(3600, 480);
+    var failed = Timings(900, 480, "failure");
+    var missing = Timings(900, 0);
+    var recent = MutationBalance.Measure("Relay", [(8, failed), (7, missing), (6, slow), (5, slow), (4, noisy)]);
+    MutationBalance Frequent(JsonElement pair) => MutationBalance.Measure("Relay", [(3, pair), (2, pair), (1, noisy)]);
+    if (!recent.Unbalanced || !recent.Runs.SequenceEqual([6L, 5L, 4L]) ||
+        MutationBalance.Measure("Relay", [(4, failed), (3, slow), (2, slow)]).Unbalanced ||
+        Frequent(Timings(720, 600)).Unbalanced || Frequent(Timings(240, 150)).Unbalanced ||
+        Frequent(Timings(480, 480)).Unbalanced)
+        throw new InvalidDataException("Rebalance only persistent, material differences across comparable complete runs.");
+    return recent;
+}
+
+static void CheckBalance(ImprovementGit tree, ModelCatalog catalog, string scratch)
+{
+    var recent = CheckTimings();
+    const string file = "DevTunnelSvc/Relay/Browser/Move.cs";
+    const string moves = """{"DevTunnelSvc/Relay/Browser/Move.cs":2}""";
+    Reject<InvalidDataException>(() => MutationBalance.Rebalance("{}", moves, [recent]));
+    var data = JsonElement.Parse("""{"mutants":[{"status":"Killed","coveredBy":["a","b"]},{"status":"Timeout"},{"status":"Ignored"}]}""");
+    recent.AddReport(6, 1, [(file, data)]);
+    Reject<InvalidDataException>(() => MutationBalance.Rebalance("{}", moves, [recent]));
+    const string stay = "DevTunnelSvc/Relay/Browser/Stay.cs";
+    recent.AddReport(6, 1, [(stay, data)]);
+    if (recent.Files[file] != new MutationBalance.Workload(1, 2, 1, 2))
+        throw new InvalidDataException("Only tested mutants and their covering tests should contribute to file costs.");
+    Reject<InvalidDataException>(() => MutationBalance.Rebalance("{}", moves.Replace("Browser/", ""), [recent]));
+    Reject<InvalidDataException>(() => MutationBalance.Rebalance("{}", moves.Replace("Relay", "Core"), [recent]));
+    Reject<InvalidDataException>(() => _ = new MutationShards(moves.Replace(":2", ":3")));
+    Directory.CreateDirectory(Path.Combine(tree.Root, "DevTunnelSvc", "Relay", "Browser"));
+    foreach (var source in new[] { file, stay, "DevTunnelSvc/Relay/Other.cs" })
+        File.WriteAllText(Path.Combine(tree.Root, source), "class Fixture {}\n");
+    tree.Git("add", "-A");
+    tree.Git("commit", "-m", "Set up tracked sources");
+    var parent = tree.Head;
+    var profiles = tree.Profiles(parent);
+    var agent = new ImprovementAgent(tree, Path.Combine(scratch, "timings"), profiles, catalog, start =>
+    {
+        File.WriteAllText(Path.Combine(tree.Root, MutationBalance.Moves), moves);
+        return Reply(start, "gpt-6.10-astra", "READY", readOnly: false);
+    });
+    if (!agent.Audit(reportOnly: false, revision: false, [recent]) || !tree.Commit(parent, "Rebalance"))
+        throw new InvalidDataException("A shard-only proposal must be reviewable.");
+    var candidate = tree.Head;
+    var layout = new MutationShards(tree.Git("show", $"HEAD:{MutationShards.FileName}"));
+    if (layout.Owner(file) != 2 || layout.Owner(stay) != 1 || tree.SameMutationLayout(parent, candidate))
+        throw new InvalidDataException("Only the nominated source may move; old timings must no longer apply.");
+    tree.VerifyShards(parent, candidate, MutationBalance.Load(agent.Evidence));
+    Reject<InvalidDataException>(() => tree.VerifyShards(parent, candidate, []));
+    File.WriteAllText(Path.Combine(tree.Root, MutationShards.FileName), moves.Replace("Move.cs", "Untracked.cs"));
+    Reject<InvalidDataException>(() => tree.Commit(candidate, "Untracked shard assignment"));
 }
 
 static Model Listing(string id, string vendor = "OpenAI", bool enabled = true, bool max = true, bool longContext = true) => new()

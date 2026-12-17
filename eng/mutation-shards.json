@@ -1,0 +1,10 @@
+{
+  "DevTunnelSvc/Core/Apps/AppHandoff.cs": 1,
+  "DevTunnelSvc/Core/Apps/AppTerminal.cs": 1,
+  "DevTunnelSvc/Core/Service/MappingSession.cs": 4,
+  "DevTunnelSvc/Core/Service/StateFile.cs": 4,
+  "DevTunnelSvc/Core/Updates/UpdateWorker.cs": 3,
+  "DevTunnelSvc/Relay/Browser/BrowserAccess.cs": 2,
+  "DevTunnelSvc/Relay/RelayApplication.cs": 1,
+  "DevTunnelSvc/Relay/RelayEndpoints.cs": 1
+}

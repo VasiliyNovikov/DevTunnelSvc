@@ -64,7 +64,9 @@ jobs:
         if: steps.draft.outputs.candidate != '' && !inputs.review_only
         with:
           name: candidate-${{ steps.draft.outputs.candidate }}
-          path: ${{ runner.temp }}/candidate.bundle
+          path: |
+            ${{ runner.temp }}/candidate.bundle
+            ${{ runner.temp }}/mutation-balance.json
           if-no-files-found: error
 
   review:

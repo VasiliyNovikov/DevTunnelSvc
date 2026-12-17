@@ -11,8 +11,10 @@ var fixture = Directory.CreateTempSubdirectory("devtunnel-mutation-");
 try
 {
     var eng = fixture.CreateSubdirectory("eng");
-    foreach (var file in new[] { "Repository.cs", "GitChanges.cs", "MutationTarget.cs", "quality.cs" })
+    foreach (var file in new[] { "Repository.cs", "GitChanges.cs", "MutationShards.cs", "MutationTarget.cs", "quality.cs" })
         File.Copy(Path.Combine(Repository.Root, "eng", file), Path.Combine(eng.FullName, file));
+    var layout = Path.Combine(eng.FullName, "mutation-shards.json");
+    File.WriteAllText(layout, "{}");
     File.WriteAllText(Path.Combine(fixture.FullName, Repository.BaselineFile), """
         <Project><PropertyGroup><detectedMutants>4</detectedMutants><validMutants>5</validMutants></PropertyGroup></Project>
         """);
@@ -62,6 +64,13 @@ try
     Check(success: false, "The source inventory must catch a file absent from the report.", sharded: true);
     core["New.cs"] = 1;
     WriteShard("Core", core, part: 1);
+    File.WriteAllText(layout, """{"DevTunnelSvc/Core/NewFolder/Extra.cs":2}""");
+    Check(success: false, "Reports from before a rebalance must not pass.", sharded: true);
+    core["NewFolder/Extra.cs"] = 2;
+    WriteShard("Core", core, part: 1);
+    WriteShard("Core", core, part: 2);
+    if (Check(success: true, "Apply the reassignment to both shards.", sharded: true) != score)
+        throw new InvalidDataException("Moving a source changed the aggregate score.");
     File.Delete(JsonPath("Relay-2"));
     Check(success: false, "A full component report cannot replace a missing shard.", sharded: true);
 

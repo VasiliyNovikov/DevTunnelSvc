@@ -2,6 +2,9 @@ using System.Text.Json;
 
 internal sealed record MutationTarget(string Component, int Part = 0)
 {
+    private static readonly Lazy<MutationShards> layout = new(() =>
+        new(File.ReadAllText(Path.Combine(Repository.Root, MutationShards.FileName))));
+
     internal string Name => Part == 0 ? Component : $"{Component}-{Part}";
     internal string Report => Repository.MutationReport(Name);
 
@@ -9,7 +12,7 @@ internal sealed record MutationTarget(string Component, int Part = 0)
     {
         foreach (var component in Repository.Measured)
         {
-            var count = component switch { "Core" => 4, "Relay" => 2, _ => 1 };
+            var count = MutationShards.Count(component);
             if (!sharded || count == 1) yield return new(component);
             else
                 for (var part = 1; part <= count; part++)
@@ -28,31 +31,7 @@ internal sealed record MutationTarget(string Component, int Part = 0)
     private string[] Sources() => GitChanges.Git("-C", Path.Combine("DevTunnelSvc", Component), "ls-files", "-z", "--", "*.cs")
         .Split('\0', StringSplitOptions.RemoveEmptyEntries);
 
-    // Keep new files in their directory's group. The exceptions balance tested mutants,
-    // timeouts and covering tests from CI 144-145 without fetching past runs in CI.
-    private bool Owns(string file) => Part == (Component switch
-    {
-        "Core" => file switch
-        {
-            "Apps/AppHandoff.cs" or "Apps/AppTerminal.cs" => 1,
-            "Service/MappingSession.cs" or "Service/StateFile.cs" => 4,
-            "Updates/UpdateWorker.cs" => 3,
-            _ => file.Split('/')[0] switch
-            {
-                "Apps" or "Auth" => 2,
-                "Service" or "Tunnels" => 3,
-                "Relay" or "Updates" => 4,
-                _ => 1
-            }
-        },
-        "Relay" => file switch
-        {
-            "RelayApplication.cs" or "RelayEndpoints.cs" => 1,
-            "Browser/BrowserAccess.cs" => 2,
-            _ => file.StartsWith("Browser/", StringComparison.Ordinal) ? 1 : 2
-        },
-        _ => throw new InvalidOperationException($"No mutation partition for {Component}.")
-    });
+    private bool Owns(string file) => Part == layout.Value.Owner($"DevTunnelSvc/{Component}/{file}");
 
     internal IEnumerable<(string Path, JsonElement Data)> Files(JsonElement report)
     {

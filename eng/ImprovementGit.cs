@@ -9,16 +9,31 @@ internal sealed class ImprovementGit(string root)
 
     internal ModelProfiles Profiles(string revision) => new(Git("show", $"{revision}:{ModelProfiles.FileName}"));
 
-    internal bool UpdateProfiles(ModelProfiles baseline, ModelCatalog catalog)
+    internal bool SameMutationLayout(string first, string second) =>
+        Git("diff", "--name-only", first, second, "--", MutationShards.FileName, "eng/MutationShards.cs", "eng/MutationTarget.cs",
+            "eng/quality.cs", "DevTunnelSvc.Tests/stryker-config.json", "dotnet-tools.json", ".github/workflows/ci.yml").Length == 0;
+
+    internal static bool IsSetting(string file) => file is ModelProfiles.FileName or MutationShards.FileName;
+
+    internal bool UpdateSettings(ModelProfiles baseline, ModelCatalog catalog, MutationBalance[] balances)
     {
-        if (Git("diff", "--name-only", "--", ModelProfiles.FileName).Length != 0)
-            throw new InvalidDataException("Only the controller may write model profiles.");
-        var choices = Path.Combine(Root, ModelProfiles.Choices);
-        var updated = baseline.Upgrade(catalog, File.Exists(choices) ? File.ReadAllText(choices) : null);
-        var path = Path.Combine(Root, ModelProfiles.FileName);
-        if (File.ReadAllText(path) == updated) return false;
-        File.WriteAllText(path, updated);
-        return true;
+        var profiles = baseline.Upgrade(catalog, Read(ModelProfiles.Choices));
+        var shards = MutationBalance.Rebalance(Git("show", $"HEAD:{MutationShards.FileName}"), Read(MutationBalance.Moves), balances);
+        var modelsChanged = Update(ModelProfiles.FileName, profiles);
+        var shardsChanged = Update(MutationShards.FileName, shards);
+        return modelsChanged || shardsChanged;
+
+        string? Read(string file) => File.Exists(Path.Combine(Root, file)) ? File.ReadAllText(Path.Combine(Root, file)) : null;
+
+        bool Update(string file, string content)
+        {
+            if (Git("diff", "--name-only", "--", file).Length != 0)
+                throw new InvalidDataException($"Only the controller may write {file}.");
+            var path = Path.Combine(Root, file);
+            if (File.ReadAllText(path) == content) return false;
+            File.WriteAllText(path, content);
+            return true;
+        }
     }
 
     internal ImprovementGit Worktree(string path, string commit)
@@ -73,16 +88,32 @@ internal sealed class ImprovementGit(string root)
         for (var i = 0; i < changes.Length - 1; i += 2)
         {
             var modes = changes[i].Split(' ');
-            if (changes[i + 1] == ModelProfiles.FileName && modes[0] == ":100644" && modes[1] == "100644")
+            var file = changes[i + 1];
+            if (IsSetting(file) && modes[0] == ":100644" && modes[1] == "100644")
             {
-                Profiles(parent).VerifyUpgrade(Profiles(candidate));
+                if (file == ModelProfiles.FileName) Profiles(parent).VerifyUpgrade(Profiles(candidate));
+                else VerifyShards(parent, candidate);
                 continue;
             }
             if (modes[0] is not (":000000" or ":100644") || modes[1] is not ("000000" or "100644") ||
-                !Editable(changes[i + 1]))
-                throw new InvalidDataException("Automatic changes are limited to ordinary source, tests, documentation and model upgrades.");
+                !Editable(file))
+                throw new InvalidDataException("Automatic changes are limited to ordinary source, tests, documentation, model upgrades and shard moves.");
         }
         Git("diff", "--check", parent, candidate);
+    }
+
+    internal void VerifyShards(string parent, string candidate, MutationBalance[]? balances = null)
+    {
+        if (Git("diff", "--name-only", parent, candidate, "--", MutationShards.FileName).Length == 0) return;
+        var before = new MutationShards(Git("show", $"{parent}:{MutationShards.FileName}"));
+        var after = new MutationShards(Git("show", $"{candidate}:{MutationShards.FileName}"));
+        var moved = before.Changes(after).ToDictionary(file => file, after.Owner);
+        if (moved.Count == 0 || !moved.Keys.All(Tracked(parent).Contains) || !moved.Keys.All(Tracked(candidate).Contains))
+            throw new InvalidDataException("Rebalance only existing tracked mutation sources.");
+        if (balances != null) MutationBalance.VerifyMoves(before, moved, balances);
+
+        HashSet<string> Tracked(string revision) => Git("ls-tree", "-r", "--name-only", "-z", revision, "--", "DevTunnelSvc")
+            .Split('\0').ToHashSet(StringComparer.Ordinal);
     }
 
     private static bool Editable(string file)
