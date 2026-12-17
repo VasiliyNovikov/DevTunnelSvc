@@ -6,6 +6,8 @@ Push `main` first without tags. Wait for **CI on main** to succeed on the exact 
 
 CI stamps the version without `v`. Only a tag push can create a GitHub Release, after all Windows/Linux x64 and Arm64 packages, tests and quality gates pass. CI uploads the already smoke-tested assets without rebuilding and generates release notes. `v1.2.3-rc.1` creates a prerelease, not the latest stable release. Relay deployment is a separate, manual [operator workflow](../README.md#deploy-to-azure-with-github-actions).
 
+**Publish the stable CLI before deploying dashboard commands that need it.** For the `SERVER/NAME` change, wait until the installers deliver a client that accepts `azure/web`. Clients through v0.1.46 reject that spelling. Keep the explicit server in dashboard commands: a bare `web` could point to a different default relay.
+
 ## Packages
 
 Build on the target architecture. V1 publishes one untrimmed, self-contained **ReadyToRun single-file** executable per OS and architecture, including native runtime libraries. No separate runtime is required. JIT is intentional: hosted terminals still use reflection for SSH activation. Do not suppress dependency warnings or re-enable Native AOT without validating the complete data path.

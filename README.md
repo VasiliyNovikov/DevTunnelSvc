@@ -185,6 +185,8 @@ Set `RELAY_ALLOWED_GITHUB_USER_IDS` to one positive numeric GitHub account ID or
 
 #### Deploy to Azure with GitHub Actions
 
+Check the [client release order](docs/releases.md#release-order) before deploying new dashboard commands. Users need the current CLI on both machines to copy the `azure/web` examples.
+
 The manual [Deploy relay](.github/workflows/relay.yml) workflow tests and publishes the relay, applies [eng/relay.bicep](eng/relay.bicep) in an **existing resource group**, then deploys the code. It stops if the group is missing or inaccessible. It provisions a **billable** single-instance B2 Linux App Service with HTTPS, Always On and `/healthz`, plus Application Insights. Azure creates a dedicated [managed Log Analytics workspace](https://learn.microsoft.com/azure/azure-monitor/app/managed-workspaces) in its own managed resource group. Telemetry ingestion and retention can incur charges. Use a dedicated app: each run reapplies its settings and interrupts active streams.
 
 1. In GitHub **Settings > Environments > relay**, limit deployments to the trusted `main` branch. Add `RELAY_GITHUB_CLIENT_SECRET` as an **environment secret**. The workflow passes it to Bicep's secure parameter, which sets `GitHub__ClientSecret` on the app. Rotate it by updating the environment secret and rerunning the workflow.
