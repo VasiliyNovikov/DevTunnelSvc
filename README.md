@@ -325,7 +325,7 @@ For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` pr
 
 - **Add server** registers a trusted HTTPS relay and starts GitHub sign-in. The first server name is optional. If you cancel sign-in, enter the same name and address to retry.
 - **Create tunnel** reserves a name on a signed-in server. Leave the name blank to generate one. Choose **Host a port** on an empty tunnel to use it.
-- **New host** publishes a **Port**, a fixed **App** or an **SSH** server on a new or existing tunnel. The local port defaults to the tunnel port. [App](#forward-an-interactive-cli-app-over-ssh) and [SSH](#host-an-ssh-server-for-remote-commands) require the per-user service. Check `authorized_keys` first: SSH grants full shell and file access. Verify the fingerprint with `devtunnelsvc status`.
+- **New host** publishes a **Port**, a fixed **App** or an **SSH** server on a new or existing tunnel. The local port defaults to the tunnel port. For an app, enter a full executable path or a name on `PATH`. Its working folder defaults to the executable's folder. [App](#forward-an-interactive-cli-app-over-ssh) and [SSH](#host-an-ssh-server-for-remote-commands) require the per-user service. Check `authorized_keys` first: SSH grants full shell and file access. Verify the fingerprint with `devtunnelsvc status`.
 - Under **Available tunnels**, click a published port, keep or change the **Local listen port** and choose **Connect**. Already mapped ports are disabled.
 - Use the **×** on a local row to disconnect and forget just that host or client mapping, even if the relay list is unavailable. Closing **Manage** leaves mappings running.
 

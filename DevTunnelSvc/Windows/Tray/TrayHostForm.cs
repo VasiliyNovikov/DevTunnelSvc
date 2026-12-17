@@ -19,6 +19,7 @@ internal sealed class TrayHostForm
     private readonly TextBox local = TrayEditor.Port("LocalPort", "Local target port");
     private readonly TextBox executable = new() { Name = "Executable", Header = "Executable", PlaceholderText = @"C:\Tools\monitor.exe" };
     private readonly TextBox arguments = new() { Name = "Arguments", Header = "Arguments (optional)", PlaceholderText = "Use double quotes around spaces" };
+    private readonly TextBox folder = new() { Name = "Folder", Header = "Working folder (optional)", PlaceholderText = "Folder containing the executable" };
     internal TrayEditor Editor { get; }
 
     internal TrayHostForm(string[] servers, bool allowApps, TunnelKey? existing)
@@ -33,9 +34,7 @@ internal sealed class TrayHostForm
         selector = new() { Name = "HostType", Items = { port, app, ssh }, SelectedItem = port };
         AutomationProperties.SetName(selector, "Host type");
         local.PlaceholderText = "Same as tunnel port";
-        var ports = new Grid { ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition() }, Children = { published, local } };
-        Grid.SetColumn(local, 1);
-        Editor = new("New host", "Start host", HostRequest, selector, hint, server, tunnel, ports, executable, arguments);
+        Editor = new("New host", "Start host", HostRequest, selector, hint, Pair(server, tunnel), Pair(published, local), executable, arguments, folder);
         selector.SelectionChanged += (_, _) => SelectMode();
         foreach (var box in new[] { tunnel, published, local, executable })
             box.TextChanging += (_, _) => CheckInput();
@@ -44,9 +43,15 @@ internal sealed class TrayHostForm
 
     private static SelectorBarItem Mode(string text, string glyph) => new() { Text = text, Icon = new FontIcon { Glyph = glyph } };
 
+    private static Grid Pair(FrameworkElement left, FrameworkElement right)
+    {
+        Grid.SetColumn(right, 1);
+        return new Grid { ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition() }, Children = { left, right } };
+    }
+
     private void SelectMode()
     {
-        executable.Visibility = arguments.Visibility = app.IsSelected ? Visibility.Visible : Visibility.Collapsed;
+        executable.Visibility = arguments.Visibility = folder.Visibility = app.IsSelected ? Visibility.Visible : Visibility.Collapsed;
         local.Header = port.IsSelected ? "Local target port" : "Local SSH port";
         hint.Text = HostHint();
         CheckInput();
@@ -79,6 +84,19 @@ internal sealed class TrayHostForm
         if (selector.SelectedItem is not { IsEnabled: true } mode) throw new ArgumentException("Select an available host type.");
         if (mode == port) return map;
         if (mode == ssh) return map.WithSshServer();
-        return map.WithApp(HostedApp.FromCli([executable.Text.Trim(), .. CommandLineParser.SplitCommandLine(arguments.Text)]));
+        return map.WithApp(ResolveProgram(executable.Text.Trim(), arguments.Text, folder.Text.Trim()));
+    }
+
+    internal static HostedApp ResolveProgram(string name, string args, string workingDirectory)
+    {
+        // The tray inherits the worker's startup directory, not a folder chosen by the user.
+        if (Path.GetFileName(name) != name && !Path.IsPathFullyQualified(name))
+            throw new ArgumentException("Enter a full executable path or a program name on PATH.");
+        var path = HostedApp.ResolveExecutable(name);
+        if (workingDirectory.Length == 0)
+            workingDirectory = Path.GetDirectoryName(path) ?? throw new ArgumentException("Select an executable file.");
+        var program = new HostedApp(path, [.. CommandLineParser.SplitCommandLine(args)], workingDirectory);
+        program.Validate();
+        return program;
     }
 }

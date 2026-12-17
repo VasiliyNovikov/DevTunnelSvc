@@ -10,12 +10,12 @@ internal sealed record HostedApp(string Executable, string[] Arguments, string W
         if (command.Length == 0 || string.IsNullOrWhiteSpace(command[0]))
             throw new ArgumentException("Specify the application after '--', for example 'host-app TUNNEL:8022 -- htop'.");
         // Resolve once in the caller, not on each SSH login using the background service's PATH.
-        var app = new HostedApp(Resolve(command[0]), command[1..], Environment.CurrentDirectory);
+        var app = new HostedApp(ResolveExecutable(command[0]), command[1..], Environment.CurrentDirectory);
         app.Validate();
         return app;
     }
 
-    private static string Resolve(string name)
+    internal static string ResolveExecutable(string name)
     {
         if (OperatingSystem.IsWindows() && !Path.HasExtension(name)) name += ".exe";
         if (Path.GetFileName(name) != name) return Path.GetFullPath(name);

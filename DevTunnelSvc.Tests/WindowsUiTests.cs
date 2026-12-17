@@ -344,6 +344,18 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    public void TrayAppNeverUsesTheWorkersStartupDirectory()
+    {
+        const string path = @"C:\Demo Tools\sample.exe";
+        var app = TrayHostForm.ResolveProgram(path, "--label \"two words\"", "");
+        Assert.AreEqual(@"C:\Demo Tools", app.WorkingDirectory);
+        Assert.IsTrue(app.Arguments is ["--label", "two words"]);
+        Assert.AreEqual(@"C:\Work", TrayHostForm.ResolveProgram(path, "", @"C:\Work").WorkingDirectory);
+        Assert.ThrowsExactly<ArgumentException>(() => TrayHostForm.ResolveProgram(@".\sample.exe", "", ""));
+        Assert.ThrowsExactly<ArgumentException>(() => TrayHostForm.ResolveProgram(path, "", "relative"));
+    }
+
+    [TestMethod]
     public async Task IsolatedTrayExercisesRealWindowsAndNeverControlsTheInstalledService()
     {
         // WinUI has one Application per process and needs the executable's activation manifest,
