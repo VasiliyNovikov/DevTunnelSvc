@@ -22,6 +22,8 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
         MutationBalance.Save(Evidence, balances);
         var task = revision ? """
             Review the staged proposal and artifacts/audit/findings.txt. Evaluate and fix all actionable findings.
+            If the timing evidence is empty, the controller already withdrew any stale shard moves. Do not
+            reintroduce them. Return READY when the remaining proposal addresses all findings.
             Keep the original scope. Block if any real finding cannot be addressed safely.
             """ : """
             Review the entire repository, not just the last diff. Use artifacts/audit/tracked.txt as your checklist.

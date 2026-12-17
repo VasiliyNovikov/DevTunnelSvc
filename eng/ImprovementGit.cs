@@ -42,6 +42,27 @@ internal sealed class ImprovementGit(string root)
         return new(path);
     }
 
+    internal (ImprovementGit? Draft, MutationBalance[] Balances, bool DroppedMoves) PrepareRetry(
+        string path, string candidate, string checkpoint, bool revise)
+    {
+        var previous = Git("rev-parse", $"{candidate}^").Trim();
+        var comparable = SameMutationLayout(previous, Head);
+        var balances = comparable ? MutationBalance.Load(checkpoint) : [];
+        var stale = !comparable && ChangesShards(previous, candidate);
+        if (!stale) VerifyShards(previous, candidate, balances);
+        if (!revise && !stale) return (Worktree(path, candidate), balances, false);
+
+        var draft = Worktree(path, previous);
+        draft.Git("cherry-pick", "--no-commit", candidate);
+        if (stale)
+        {
+            // Remove the move from the unpublished diff, so rebase inherits main's current layout.
+            draft.Git("restore", "--source=HEAD", "--staged", "--worktree", "--", MutationShards.FileName);
+            if (draft.Git("diff", "--cached", "--name-only").Length == 0) return (null, [], true);
+        }
+        return (draft, balances, stale);
+    }
+
     internal bool Contains(string tip, string commit) => Git("merge-base", tip, commit).Trim() == commit;
 
     internal bool Commit(string parent, string message)
@@ -102,9 +123,12 @@ internal sealed class ImprovementGit(string root)
         Git("diff", "--check", parent, candidate);
     }
 
+    private bool ChangesShards(string parent, string candidate) =>
+        Git("diff", "--name-only", parent, candidate, "--", MutationShards.FileName).Length != 0;
+
     internal void VerifyShards(string parent, string candidate, MutationBalance[]? balances = null)
     {
-        if (Git("diff", "--name-only", parent, candidate, "--", MutationShards.FileName).Length == 0) return;
+        if (!ChangesShards(parent, candidate)) return;
         var before = new MutationShards(Git("show", $"{parent}:{MutationShards.FileName}"));
         var after = new MutationShards(Git("show", $"{candidate}:{MutationShards.FileName}"));
         var moved = before.Changes(after).ToDictionary(file => file, after.Owner);

@@ -101,16 +101,18 @@ ImprovementGit? Resume(ModelCatalog models)
     Gh("run", "download", run, "-n", "candidate-" + sha, "-D", checkpoint);
     main.Load(Path.Combine(checkpoint, "candidate.bundle"), previous, sha);
     if (main.Contains(parent, sha)) return null;
-    var balances = main.SameMutationLayout(previous, parent) ? MutationBalance.Load(checkpoint) : [];
-    main.VerifyShards(previous, sha, balances);
-    var draft = main.Worktree(tree, revise ? previous : sha);
+    var (draft, balances, droppedMoves) = main.PrepareRetry(tree, sha, checkpoint, revise);
+    if (droppedMoves) File.AppendAllText(summary, "The mutation layout changed on main. Dropped the stale shard moves.\n");
+    if (draft == null) return null;
     var agent = new ImprovementAgent(draft, summary, profiles, models, Copilot);
     if (revise)
     {
-        draft.Git("cherry-pick", "--no-commit", sha);
         Gh("run", "download", run, "-n", "feedback-" + sha, "-D", agent.Evidence);
         if (!agent.Audit(reportOnly: false, revision: true, balances))
             throw new InvalidDataException("Review findings were not addressed.");
+    }
+    if (revise || droppedMoves)
+    {
         var files = main.Git("diff", "--no-renames", "--name-only", "-z", previous, sha).Split('\0', StringSplitOptions.RemoveEmptyEntries);
         if (Commit(draft, previous, allowWithdrawal: files.All(ImprovementGit.IsSetting)) == null) return null;
         if (draft.Git("diff", "--name-only", sha, "HEAD").Length == 0)
