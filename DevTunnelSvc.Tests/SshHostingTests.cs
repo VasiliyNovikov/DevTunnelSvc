@@ -57,6 +57,39 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
+    public async Task SshServerReleasesEveryRedirectedPipeBeforeUnhostReturns()
+    {
+        using var deadline = AppDeadline();
+        var home = stateDirectory.FullName;
+        var probe = new CommandPipeProbe(new NativeSshServer(home));
+        var access = new AppAccess(home, new(home), Cli.Credentials, _ => probe);
+        await using var worker = new TunnelService(backend, mappings, RecordEvent, access);
+        var target = await PublishSshAsync(worker, deadline.Token);
+        using var client = await LoginAsync(target.Port, target.Identity, target.Hosts, deadline.Token);
+        using var process = await client.ExecuteAsync("echo done", deadline.Token);
+        Assert.AreEqual(0, await process.GetExitCodeAsync(deadline.Token));
+        await worker.ExecuteAsync(Request.RemoveMapping(true, mappings.Read().Single().Name), deadline.Token);
+        Assert.HasCount(3, probe.Pipes);
+        foreach (var pipe in probe.Pipes) Assert.IsFalse(pipe.CanRead || pipe.CanWrite);
+    }
+
+    private sealed class CommandPipeProbe(SshPrograms native) : SshPrograms
+    {
+        internal Stream[] Pipes { get; private set; } = [];
+        internal override HostedApp Shell => native.Shell;
+        internal override HostedApp? Sftp => native.Sftp;
+        protected override HostedApp Interpret(string line) => native.Command(line)!;
+
+        internal override (Process Child, IDisposable Group) Start(ProcessStartInfo start)
+        {
+            var command = native.Start(start);
+            var child = command.Child;
+            Pipes = [child.StandardInput.BaseStream, child.StandardOutput.BaseStream, child.StandardError.BaseStream];
+            return command;
+        }
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void QueuedSshOutputSurvivesReuseOfTheProcessReadBuffer(bool stderr)

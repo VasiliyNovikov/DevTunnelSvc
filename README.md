@@ -138,6 +138,8 @@ Modern `scp` and `sftp` use the system's `sftp-server` program, not the system S
 
 `devtunnelsvc unhost work:8022` closes the listener and its SSH sessions and forgets the mapping. Services that explicitly detach from a command can keep running; stop them separately.
 
+On Linux, `setsid` leaves the command's process group but not the systemd unit. Stopping or restarting the DevTunnelSvc user service (including during an update) can still terminate those processes. Start a long-lived service in its own user unit, for example `systemd-run --user --collect -- /path/to/program`, if it must survive a DevTunnelSvc restart.
+
 **Example: Herdr.** With the remote core already installed, run `hc machine add app@127.0.0.1:2222 --name work`. For `hc machine add --install`, use an SSH config alias with `HostName 127.0.0.1`, `Port 2222` and `User app` so both `ssh` and `scp` use the same destination.
 
 #### Windows: approve an elevated app for this sign-in

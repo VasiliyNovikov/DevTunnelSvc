@@ -14,10 +14,13 @@ internal static class SshCommand
         using var io = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var command = server.Start(start);
         using var process = command.Child;
+        // Process leaves redirected readers open once a caller has accessed them.
+        using var outputReader = process.StandardOutput;
+        using var errorReader = process.StandardError;
         var exit = EndGroupAsync(process, command.Group, io.Token);
         var input = SendInputAsync(stream, process, io.Token);
-        var stdout = output.CopyAsync(process.StandardOutput.BaseStream, stderr: false, io.Token);
-        var stderr = output.CopyAsync(process.StandardError.BaseStream, stderr: true, io.Token);
+        var stdout = output.CopyAsync(outputReader.BaseStream, stderr: false, io.Token);
+        var stderr = output.CopyAsync(errorReader.BaseStream, stderr: true, io.Token);
         try
         {
             await DrainAsync(exit, stdout, stderr, input, ct);
