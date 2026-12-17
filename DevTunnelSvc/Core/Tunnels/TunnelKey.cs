@@ -19,22 +19,36 @@ internal sealed record TunnelKey(string Server, string Id)
 
 internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int LocalPort)
 {
-    internal HostedApp? App { get; init; }
+    internal HostedApp? App { get; private init; }
     internal Guid? ApprovalId { get; private init; }
-    internal bool HostsApp => App is not null || ApprovalId.HasValue;
-    internal string Kind => ApprovalId.HasValue ? "host-elevated-app" : App is not null ? "host-app" : Host ? "host" : "connect";
+    internal bool IsSshServer { get; private init; }
+    internal bool HasSshEndpoint => App is not null || ApprovalId.HasValue || IsSshServer;
+    internal string Kind => (IsSshServer, ApprovalId.HasValue) switch
+    {
+        (true, true) => "host-elevated-ssh",
+        (true, false) => "host-ssh",
+        (false, true) => "host-elevated-app",
+        _ => App is not null ? "host-app" : Host ? "host" : "connect"
+    };
     private const string HostPrefix = "host:";
     private const string ClientPrefix = "connect:";
     internal string Role => Host ? "host" : "client";
     // The tunnel port identifies a mapping in either role, so a client maps each tunnel port to one listener.
     public string Name => NameOf(Host, Tunnel.ToString(), TunnelPort);
     internal static string NameOf(bool host, string tunnel, int tunnelPort) => $"{(host ? HostPrefix : ClientPrefix)}{tunnel}:{tunnelPort}";
-    private string AppLabel => ApprovalId.HasValue ? " (elevated SSH app)" : App is not null ? " (SSH app)" : "";
+    private string AppLabel => Kind switch
+    {
+        "host-ssh" => " (SSH server)",
+        "host-elevated-ssh" => " (elevated SSH server)",
+        "host-app" => " (SSH app)",
+        "host-elevated-app" => " (elevated SSH app)",
+        _ => ""
+    };
     public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}{AppLabel}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";
 
     internal Mapping WithApp(HostedApp? app)
     {
-        if (!Host || app is null) throw new ArgumentException("Missing hosted application.");
+        if (!Host || HasSshEndpoint || app is null) throw new ArgumentException("Missing or invalid hosted application.");
         app.Validate();
         return this with { App = app };
     }
@@ -45,7 +59,13 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
         return this with { ApprovalId = id };
     }
 
-    internal Mapping PortOnly() => this with { App = null, ApprovalId = null };
+    internal Mapping WithSshServer()
+    {
+        if (!Host || App is not null) throw new ArgumentException("Invalid SSH server mapping.");
+        return this with { IsSshServer = true };
+    }
+
+    internal Mapping PortOnly() => this with { App = null, ApprovalId = null, IsSshServer = false };
 
     // Before v0.1.23, a client mapping's name ended with its listen port.
     internal bool WasNamed(string? name) => !Host && name == $"{ClientPrefix}{Tunnel}:{LocalPort}";

@@ -2,6 +2,9 @@ namespace DevTunnelSvc.Apps;
 
 internal sealed record HostedApp(string Executable, string[] Arguments, string WorkingDirectory)
 {
+    // cmd /s /c consumes a shell line, not an argv escaped by the C runtime.
+    internal bool VerbatimCommandLine { get; init; }
+
     internal static HostedApp FromCli(string[] command)
     {
         if (command.Length == 0 || string.IsNullOrWhiteSpace(command[0]))

@@ -1,0 +1,141 @@
+using System.Diagnostics;
+using System.Text;
+using DevTunnelSvc.Apps;
+using DevTunnelSvc.Service;
+using Tmds.Ssh;
+
+namespace DevTunnelSvc.Tests;
+
+public sealed partial class ServiceTests
+{
+    private async Task<(int Port, string Identity, string Hosts)> PublishSshAsync(TunnelService service, CancellationToken ct)
+    {
+        var identity = AuthorizeTestKey();
+        var port = appPorts.Reserve();
+        await SignInAsync(service, "fixture", ct);
+        var result = await Cli.CaptureAsync(["host-ssh", $"blue-tunnel:8080:{port}"], service.ExecuteAsync);
+        Assert.AreEqual(0, result.Code, result.Error);
+        Assert.Contains($"lab/blue-tunnel:8080 -> localhost:{port} (SSH server)", result.Output);
+        Assert.Contains("SSH host key: SHA256:", result.Output);
+        return (port, identity, KnownHosts(port));
+    }
+
+    [TestMethod]
+    public async Task SshServerRestoresAndRunsBinaryCommandsWithIndependentOutputAndExitStatus()
+    {
+        using var deadline = AppDeadline(30);
+        var ct = deadline.Token;
+        (int Port, string Identity, string Hosts) target;
+        await using (var worker = CreateService(backend))
+        {
+            target = await PublishSshAsync(worker, ct);
+            Assert.AreEqual("host", backend.Sessions.Single().Map.Kind);
+        }
+        await using var restored = CreateService(backend);
+        await WaitForStateAsync(restored, "host:lab/blue-tunnel:8080  Connected", ct);
+        using var ssh = await LoginAsync(target.Port, target.Identity, target.Hosts, ct);
+        var command = OperatingSystem.IsWindows()
+            ? """powershell.exe -NoProfile -NonInteractive -Command "[Console]::OpenStandardInput().CopyTo([Console]::OpenStandardOutput()); [Console]::Error.Write('diagnostic'); exit 17" """
+            : "cat; printf diagnostic >&2; exit 17";
+        using var process = await ssh.ExecuteAsync(command, ct);
+        using var stdout = new MemoryStream();
+        using var stderr = new MemoryStream();
+        var read = process.ReadToEndAsync(stdout, stderr, ct);
+        var bytes = new byte[5 * 1024 * 1024 + 3];
+        Random.Shared.NextBytes(bytes);
+        await process.WriteAsync(bytes, ct);
+        process.WriteEof();
+        await read;
+        Assert.AreEqual(17, await process.GetExitCodeAsync(ct));
+        Assert.AreEqual("diagnostic", Encoding.UTF8.GetString(stderr.ToArray()));
+        Assert.IsTrue(bytes.AsSpan().SequenceEqual(stdout.ToArray()));
+        Assert.DoesNotContain("diagnostic", string.Join('\n', events));
+    }
+
+    [TestMethod]
+    public async Task SshServerRejectsUnauthenticatedAndUnsupportedRequestsAndStopsActiveCommands()
+    {
+        using var deadline = AppDeadline();
+        var ct = deadline.Token;
+        await using var service = CreateService(backend);
+        var (port, key, hosts) = await PublishSshAsync(service, ct);
+        await Assert.ThrowsAsync<SshConnectionException>(() => LoginAsync(port, key, hosts, ct, "other"));
+        await AssertRequestDeniedAsync(port, key, hosts, peer => peer.ExecuteSubsystemAsync("other", ct), ct);
+        await AssertRequestDeniedAsync(port, key, hosts, peer => peer.OpenTcpConnectionAsync("127.0.0.1", port, ct), ct);
+        if (SshPrograms.ForHome(stateDirectory.FullName).Sftp is null)
+            await AssertRequestDeniedAsync(port, key, hosts, peer => peer.ExecuteSubsystemAsync("sftp", ct), ct);
+        using var ssh = await LoginAsync(port, key, hosts, ct);
+        using var running = await ssh.ExecuteAsync(OperatingSystem.IsWindows() ? "echo ready & set /p input=" : "echo ready; read input", ct);
+        await ReadUntilAsync(running, "ready", ct);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var observe = running.ExecutionAborted.Register(() => closed.TrySetResult());
+        await service.ExecuteAsync(Request.RemoveMapping(true, "host:lab/blue-tunnel:8080"), ct).WaitAsync(ct);
+        await closed.Task.WaitAsync(ct);
+        AssertPortFree(port);
+        Assert.IsEmpty(mappings.Read());
+    }
+
+    [TestMethod]
+    public async Task SshServerDoesNotAcceptAnAppOrRunUnderAServiceAccount()
+    {
+        var request = Host with { Command = "host-ssh", LocalPort = appPorts.Reserve() };
+        foreach (var invalid in new[] { request with { App = HostedApp.FromCli(InteractiveProgram) },
+            request with { ApprovalId = Guid.NewGuid() }, request with { Command = "host-elevated-ssh" } })
+            Assert.ThrowsExactly<ArgumentException>(() => invalid.OpenMapping());
+        await using var managed = CreateService(backend, managed: true);
+        await SignInAsync(managed, "fixture");
+        var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => managed.ExecuteAsync(request, CancellationToken.None));
+        Assert.Contains("per-user", failure.Message);
+        AssertNoMappings(backend);
+    }
+
+    [TestMethod]
+    public Task SshServerStartsARealShellAndExecutesARemoteLineThroughTheRelay() => WithRelayServiceAsync(async (relay, _, worker) =>
+    {
+        await RegisterAsync(worker, relay);
+        var key = AuthorizeTestKey();
+        await RunRelayCommandAsync(worker, relay, "host-ssh", $"lab/shell:8022:{appPorts.Reserve()}");
+        var port = appPorts.Reserve();
+        await RunRelayCommandAsync(worker, relay, "connect", $"lab/shell:8022:{port}");
+        var known = KnownHosts(port);
+        var ct = relay.Token;
+        using var client = await LoginAsync(port, key, known, ct);
+        var options = new ExecuteOptions { AllocateTerminal = true, TerminalType = "xterm" };
+        using var shell = await client.ExecuteShellAsync(options, ct);
+        await shell.WriteAsync("exit 23\r", ct);
+        Assert.AreEqual(23, await shell.GetExitCodeAsync(ct));
+
+        using var next = await LoginAsync(port, key, known, ct);
+        using var command = await next.ExecuteAsync("echo hello", options, ct);
+        await ReadUntilAsync(command, "hello", ct);
+        Assert.AreEqual(0, await command.GetExitCodeAsync(ct));
+    });
+
+    [TestMethod]
+    public async Task SshServerHandlesOpenSshScpUploadsAndDownloadsWithTheSystemSubsystem()
+    {
+        RequireOpenSshFixture();
+        using var limit = AppDeadline(30);
+        await using var worker = CreateService(backend);
+        var (port, key, known) = await PublishSshAsync(worker, limit.Token);
+        var upload = Path.Combine(stateDirectory.FullName, "payload.zip");
+        var script = Path.Combine(stateDirectory.FullName, "setup.ps1");
+        var destination = stateDirectory.CreateSubdirectory("received");
+        var download = Path.Combine(stateDirectory.FullName, "received.zip");
+        var payload = new byte[263173];
+        Random.Shared.NextBytes(payload);
+        File.WriteAllBytes(upload, payload);
+        File.WriteAllText(script, "example");
+        async Task CopyAsync(params string[] args)
+        {
+            var info = OpenSshClient("scp", key, known, port, args);
+            var result = await Process.RunAndCaptureTextAsync(info, limit.Token);
+            Assert.AreEqual(0, result.ExitStatus.ExitCode, result.StandardError);
+        }
+        var remote = $"app@127.0.0.1:{destination.FullName}";
+        await CopyAsync(upload, script, remote);
+        Assert.AreEqual("example", File.ReadAllText(Path.Combine(destination.FullName, "setup.ps1")));
+        await CopyAsync($"{remote}/payload.zip", download);
+        Assert.IsTrue(payload.AsSpan().SequenceEqual(File.ReadAllBytes(download)));
+    }
+}

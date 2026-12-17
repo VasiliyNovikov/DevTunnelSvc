@@ -461,6 +461,35 @@ public sealed partial class ServiceTests
         Assert.IsTrue(new AppTerminal().StartOptions(program).InheritEnvironment);
     }
 
+    private WindowsAppReview CaptureApproval(List<string> prompts) =>
+        new(stateDirectory.FullName, Cli.Credentials, "approved user", (text, _) =>
+        {
+            prompts.Add(text);
+            return Task.FromResult(true);
+        });
+
+    [TestMethod]
+    public async Task WindowsSshServerReviewPinsTheShellInterpreterAndAvailableFileServer()
+    {
+        using var limit = AppDeadline();
+        var root = stateDirectory.FullName;
+        AuthorizeTestKey();
+        var offer = new AppOffer("relay/lab/shell", 8022, 10022, null, [.. AppAccess.ReadKeys(new(root))], AppOffer.SshVersion);
+        var prompts = new List<string>();
+        var review = CaptureApproval(prompts);
+        await using var server = await review.ReviewAsync(offer, limit.Token);
+        var message = prompts.Single();
+        Assert.Contains("unrestricted SSH administrator access", message);
+        Assert.Contains("Interactive shell:", message);
+        Assert.Contains(Path.Combine(Environment.SystemDirectory, "cmd.exe"), message);
+        var sftp = Path.Combine(Environment.SystemDirectory, "OpenSSH", "sftp-server.exe");
+        Assert.Contains(File.Exists(sftp) ? sftp : "SFTP: not installed", message);
+        await using var replacement = await review.AdoptAsync(server.Grant, limit.Token);
+        Assert.HasCount(1, prompts);
+        var changed = server.Grant with { Digest = server.Grant.Digest.Replace("cmd.exe", "unknown.exe", StringComparison.Ordinal) };
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => review.AdoptAsync(changed, limit.Token));
+    }
+
     [TestMethod]
     public async Task WindowsAppReviewLocksTheTrustedExecutableAndRefusesAChangedImageOnHandoff()
     {
@@ -471,8 +500,7 @@ public sealed partial class ServiceTests
         var program = HostedApp.FromCli([.. InteractiveProgram, "quoted \"argument\"\nsecond line"]);
         var offer = new AppOffer("relay/lab/blue-tunnel", 8022, 10022, program, [.. keys], AppOffer.CurrentVersion);
         var prompts = new List<string>();
-        var review = new WindowsAppReview(stateDirectory.FullName, Cli.Credentials, "approved user",
-            (text, _) => { prompts.Add(text); return Task.FromResult(true); });
+        var review = CaptureApproval(prompts);
         await using var approved = await review.ReviewAsync(offer, ct);
         var message = prompts.Single();
         Assert.Contains("approved user", message);
@@ -482,7 +510,7 @@ public sealed partial class ServiceTests
         Assert.Contains(approved.Grant.Digest, message);
         Assert.DoesNotContain("\nsecond line", message);
         Assert.DoesNotContain(keys.Single().Blob, message);
-        Assert.AreEqual(Environment.SystemDirectory, approved.Grant.Offer.App.WorkingDirectory);
+        Assert.AreEqual(Environment.SystemDirectory, approved.Grant.Offer.App!.WorkingDirectory);
         await using var replacement = await review.AdoptAsync(approved.Grant, ct);
         Assert.AreEqual(1, prompts.Count);
         await Assert.ThrowsExactlyAsync<InvalidDataException>(() => review.AdoptAsync(approved.Grant with { Digest = "changed" }, ct));

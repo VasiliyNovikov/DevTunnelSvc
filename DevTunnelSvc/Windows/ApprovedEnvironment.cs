@@ -3,12 +3,13 @@ namespace DevTunnelSvc.Platform;
 internal static class ApprovedEnvironment
 {
     private static readonly string SystemDrive = Path.GetPathRoot(Environment.SystemDirectory)!.TrimEnd('\\');
+    internal static string UserHome => Folder(Environment.SpecialFolder.UserProfile);
 
     // Don't pass the broker's private runtime paths to apps or import startup hooks from a user environment.
     internal static IDictionary<string, string> Create(string directory)
     {
         var temp = Directory.CreateDirectory(Path.Combine(directory, "app-temp")).FullName;
-        var profile = Folder(Environment.SpecialFolder.UserProfile);
+        var profile = UserHome;
         var windows = Folder(Environment.SpecialFolder.Windows);
         var drive = Path.GetPathRoot(profile)!.TrimEnd('\\');
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)

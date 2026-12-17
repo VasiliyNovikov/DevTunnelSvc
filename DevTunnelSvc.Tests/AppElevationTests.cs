@@ -97,7 +97,10 @@ public sealed partial class ServiceTests
             var auth = new AppAccess(test.stateDirectory.FullName, Cli.Credentials, () => keys);
             var pin = new MemoryStream();
             pins.Add(pin);
-            return Task.FromResult(new ApprovedApp(grant, new AppEndpoint(grant.Offer.App, auth), pin));
+            var endpoint = grant.Offer.IsSshServer
+                ? new AppEndpoint(SshPrograms.ForHome(test.stateDirectory.FullName), auth)
+                : new AppEndpoint(grant.Offer.App!, auth);
+            return Task.FromResult(new ApprovedApp(grant, endpoint, pin));
         }
 
         private async Task<TransferApprovals> PrepareAsync(CancellationToken ct)
@@ -161,6 +164,46 @@ public sealed partial class ServiceTests
         using var ssh = await LoginAsync(port, identity, known, ct);
         using var terminal = await StartTerminalAsync(ssh, ct);
         await FinishAsync(terminal, "a", 1, ct);
+    }
+
+    [TestMethod]
+    public async Task ElevatedSshServerNeedsItsOwnApprovalAndRetainsItsModeAcrossHelperUpdates()
+    {
+        await using var fixture = new ApprovalFixture(this);
+        var ct = fixture.Token;
+        var key = AuthorizeTestKey();
+        var port = appPorts.Reserve();
+        var known = KnownHosts(port);
+        await using (var worker = fixture.Worker())
+        {
+            await SignInAsync(worker, "fixture");
+            var result = await Cli.CaptureAsync(["host-ssh", $"blue-tunnel:8080:{port}", "--elevated"],
+                worker.ExecuteAsync, Cli.NoLocalActions with { Elevation = fixture.Client });
+            Assert.AreEqual(0, result.Code, result.Error);
+            Assert.Contains("elevated SSH server", result.Output);
+            Assert.Contains("arbitrary commands", fixture.LastReview!);
+            Assert.Contains("ssh-rsa SHA256:", fixture.LastReview!);
+        }
+        var map = mappings.Read().Single();
+        Assert.IsNull(map.App);
+        Assert.IsTrue(map.IsSshServer);
+        var otherMode = map.PortOnly().WithApproval(map.ApprovalId);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => fixture.Client.AttachAsync(otherMode, ct));
+        await fixture.Client.NotifyVersionAsync("2.0.0", ct);
+        await fixture.WaitAsync(() => fixture.Transfers == 1);
+        await using var restored = fixture.Worker();
+        await WaitForStateAsync(restored, "Connected", ct);
+        File.WriteAllText(Path.Combine(stateDirectory.FullName, "check.txt"), "from home");
+        using var ssh = await LoginAsync(port, key, known, ct);
+        var probe = OperatingSystem.IsWindows() ? "cmd /d /c \"if exist .\\check.txt (type .\\check.txt) else (exit /b 127)\""
+            : "sh -c 'cat ./check.txt'";
+        using var process = await ssh.ExecuteAsync(probe, ct);
+        var (stdout, stderr) = await process.ReadToEndAsStringAsync(ct);
+        Assert.AreEqual(0, await process.GetExitCodeAsync(ct), stderr);
+        Assert.AreEqual("from home", stdout);
+        await restored.ExecuteAsync(Request.RemoveMapping(true, map.Name), ct);
+        Assert.AreEqual(0, fixture.LiveApprovals);
+        Assert.AreEqual(1, fixture.Reviews);
     }
 
     [TestMethod]
@@ -451,6 +494,8 @@ public sealed partial class ServiceTests
         var empty = new AppOffer("relay/lab/blue-tunnel", 8022, 8023, app, [], AppOffer.CurrentVersion);
         Assert.Contains("SSH keys", Assert.ThrowsExactly<InvalidDataException>(() => empty.Validate()).Message);
         Assert.Contains("protocol", Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Version = 0 }).Validate()).Message);
+        Assert.ThrowsExactly<InvalidDataException>(() => (empty with { App = null }).Validate());
+        Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Version = AppOffer.SshVersion }).Validate());
         AuthorizeTestKey();
         var key = AppAccess.ReadKeys(new(stateDirectory.FullName)).Single();
         Assert.ThrowsExactly<InvalidDataException>(() => (empty with { Keys = [key, null!] }).Validate());

@@ -108,6 +108,23 @@ public sealed class CliTests
     }
 
     [TestMethod]
+    public async Task HostSshPublishesAnExplicitServerNotAUserSpecifiedProgram()
+    {
+        const string target = "lab/work:8022:10022";
+        Request? published = null;
+        var result = await Cli.CaptureAsync(["host-ssh", target], (request, _) =>
+        {
+            published = request;
+            return Task.FromResult("ready");
+        });
+        Assert.AreEqual(0, result.Code, result.Error);
+        Assert.AreEqual(new Request("host-ssh", "relay/lab/work", 8022, 10022), published);
+        Assert.AreEqual(2, (await Cli.CaptureAsync(["host-ssh", target, "--", "program"])).Code);
+        Assert.AreEqual(2, (await Cli.CaptureAsync(["host-ssh", target, "--elevated"])).Code);
+        Assert.Contains("authorized_keys", (await Cli.CaptureAsync(["host-ssh", "--help"])).Output);
+    }
+
+    [TestMethod]
     [DataRow(false, false)]
     [DataRow(false, true)]
     [DataRow(true, false)]

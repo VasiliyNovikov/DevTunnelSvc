@@ -45,6 +45,8 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         root.Subcommands.Add(Forward(host: true));
         root.Subcommands.Add(Forward(host: false));
         root.Subcommands.Add(HostApp(program));
+        root.Subcommands.Add(SshHost("host-ssh", "Allow shell access, arbitrary commands and system SFTP for keys in ~/.ssh/authorized_keys.",
+            map => map.WithSshServer()));
         AddLifetimeCommands(root);
         root.Subcommands.Add(Update());
         root.Subcommands.Add(AutoUpdate());
@@ -249,19 +251,25 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
 
     private Command HostApp(string[] program)
     {
-        var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT[:SSH_PORT], with the SSH listener on host loopback." };
+        var command = SshHost("host-app", "Publish an interactive SSH app. Append -- PROGRAM [ARGS...]. Uses the host user's ~/.ssh/authorized_keys.",
+            map => map.WithApp(HostedApp.FromCli(program)));
         var mode = new Option<string>("--mode") { Description = "Independent terminal per SSH client (default)." };
-        var elevated = new Option<bool>("--elevated") { Description = "Request UAC and review this app and its SSH keys for this Windows sign-in." };
         mode.AcceptOnlyFromAmong("independent");
-        var command = Action("host-app", async (r, ct) =>
-        {
-            var map = await ResolveMappingAsync(host: true, r.GetRequiredValue(mapping), ct);
-            var app = HostedApp.FromCli(program);
-            if (localActions.Elevation is { } elevation && r.GetValue(elevated)) return await elevation.PublishAsync(map, app, send, ct);
-            return await send(new("host-app", Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort) { App = app }, ct);
-        }, "Publish an interactive SSH app. Append -- PROGRAM [ARGS...]. Uses the host user's ~/.ssh/authorized_keys.");
-        command.Arguments.Add(mapping);
         command.Options.Add(mode);
+        return command;
+    }
+
+    private Command SshHost(string name, string description, Func<Mapping, Mapping> configure)
+    {
+        var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT[:SSH_PORT], with the SSH listener on host loopback." };
+        var elevated = new Option<bool>("--elevated") { Description = "Request UAC and review administrator access and SSH keys for this Windows sign-in." };
+        var command = Action(name, async (r, ct) =>
+        {
+            var map = configure(await ResolveMappingAsync(host: true, r.GetRequiredValue(mapping), ct));
+            if (localActions.Elevation is { } elevation && r.GetValue(elevated)) return await elevation.PublishAsync(map, send, ct);
+            return await send(new(map.Kind, Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort) { App = map.App }, ct);
+        }, description);
+        command.Arguments.Add(mapping);
         if (localActions.Elevation is not null) command.Options.Add(elevated);
         return command;
     }

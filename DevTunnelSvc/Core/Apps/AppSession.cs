@@ -6,28 +6,30 @@ using Microsoft.DevTunnels.Ssh.Messages;
 
 namespace DevTunnelSvc.Apps;
 
-// One authenticated session channel per TCP connection. No shell, exec, subsystems or forwarding services.
-internal sealed class AppSession(AppTerminal terminal) : IDisposable
+// One authenticated session per connection. A fixed app can only answer a PTY-backed shell request.
+internal sealed class AppSession(HostedApp app, SshPrograms? server, Func<IDictionary<string, string>>? environment) : IDisposable
 {
-    private readonly TaskCompletionSource<SshStream> start = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly AppTerminal terminal = new(environment);
+    private readonly TaskCompletionSource<HostedApp> start = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SshStream? stream;
     private bool accepted;
 
-    internal async Task RunAsync(Stream client, HostedApp app, AppAccess access, IKeyPair key, TraceSource trace, CancellationToken ct)
+    internal async Task RunAsync(Stream client, AppAccess access, IKeyPair key, TraceSource trace, CancellationToken ct)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         using var channelLifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         lifetime.CancelAfter(TimeSpan.FromSeconds(30));
-        using var session = new SshServerSession(AppAccess.Configuration(), trace) { Credentials = new SshServerCredentials(key) };
+        using var session = new ServerSession(trace) { Credentials = new SshServerCredentials(key) };
         var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         session.Authenticating += access.Authenticate;
         session.ChannelOpening += (_, e) => OpenChannel(e, channelLifetime);
         session.Closed += (_, _) => { lifetime.Cancel(); disconnected.TrySetResult(); };
         using var interrupt = lifetime.Token.Register(client.Dispose);
         await session.ConnectAsync(client, lifetime.Token);
-        var ssh = await start.Task.WaitAsync(channelLifetime.Token);
+        var program = await start.Task.WaitAsync(channelLifetime.Token);
         lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
-        await terminal.RunAsync(app, ssh, channelLifetime.Token);
+        if (terminal.Requested) await terminal.RunAsync(program, stream!, channelLifetime.Token);
+        else await SshCommand.RunAsync(program, stream!, session.Output!, environment, channelLifetime.Token);
         // OpenSSH sends its disconnect after the channel closes. Cutting the transport first can
         // replace a successful exit status with a broken pipe (255).
         await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
@@ -43,29 +45,83 @@ internal sealed class AppSession(AppTerminal terminal) : IDisposable
         }
         stream = new SshStream(channel);
         channel.Closed += (_, _) => channelLifetime.Cancel();
-        channel.Request += HandleRequest;
+        channel.Request += (_, request) => HandleRequest(request, channelLifetime);
     }
 
-    private void HandleRequest(object? sender, SshRequestEventArgs<ChannelRequestMessage> e)
+    private void HandleRequest(SshRequestEventArgs<ChannelRequestMessage> e, CancellationTokenSource lifetime)
     {
         if (e.Principal is null) return;
         switch (e.RequestType)
         {
-            case ChannelRequestTypes.Terminal:
+            case ChannelRequestTypes.Terminal when !accepted:
                 e.IsAuthorized = terminal.Request(e.Request.ConvertTo<TerminalRequestMessage>());
-                break;
-            case ChannelRequestTypes.Shell when terminal.Requested && !accepted:
-                // A normal interactive SSH login requests "shell". Only start the locally configured argv.
-                accepted = e.IsAuthorized = true;
-                e.ResponseContinuation = _ => { start.TrySetResult(stream!); return Task.CompletedTask; };
                 break;
             case "window-change" when terminal.Requested:
                 var size = e.Request.ConvertTo<WindowChange>();
                 e.IsAuthorized = terminal.Resize(size.Columns, size.Rows);
                 break;
             case ChannelRequestTypes.Signal when accepted && e.Request is ChannelSignalMessage signal:
-                e.IsAuthorized = terminal.Signal(signal.Signal);
+                e.IsAuthorized = Signal(signal.Signal, lifetime);
                 break;
+            default:
+                if (!accepted && SelectProgram(e) is { } program) Accept(e, program);
+                break;
+        }
+    }
+
+    private bool Signal(string? signal, CancellationTokenSource lifetime)
+    {
+        if (terminal.Requested) return terminal.Signal(signal);
+        if (signal is not ("HUP" or "TERM" or "KILL" or "INT")) return false;
+        lifetime.Cancel();
+        return true;
+    }
+
+    private HostedApp? SelectProgram(SshRequestEventArgs<ChannelRequestMessage> e) => e.RequestType switch
+    {
+        ChannelRequestTypes.Shell when terminal.Requested || server is not null => app,
+        ChannelRequestTypes.Command => server?.Command(e.Request.ConvertTo<CommandRequestMessage>().Command),
+        "subsystem" when !terminal.Requested && e.Request.ConvertTo<SubsystemRequest>().Name == "sftp" => server?.Sftp,
+        _ => null
+    };
+
+    private void Accept(SshRequestEventArgs<ChannelRequestMessage> e, HostedApp program)
+    {
+        if (!terminal.Requested)
+        {
+            var channel = stream!.Channel;
+            ((ServerSession)channel.Session).Output = new CommandOutput(channel);
+        }
+        accepted = e.IsAuthorized = true;
+        e.ResponseContinuation = _ => { start.TrySetResult(program); return Task.CompletedTask; };
+    }
+
+    private sealed class SubsystemRequest : ChannelRequestMessage
+    {
+        internal string? Name { get; private set; }
+
+        protected override void OnRead(ref Microsoft.DevTunnels.Ssh.IO.SshDataReader reader)
+        {
+            base.OnRead(ref reader);
+            Name = reader.ReadString(System.Text.Encoding.ASCII);
+        }
+    }
+
+    private sealed class ServerSession(TraceSource trace) : SshServerSession(AppAccess.Configuration(), trace)
+    {
+        internal CommandOutput? Output { get; set; }
+
+        protected override Task HandleMessageAsync(SshMessage message, CancellationToken cancellation)
+        {
+            if (message is ChannelWindowAdjustMessage adjustment && Output?.Adjust(adjustment) == true)
+                return Task.CompletedTask;
+            return base.HandleMessageAsync(message, cancellation);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) Output?.Dispose();
+            base.Dispose(disposing);
         }
     }
 

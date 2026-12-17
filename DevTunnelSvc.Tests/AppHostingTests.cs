@@ -197,11 +197,7 @@ public sealed partial class ServiceTests
         var ct = limit.Token;
         await using var service = CreateService(backend);
         var (port, identity, known) = await PrepareAppAsync(service, ct);
-        async Task DeniedAsync(Func<SshClient, Task> request)
-        {
-            using var client = await LoginAsync(port, identity, known, ct);
-            await Assert.ThrowsAsync<SshException>(() => request(client));
-        }
+        Task DeniedAsync(Func<SshClient, Task> request) => AssertRequestDeniedAsync(port, identity, known, request, ct);
         await Assert.ThrowsAsync<SshConnectionException>(() => LoginAsync(port, identity, known, ct, "other"));
         await DeniedAsync(client => client.ExecuteAsync("not-the-hosted-app", ct));
         await DeniedAsync(client => client.ExecuteShellAsync(ct));
@@ -210,6 +206,13 @@ public sealed partial class ServiceTests
         File.WriteAllText(AuthorizedKeys, "no-pty " + File.ReadAllText(AuthorizedKeys));
         await Assert.ThrowsAsync<SshConnectionException>(() => LoginAsync(port, identity, known, ct));
         Assert.DoesNotContain(InteractiveProgram[0], string.Join('\n', events));
+    }
+
+    private static async Task AssertRequestDeniedAsync(int port, string identity, string known,
+        Func<SshClient, Task> request, CancellationToken ct)
+    {
+        using var client = await LoginAsync(port, identity, known, ct);
+        await Assert.ThrowsAsync<SshException>(() => request(client));
     }
 
     [TestMethod]
@@ -549,15 +552,17 @@ public sealed partial class ServiceTests
         var port = appPorts.Reserve();
         await using var service = CreateService(backend);
         var hosts = await PublishAppAsync(service, port, ct, "tty");
-        var info = new ProcessStartInfo("ssh", (string[])["-F", "none", "-tt", "-o", "IdentityAgent=none",
-            "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", $"UserKnownHostsFile={hosts}", "-o", "GlobalKnownHostsFile=none", "-i", identity,
-            "-p", port.ToString(CultureInfo.InvariantCulture), "app@127.0.0.1"])
-        { RedirectStandardError = true, RedirectStandardOutput = true };
+        var info = OpenSshClient("ssh", identity, hosts, port, "-tt", "app@127.0.0.1");
         var result = await Process.RunAndCaptureTextAsync(info, ct);
         Assert.AreEqual(0, result.ExitStatus.ExitCode, result.StandardError);
         Assert.Contains("/dev/pts/", result.StandardOutput);
     }
+
+    private static ProcessStartInfo OpenSshClient(string tool, string identity, string hosts, int port, params string[] args) =>
+        new(tool, (string[])["-F", "none", "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=yes", "-o", $"UserKnownHostsFile={hosts}", "-o", "GlobalKnownHostsFile=none",
+            "-i", identity, "-o", $"Port={port.ToString(CultureInfo.InvariantCulture)}", .. args])
+        { RedirectStandardError = true, RedirectStandardOutput = true };
 
     [TestMethod]
     public async Task AppAllowsTmuxToShareANamedSessionBetweenIndependentClients()

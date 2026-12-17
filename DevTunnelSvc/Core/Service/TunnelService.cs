@@ -51,8 +51,8 @@ internal sealed class TunnelService : IAsyncDisposable
                 new LocalStatus(relays.SignedIn, [.. sessions.Values.Select(LocalMappingStatus.From)], relays.All.Count != 0), StatusJson.Default.LocalStatus)),
             "service-pid" => () => Task.FromResult(Environment.ProcessId.ToString(CultureInfo.InvariantCulture)),
             "logout" => () => EndSessionAsync(logout: true),
-            "host" or "host-app" or "host-elevated-app" or "connect" => () => OpenAsync(request, ct),
-            "prepare-app-elevation" => () => PrepareElevationAsync(request),
+            "host" or "host-app" or "host-elevated-app" or "host-ssh" or "host-elevated-ssh" or "connect" => () => OpenAsync(request, ct),
+            "prepare-app-elevation" or "prepare-ssh-elevation" => () => PrepareElevationAsync(request),
             "unhost" => () => RemoveMappingAsync(request.RemovalName, host: true),
             "disconnect-tunnel-port" => () => RemoveMappingAsync(request.RemovalName, host: false),
             // Older CLIs name a client mapping by its listen port. Never let that match another mapping's tunnel port.
@@ -108,6 +108,7 @@ internal sealed class TunnelService : IAsyncDisposable
     private Task<string> PrepareElevationAsync(Request request)
     {
         var map = Mapping.Create(host: true, request.TunnelName, request.TunnelPort, request.LocalPort);
+        if (request.Command == "prepare-ssh-elevation") map = map.WithSshServer();
         if (elevation is null) throw new InvalidOperationException("Elevation requires the signed-in Windows per-user service.");
         _ = relays.Get(map.Tunnel.Server);
         CheckDuplicate(map, renewing: true);
@@ -118,7 +119,7 @@ internal sealed class TunnelService : IAsyncDisposable
     {
         var map = request.OpenMapping();
         if (map.ApprovalId.HasValue && request.ServicePid != Environment.ProcessId)
-            throw new InvalidOperationException("The service changed during approval. Run 'host-app --elevated' again.");
+            throw new InvalidOperationException("The service changed during approval. Run the original --elevated command again.");
         var previous = CheckDuplicate(map, map.ApprovalId.HasValue);
         var relay = await OpenMappingAsync(map, ct);
         try { mappings.Save(SavedMappings.Where(m => m.Name != map.Name).Append(map)); }
@@ -133,7 +134,8 @@ internal sealed class TunnelService : IAsyncDisposable
     {
         if (sessions.TryGetValue(map.Name, out var current))
         {
-            if (renewing && current.AwaitingElevation && current.Map.LocalPort == map.LocalPort) return current;
+            if (renewing && current.AwaitingElevation && current.Map.LocalPort == map.LocalPort && current.Map.IsSshServer == map.IsSshServer)
+                return current;
             throw new InvalidOperationException($"Mapping {map.Name} already exists.");
         }
         return null;
@@ -145,10 +147,10 @@ internal sealed class TunnelService : IAsyncDisposable
     private async Task<ILiveTunnel> OpenMappingAsync(Mapping map, CancellationToken ct)
     {
         var open = relays.Resolve(map.Tunnel);
-        if (!map.HostsApp) return await open(map, ct);
+        if (!map.HasSshEndpoint) return await open(map, ct);
         var endpoint = map.ApprovalId.HasValue
             ? await (elevation ?? throw new ApprovalRequiredException()).AttachAsync(map, ct)
-            : new AppEndpoint(map.App!, appAccess);
+            : AppEndpoint.ForUser(map, appAccess);
         return await AppTunnel.OpenAsync(map.PortOnly(), open, endpoint, writeEvent, ct);
     }
 

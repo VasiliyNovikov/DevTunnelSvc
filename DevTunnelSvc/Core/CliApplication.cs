@@ -50,6 +50,8 @@ internal sealed class CliApplication(IHostPlatform platform)
                                           Use NAME on the default relay or SERVER/NAME; local port defaults to tunnel port
           host-app <tunnel>:<port>[:<ssh-port>] [--mode independent] -- <program> [args...]
                                           Run one interactive app per authorized SSH client
+          host-ssh <tunnel>:<port>[:<ssh-port>]
+                                          Grant SSH shell, command and optional system SFTP access as this user
           status                          Show active and restoring mappings on all relays
           unhost <tunnel>:<port>          Stop hosting and forget a host mapping
           disconnect <tunnel>:<port>      Close and forget a client connection
@@ -91,7 +93,10 @@ internal sealed class CliApplication(IHostPlatform platform)
         {
             output.WriteLine(Usage);
             if (actions.Elevation is not null)
+            {
                 output.WriteLine("  host-app --elevated             Approve an elevated app and SSH keys for this Windows sign-in");
+                output.WriteLine("  host-ssh --elevated             Approve full administrator SSH access for this Windows sign-in");
+            }
             foreach (var command in actions.PlatformCommands.Where(c => !c.Hidden))
                 output.WriteLine($"  {command.Name,-32}{command.Description}");
             return 0;

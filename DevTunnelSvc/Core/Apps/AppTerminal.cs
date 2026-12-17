@@ -46,6 +46,7 @@ internal sealed class AppTerminal(Func<IDictionary<string, string>>? environment
         {
             App = app.Executable,
             CommandLine = app.Arguments,
+            VerbatimCommandLine = app.VerbatimCommandLine,
             Cwd = app.WorkingDirectory,
             UseAsyncIo = true,
             InheritEnvironment = environment is null

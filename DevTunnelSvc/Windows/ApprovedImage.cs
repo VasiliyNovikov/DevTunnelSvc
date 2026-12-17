@@ -86,12 +86,42 @@ internal sealed class ApprovedImage : IDisposable
     public void Dispose() => file.Dispose();
 }
 
+internal sealed class ApprovedPrograms : IDisposable
+{
+    private readonly List<ApprovedImage> images = [];
+
+    internal async Task<string> PinAsync(HostedApp app, CancellationToken ct)
+    {
+        if (app.WorkingDirectory != Path.GetDirectoryName(app.Executable))
+            throw new InvalidDataException("Unexpected elevated app working directory.");
+        var image = ApprovedImage.Pin(app.Executable);
+        images.Add(image);
+        return await image.DigestAsync(ct);
+    }
+
+    internal async Task<string> PinAsync(SshPrograms server, CancellationToken ct)
+    {
+        async Task<string> DescribeAsync(HostedApp app) =>
+            $"{app.Executable}\nSHA-256: {await PinAsync(app, ct)}";
+        var shell = await DescribeAsync(server.Shell);
+        var interpreter = await DescribeAsync(server.Interpreter);
+        var sftp = server.Sftp is null ? "not installed" : await DescribeAsync(server.Sftp);
+        return $"Interactive shell: {shell}\nCommand interpreter: {interpreter}\nSFTP: {sftp}";
+    }
+
+    public void Dispose()
+    {
+        foreach (var image in images) image.Dispose();
+    }
+}
+
 internal sealed class WindowsAppReview(string directory, CredentialProtection credentials, string account,
     Func<string, CancellationToken, Task<bool>> confirm)
 {
     internal Task<ApprovedApp> ReviewAsync(AppOffer offer, CancellationToken ct)
     {
         // Never resolve DLLs or relative paths against a writable directory supplied by the caller.
+        if (offer.App is null) return OpenAsync(offer, null, ct);
         var app = offer.App with { WorkingDirectory = Path.GetDirectoryName(offer.App.Executable)! };
         return OpenAsync(offer with { App = app }, null, ct);
     }
@@ -101,19 +131,27 @@ internal sealed class WindowsAppReview(string directory, CredentialProtection cr
     private async Task<ApprovedApp> OpenAsync(AppOffer offer, AppGrant? previous, CancellationToken ct)
     {
         offer.Validate();
-        if (offer.App.WorkingDirectory != Path.GetDirectoryName(offer.App.Executable))
-            throw new InvalidDataException("Unexpected elevated app working directory.");
-        var image = ApprovedImage.Pin(offer.App.Executable);
+        var server = offer.IsSshServer ? SshPrograms.Windows(ApprovedEnvironment.UserHome, elevated: true) : null;
+        var images = new ApprovedPrograms();
         try
         {
-            var digest = await image.DigestAsync(ct);
+            var digest = server is null ? await images.PinAsync(offer.App!, ct) : await images.PinAsync(server, ct);
             var grant = await AuthorizeAsync(offer, previous, digest, ct);
             var keys = offer.ApprovedKeys();
-            var endpoint = new AppEndpoint(offer.App, new AppAccess(directory, credentials, () => keys),
-                () => ApprovedEnvironment.Create(directory));
-            return new(grant, endpoint, image);
+            var access = new AppAccess(directory, credentials, () => keys);
+            var endpoint = server is null
+                ? new AppEndpoint(offer.App!, access, () => ApprovedEnvironment.Create(directory))
+                : new AppEndpoint(server, access, ServerEnvironment);
+            return new(grant, endpoint, images);
         }
-        catch { image.Dispose(); throw; }
+        catch { images.Dispose(); throw; }
+    }
+
+    private IDictionary<string, string> ServerEnvironment()
+    {
+        var result = ApprovedEnvironment.Create(directory);
+        result["NoDefaultCurrentDirectoryInExePath"] = "1";
+        return result;
     }
 
     private async Task<AppGrant> AuthorizeAsync(AppOffer offer, AppGrant? previous, string digest, CancellationToken ct)

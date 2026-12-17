@@ -22,11 +22,13 @@ internal abstract record AppSelection
     protected Mapping CreateMapping(string kind, string? tunnel, int tunnelPort, int localPort)
     {
         var map = Mapping.Create(kind != "connect", tunnel, tunnelPort, localPort);
-        return kind switch
+        return (kind, App, ApprovalId) switch
         {
-            "host-elevated-app" when App is null => map.WithApproval(ApprovalId),
-            "host-app" when ApprovalId is null => map.WithApp(App),
-            _ when App is null && ApprovalId is null && kind is "host" or "connect" => map,
+            ("host-app", _, null) => map.WithApp(App),
+            ("host-ssh", null, null) => map.WithSshServer(),
+            ("host-elevated-app", null, _) => map.WithApproval(ApprovalId),
+            ("host-elevated-ssh", null, _) => map.WithApproval(ApprovalId).WithSshServer(),
+            ("host" or "connect", null, null) => map,
             _ => throw new ArgumentException("Invalid app hosting request.")
         };
     }

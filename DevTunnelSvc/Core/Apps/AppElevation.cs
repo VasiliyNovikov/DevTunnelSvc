@@ -9,21 +9,24 @@ namespace DevTunnelSvc.Apps;
 internal sealed class AppElevation(ControlPipe broker, Func<bool> running, Func<CancellationToken, Task> launch,
     Func<IReadOnlySet<AppPublicKey>> readKeys)
 {
-    internal async Task<string> PublishAsync(Mapping map, HostedApp app, Func<Request, CancellationToken, Task<string>> send, CancellationToken ct)
+    internal async Task<string> PublishAsync(Mapping map, Func<Request, CancellationToken, Task<string>> send, CancellationToken ct)
     {
         var tunnel = Control.TunnelId(map.Tunnel);
-        var worker = await send(new("prepare-app-elevation", tunnel, map.TunnelPort, map.LocalPort), ct);
+        var prepare = map.IsSshServer ? "prepare-ssh-elevation" : "prepare-app-elevation";
+        var worker = await send(new(prepare, tunnel, map.TunnelPort, map.LocalPort), ct);
         if (!int.TryParse(worker, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0)
             throw new InvalidDataException("The service returned an invalid process ID. Elevation was not requested.");
-        var offer = new AppOffer(tunnel, map.TunnelPort, map.LocalPort, app, [.. readKeys()], AppOffer.CurrentVersion);
+        var offer = new AppOffer(tunnel, map.TunnelPort, map.LocalPort, map.App, [.. readKeys()],
+            map.IsSshServer ? AppOffer.SshVersion : AppOffer.CurrentVersion);
         offer.Validate();
-        app.RequireAvailable();
+        map.App?.RequireAvailable();
         if (!running()) await launch(ct);
-        var invitation = await CommandAsync(new("review"), ct);
+        var invitation = await CommandAsync(new(map.IsSshServer ? "review-ssh" : "review"), ct);
         using var review = await OpenAsync(Channel(invitation), ct);
         await Control.WriteAsync(review, offer, AppOfferJson.Default.AppOffer, ct);
         var id = Guid.ParseExact(await Control.ReadReplyAsync(review, ct), "N");
-        var request = new Request("host-elevated-app", tunnel, map.TunnelPort, map.LocalPort, ServicePid: pid) { ApprovalId = id };
+        var publish = map.IsSshServer ? "host-elevated-ssh" : "host-elevated-app";
+        var request = new Request(publish, tunnel, map.TunnelPort, map.LocalPort, ServicePid: pid) { ApprovalId = id };
         var result = await send(request, ct);
         await review.WriteAsync(new byte[] { 1 }, ct);
         if (await Control.ReadReplyAsync(review, ct) != "published") throw new IOException("Approval did not commit.");
@@ -58,7 +61,8 @@ internal sealed class AppElevation(ControlPipe broker, Func<bool> running, Func<
     private ControlPipe Channel(string ticket) => broker.Child("-" + Guid.ParseExact(ticket, "N").ToString("N"));
 
     private static Request ForMap(string operation, Mapping map) =>
-        new(operation, Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort) { ApprovalId = map.ApprovalId };
+        new(map.IsSshServer ? operation + "-ssh" : operation, Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort)
+        { ApprovalId = map.ApprovalId };
 
     internal Task RevokeAsync(Mapping map, CancellationToken ct) =>
         running() ? CommandAsync(ForMap("revoke", map), ct) : Task.CompletedTask;

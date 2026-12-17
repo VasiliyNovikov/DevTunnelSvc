@@ -87,7 +87,7 @@ devtunnelsvc server default azure
 devtunnelsvc unhost web:8080
 ```
 
-Use `--server NAME` with `login`, `create` and `list`. With `host`, `host-app`, `connect`, `unhost`, `disconnect` and `delete`, use `SERVER/NAME` to select a relay explicitly, for example `devtunnelsvc connect azure/web:8080:5000`.
+Use `--server NAME` with `login`, `create` and `list`. With `host`, `host-app`, `host-ssh`, `connect`, `unhost`, `disconnect` and `delete`, use `SERVER/NAME` to select a relay explicitly, for example `devtunnelsvc connect azure/web:8080:5000`.
 
 **Upgrading:** saved mappings are renamed automatically without changing the relay or ports. In your own commands and scripts, replace `relay/azure/web` with `azure/web`. The CLI no longer accepts the `relay/` prefix.
 
@@ -116,6 +116,26 @@ For ordinary apps the service saves the resolved executable, arguments after `--
 
 `independent` is the only mode and the default. To share a Linux terminal instead, let `tmux` own a named session: `devtunnelsvc host-app TUNNEL:8022:10022 -- tmux new-session -A -s work`. Each login starts a separate tmux client attached to `work`. Both can type, and the session can outlive an SSH disconnect. **This grants shell access** as the host user.
 
+### Host an SSH server for remote commands
+
+Use `host-ssh` instead of `host-app` for tools that run remote commands without a terminal. **Every accepted key grants full shell and file access as the service user.** Check the [authorized keys](#forward-an-interactive-cli-app-over-ssh) first. DevTunnelSvc handles public-key login itself; no system `sshd`, OS password or separate `app` account is needed. Use the per-user service, not Windows Service mode.
+
+```shell
+# Host: TUNNEL:TUNNEL_PORT[:HOST_SSH_PORT]
+devtunnelsvc host-ssh work:8022:10022
+
+# Client: TUNNEL:TUNNEL_PORT[:CLIENT_LISTEN_PORT]
+devtunnelsvc connect work:8022:2222
+ssh -p 2222 app@127.0.0.1
+ssh -p 2222 app@127.0.0.1 echo ready
+```
+
+Verify the host fingerprint against the host's `host-ssh` output or `devtunnelsvc status`. Each connection supports one session; use separate connections rather than SSH multiplexing. Windows starts PowerShell 7 (or Windows PowerShell) without a profile for shell logins and `cmd.exe /d /s /c` for commands. Linux uses `/bin/sh`. Sessions start in the user's home directory. Without a PTY, stdin, stdout and stderr are separate binary streams. SSH forwarding is not supported.
+
+Modern `scp` and `sftp` use the system's `sftp-server` program, not the system SSH service. On Windows this is `System32\OpenSSH\sftp-server.exe` from the OpenSSH Server feature; on Debian/Ubuntu install `openssh-sftp-server`. Without the helper, shell and command sessions still work. After installing it, unhost and publish again.
+
+For Herdr with the remote core already installed, run `hc machine add app@127.0.0.1:2222 --name work`. For `hc machine add --install`, use an SSH config alias with `HostName 127.0.0.1`, `Port 2222` and `User app` so both `ssh` and `scp` use the same destination. `devtunnelsvc unhost work:8022` closes the listener and its SSH sessions and forgets the mapping.
+
 #### Windows: approve an elevated app for this sign-in
 
 From a **non-elevated** terminal in your signed-in administrator account, run:
@@ -124,13 +144,15 @@ From a **non-elevated** terminal in your signed-in administrator account, run:
 devtunnelsvc host-app TUNNEL:8022:10022 --elevated -- "C:\Program Files\Example\Diagnostics.exe"
 ```
 
+For an SSH server instead, run `devtunnelsvc host-ssh TUNNEL:8022:10022 --elevated`. This requires a separate approval for **unrestricted administrator commands, shells and file access**. Review the selected shell, command interpreter and optional SFTP helper. A fixed-app approval cannot authorize a server.
+
 The first request starts one administrator helper for this Windows sign-in. UAC prompts for Windows PowerShell, which obtains a verified stable DevTunnelSvc release from GitHub in a protected directory under Program Files. It does not elevate the per-user installation or register anything to run at boot. Every app requires a separate local review of the executable, arguments, working directory, file hash and SSH key fingerprints. Only approve trusted keys and programs: **an elevated shell gives remote administrator access**. The client still connects as `app`. Verify the elevated helper's separate SSH host fingerprint.
 
 Choose a protected `.exe` under System32 or Program Files, not a link or a user-writable installation. The helper uses the executable's directory as the working directory and holds the executable open until revocation. Apps receive standard Windows profile paths, the machine `PATH` and a separate temporary directory, not the helper's environment or your shell's custom variables.
 
-Review includes all plain keys in `authorized_keys` (1–12). The approved list is fixed: **editing that file does not add or remove access to an elevated app**. Use `unhost` to revoke the app before changing its keys or replacing its executable, then approve it again.
+Review includes all plain keys in `authorized_keys` (1–12). The approved list is fixed: **editing that file does not add or remove access to an elevated app or SSH server**. Use `unhost` to revoke the approval before changing its keys or replacing its programs, then approve it again.
 
-`stop` closes the listeners and running terminals but keeps approvals in memory. `start` or a worker restart reconnects without another prompt. On update the helper independently verifies the replacement, which checks each approved executable before taking over via an administrator-only pipe. No elevated command or key list is stored with the mapping. `unhost` revokes one approval; `logout` ends the helper and revokes all. If the helper exits, you sign out of Windows or you reboot, `status` shows `Awaiting elevation`. Rerun the original `host-app --elevated` command with the same ports to approve again. Startup and incoming SSH connections never prompt for elevation.
+`stop` closes the listeners and running sessions but keeps approvals in memory. `start` or a worker restart reconnects without another prompt. On update the helper independently verifies the replacement, which checks each approved executable before taking over via an administrator-only pipe. No elevated command or key list is stored with the mapping. `unhost` revokes one approval; `logout` ends the helper and revokes all. If the helper exits, you sign out of Windows or you reboot, `status` shows `Awaiting elevation`. Rerun the original `--elevated` command with the same ports to approve again. Startup and incoming SSH connections never prompt for elevation.
 
 ### Use a WebSocket relay
 
@@ -152,7 +174,7 @@ In either viewer, use **-** and **+** to zoom out or in. Click the percentage to
 
 **Web preview:** enter the hostname expected by your application (default `localhost`). For HTTPS, use a hostname covered by its trusted certificate. The virtual browser runs [Gecko WASM](https://github.com/HeyPuter/firefox-wasm) locally in an isolated tab. It loads on demand, uses a temporary profile and can reach only the selected hostname and port through the tunnel. External assets, third-party login redirects, other ports and untrusted certificates won't work. Use a current desktop browser with WebAssembly threads and JSPI. For unsupported applications use `devtunnelsvc connect` and a native browser.
 
-**SSH terminal:** open **SSH keys**, give the key a name and generate an RSA-3072 key or link an operator-provisioned key. Add the displayed public key to the target user's `authorized_keys`. Select the SSH port, username and key. On first connection verify the server's SHA-256 fingerprint with the administrator. For `host-app`, use the SSH username `app` and verify the fingerprint shown by `devtunnelsvc status`. Changed host keys are rejected; after independent verification you can forget a pin under **SSH keys**. The [Ghostty](https://github.com/coder/ghostty-web) terminal and [C# WebAssembly SSH client](DevTunnelSvc/BrowserSsh) run in the browser. Your login key uses RSA SHA-2, not SHA-1.
+**SSH terminal:** open **SSH keys**, give the key a name and generate an RSA-3072 key or link an operator-provisioned key. Add the displayed public key to the target user's `authorized_keys`. Select the SSH port, username and key. On first connection verify the server's SHA-256 fingerprint with the administrator. For `host-app` or `host-ssh`, use the SSH username `app` and verify the fingerprint shown by `devtunnelsvc status`. Changed host keys are rejected; after independent verification you can forget a pin under **SSH keys**. The [Ghostty](https://github.com/coder/ghostty-web) terminal and [C# WebAssembly SSH client](DevTunnelSvc/BrowserSsh) run in the browser. Your login key uses RSA SHA-2, not SHA-1.
 
 **Trust:** GitHub is the only dashboard sign-in. There is no vault password or extra login prompt. Anyone with a signed-in browser can manage and use that account's keys. Key Vault generates and signs without returning a private key, but the relay's managed identity can request signatures. Trust the operator and anyone who can deploy to the app. Use dedicated keys and a restricted GitHub allowlist. Revoking a key in the dashboard closes its terminals and unlinks it; it doesn't delete the vault object or remove the public key on SSH servers. Sign out on shared devices.
 

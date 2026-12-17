@@ -101,16 +101,16 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
         {
             case "logout": return "logout";
             case "version": return CheckVersion(request.Server, version);
-            case "review":
+            case "review" or "review-ssh":
                 RequireReviewAvailable();
-                review = ReviewAsync(channel, check, ct);
+                review = ReviewAsync(channel, check, request.Command == "review-ssh", ct);
                 return ticket;
-            case "attach":
+            case "attach" or "attach-ssh":
                 if (Find(request) is not { } app) return "expired";
                 if (preparing is not null) return "updating";
                 app.Attach(channel, check, report);
                 return ticket;
-            case "revoke":
+            case "revoke" or "revoke-ssh":
                 if (Find(request) is { } item) await RemoveAsync(item.Grant.Id);
                 return "revoked";
             default: throw new InvalidDataException("Unknown approval request.");
@@ -135,7 +135,9 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
     {
         if (!apps.TryGetValue(request.ApprovalId ?? Guid.Empty, out var result)) return null;
         var offer = result.Grant.Offer;
-        return offer.Tunnel == request.Tunnel && offer.TunnelPort == request.TunnelPort && offer.LocalPort == request.LocalPort
+        var server = request.Command is "attach-ssh" or "revoke-ssh";
+        return offer.IsSshServer == server && offer.Tunnel == request.Tunnel &&
+            offer.TunnelPort == request.TunnelPort && offer.LocalPort == request.LocalPort
             ? result : throw new InvalidDataException("Approval is for a different mapping.");
     }
 
@@ -144,7 +146,7 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
         if (apps.TryRemove(id, out var app)) await app.DisposeAsync();
     }
 
-    private async Task ReviewAsync(ControlPipe invitation, Action<NamedPipeServerStream> check, CancellationToken ct)
+    private async Task ReviewAsync(ControlPipe invitation, Action<NamedPipeServerStream> check, bool server, CancellationToken ct)
     {
         try
         {
@@ -153,7 +155,12 @@ internal sealed class AppBroker(ControlPipe address, Action<NamedPipeServerStrea
             deadline.CancelAfter(TimeSpan.FromMinutes(5));
             var offer = await Control.ReadAsync(pipe, AppOfferJson.Default.AppOffer, deadline.Token);
             ApprovedApp approved;
-            try { offer.Validate(); approved = await approve(offer, deadline.Token); }
+            try
+            {
+                offer.Validate();
+                if (offer.IsSshServer != server) throw new InvalidDataException("Wrong SSH approval type.");
+                approved = await approve(offer, deadline.Token);
+            }
             catch (Exception ex) when (AppEndpoint.IsSessionError(ex) || ex is OperationCanceledException)
             {
                 await ControlServer.WriteReplyAsync(pipe, new(Success: false, ex.Message), ct);

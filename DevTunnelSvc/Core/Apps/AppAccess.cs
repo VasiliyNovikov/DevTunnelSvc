@@ -34,9 +34,15 @@ internal sealed class AppAccess(string directory, CredentialProtection protectio
 {
     private readonly Lock keyGate = new();
     private readonly string keyPath = Path.Combine(directory, "app-host-key");
+    private readonly string? userHome;
+
+    internal string UserHome => userHome ?? throw new InvalidOperationException("Hosting SSH requires the per-user service.");
 
     internal AppAccess(string directory, SshKeyHome home, CredentialProtection protection)
-        : this(directory, protection, () => ReadKeys(home)) { }
+        : this(directory, protection, () => ReadKeys(home))
+    {
+        if (!home.ServiceOwned) userHome = home.Root;
+    }
 
     internal static string Fingerprint(ReadOnlySpan<byte> key) => "SHA256:" + Convert.ToBase64String(SHA256.HashData(key)).TrimEnd('=');
 
