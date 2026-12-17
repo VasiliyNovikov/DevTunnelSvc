@@ -69,13 +69,15 @@ public sealed partial class ServiceTests
         using var process = await client.ExecuteAsync("echo done", deadline.Token);
         Assert.AreEqual(0, await process.GetExitCodeAsync(deadline.Token));
         await worker.ExecuteAsync(Request.RemoveMapping(true, mappings.Read().Single().Name), deadline.Token);
-        Assert.HasCount(3, probe.Pipes);
-        foreach (var pipe in probe.Pipes) Assert.IsFalse(pipe.CanRead || pipe.CanWrite);
+        var (input, output, error) = probe.Pipes ?? throw new AssertFailedException("No command started.");
+        Assert.Throws<ObjectDisposedException>(() => input.WriteByte(0));
+        Assert.Throws<ObjectDisposedException>(() => output.ReadByte());
+        Assert.Throws<ObjectDisposedException>(() => error.ReadByte());
     }
 
     private sealed class CommandPipeProbe(SshPrograms native) : SshPrograms
     {
-        internal Stream[] Pipes { get; private set; } = [];
+        internal (Stream Input, Stream Output, Stream Error)? Pipes { get; private set; }
         internal override HostedApp Shell => native.Shell;
         internal override HostedApp? Sftp => native.Sftp;
         protected override HostedApp Interpret(string line) => native.Command(line)!;
@@ -84,7 +86,7 @@ public sealed partial class ServiceTests
         {
             var command = native.Start(start);
             var child = command.Child;
-            Pipes = [child.StandardInput.BaseStream, child.StandardOutput.BaseStream, child.StandardError.BaseStream];
+            Pipes = (child.StandardInput.BaseStream, child.StandardOutput.BaseStream, child.StandardError.BaseStream);
             return command;
         }
     }
