@@ -7,12 +7,12 @@ namespace DevTunnelSvc.Platform;
 internal sealed class TrayTable
 {
     private readonly ListView list;
-    private readonly (string Title, int Weight)[] columns;
+    private readonly (string Title, GridLength Width)[] columns;
 
     internal TrayTable(ListView list, params (string Title, int Weight)[] columns)
     {
         this.list = list;
-        this.columns = columns;
+        this.columns = [.. columns.Select(c => (c.Title, c.Weight == 0 ? new GridLength(40) : new GridLength(c.Weight, GridUnitType.Star)))];
         // Old buttons must not animate over the new snapshot.
         list.ItemContainerTransitions = [];
         var header = Row(columns.Select(c => c.Title), header: true);
@@ -41,7 +41,7 @@ internal sealed class TrayTable
     {
         var grid = new Grid { ColumnSpacing = 8 };
         foreach (var column in columns)
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = column.Weight == 0 ? new GridLength(40) : new GridLength(column.Weight, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = column.Width });
         foreach (var value in cells)
         {
             var text = new TextBlock { Text = value, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };

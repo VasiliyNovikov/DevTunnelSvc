@@ -12,7 +12,7 @@ internal sealed class TrayRegistration(TrayLogin login, TextBlock activity, Butt
     internal async Task AddAsync(Request request, LocalStatus local, CancellationToken closed)
     {
         var alias = request.Server ?? RelayServers.InitialAlias;
-        var retry = local.Servers.Any(s => s.Name == alias && !s.SignedIn);
+        var retry = local.Servers.Contains(new LocalServerStatus(alias, SignedIn: false));
         if (!retry && !await apply((send, _) => send(request), "Adding server...", reload: false, closed)) return;
         if (closed.IsCancellationRequested) return;
         await AuthorizeAsync(alias, request.RelayOrigin!, closed);

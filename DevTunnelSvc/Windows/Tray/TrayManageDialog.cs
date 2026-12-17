@@ -74,12 +74,10 @@ public sealed partial class TrayManageDialog : Window
     {
         if (Editor is not null || Progress.IsActive) return;
         Editor = form.Dialog;
-        Editor.XamlRoot = ((FrameworkElement)Content).XamlRoot;
-        ContentDialogResult result;
-        try { result = await Editor.ShowAsync(); }
+        Request? request;
+        try { request = await form.PromptAsync(((FrameworkElement)Content).XamlRoot, closed); }
         finally { Editor = null; }
-        if (closed.IsCancellationRequested || result != ContentDialogResult.Primary) return;
-        await SubmitAsync(form.Result ?? throw new InvalidOperationException("Missing tunnel action."));
+        if (request is not null) await SubmitAsync(request);
     }
 
     private Task SubmitAsync(Request request) => request.Command switch

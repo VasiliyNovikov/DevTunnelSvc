@@ -12,6 +12,7 @@ internal sealed class TrayTables(ListView tunnels, ListView mappings, bool allow
     private readonly TrayTable cloudTable = new(tunnels, ("Tunnel", 4), ("Hosts", 1), ("Clients", 1), ("Expires (UTC)", 3), ("Published ports", 4));
     private readonly TrayTable localTable = new(mappings, ("Role", 2), ("Tunnel", 4), ("Tunnel port", 2), ("Local endpoint", 4), ("State", 3), ("", 0));
     private IReadOnlyList<TunnelSummary> catalog = [];
+    private Dictionary<(string Tunnel, int Port), int> listeners = [];
     internal LocalStatus Local { get; private set; } = new(SignedIn: false, []);
     internal string[] Servers { get; private set; } = [];
 
@@ -19,6 +20,7 @@ internal sealed class TrayTables(ListView tunnels, ListView mappings, bool allow
     {
         Local = local;
         Servers = [.. local.Servers.Where(s => s.SignedIn).Select(s => s.Name)];
+        listeners = local.Mappings.Where(m => !m.Host).ToDictionary(m => (m.Tunnel, m.TunnelPort), m => m.LocalPort);
         localTable.Fill(local.Mappings, MappingCells, DisconnectButton);
     }
 
@@ -51,31 +53,32 @@ internal sealed class TrayTables(ListView tunnels, ListView mappings, bool allow
 
     private Button PortLink(TunnelSummary tunnel, int port)
     {
-        var mapped = Local.Mappings.FirstOrDefault(m => !m.Host && m.Tunnel == tunnel.Tunnel && m.TunnelPort == port);
+        var mapped = listeners.TryGetValue((tunnel.Tunnel, port), out var listener);
         var link = new Button
         {
             Content = port.ToString(CultureInfo.InvariantCulture),
             Tag = port,
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(10, 3, 10, 3),
-            IsEnabled = mapped is null && tunnel.HostConnections > 0
+            IsEnabled = !mapped && tunnel.HostConnections > 0
         };
-        var label = mapped is null ? $"Connect to {tunnel.Tunnel}:{port}" : $"Already listening on localhost:{mapped.LocalPort}";
+        var label = mapped ? $"Already listening on localhost:{listener}" : $"Connect to {tunnel.Tunnel}:{port}";
         Describe(link, label);
         link.Click += async (_, _) => await edit(TrayEditor.Connect(tunnel.Tunnel, port));
         return link;
     }
 
+    private static string Role(LocalMappingStatus m) => m.Kind switch
+    {
+        "host-app" or "host-elevated-app" => "Host (app)",
+        "host-ssh" or "host-elevated-ssh" => "Host (SSH)",
+        _ => m.Host ? "Host" : "Client"
+    };
+
     private static string[] MappingCells(LocalMappingStatus m)
     {
-        var role = m.Kind switch
-        {
-            "host-app" or "host-elevated-app" => "Host (app)",
-            "host-ssh" or "host-elevated-ssh" => "Host (SSH)",
-            _ => m.Host ? "Host" : "Client"
-        };
         var endpoint = $"localhost:{m.LocalPort} ({(m.Host ? "target" : "listener")})";
-        return [role, m.Tunnel, m.TunnelPort.ToString(CultureInfo.InvariantCulture), endpoint, m.State];
+        return [Role(m), m.Tunnel, m.TunnelPort.ToString(CultureInfo.InvariantCulture), endpoint, m.State];
     }
 
     private Button DisconnectButton(LocalMappingStatus mapping)
@@ -85,7 +88,7 @@ internal sealed class TrayTables(ListView tunnels, ListView mappings, bool allow
             Content = new FontIcon { Glyph = "\uE711", FontSize = 14 },
             Style = (Style)Application.Current.Resources["SubtleButtonStyle"]
         };
-        Describe(button, $"Disconnect {(mapping.Host ? "host" : "client")} {mapping.Tunnel}:{mapping.TunnelPort}");
+        Describe(button, $"Disconnect {Role(mapping)} {mapping.Tunnel}:{mapping.TunnelPort}");
         button.Click += async (_, _) => await disconnect(mapping);
         return button;
     }

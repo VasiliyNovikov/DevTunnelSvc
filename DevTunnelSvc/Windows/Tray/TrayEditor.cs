@@ -11,7 +11,7 @@ namespace DevTunnelSvc.Platform;
 internal sealed class TrayEditor
 {
     internal ContentDialog Dialog { get; }
-    internal Request? Result { get; private set; }
+    private Request? request;
 
     internal TrayEditor(string title, string submit, Func<Request> build, params UIElement[] fields)
     {
@@ -22,7 +22,7 @@ internal sealed class TrayEditor
         Dialog = new() { Title = title, PrimaryButtonText = submit, CloseButtonText = "Cancel", Content = content };
         Dialog.PrimaryButtonClick += (_, e) =>
         {
-            try { Result = build(); }
+            try { request = build(); }
             catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
             {
                 e.Cancel = true;
@@ -30,6 +30,13 @@ internal sealed class TrayEditor
                 error.IsOpen = true;
             }
         };
+    }
+
+    internal async Task<Request?> PromptAsync(XamlRoot root, CancellationToken closed)
+    {
+        Dialog.XamlRoot = root;
+        if (await Dialog.ShowAsync() != ContentDialogResult.Primary || closed.IsCancellationRequested) return null;
+        return request ?? throw new InvalidOperationException("Missing tunnel action.");
     }
 
     internal static TrayEditor Connect(string tunnel, int tunnelPort)
@@ -88,7 +95,8 @@ internal sealed class TrayEditor
         InputScope = new InputScope { Names = { new InputScopeName { NameValue = InputScopeNameValue.Number } } }
     };
 
-    internal static bool ValidPort(TextBox box) => ushort.TryParse(box.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port != 0;
-    internal static int ReadPort(TextBox box) => ValidPort(box) ? int.Parse(box.Text, CultureInfo.InvariantCulture)
-        : throw new ArgumentException("Enter a port from 1 to 65535.");
+    private static int? PortNumber(TextBox box) =>
+        ushort.TryParse(box.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port != 0 ? port : null;
+    internal static bool ValidPort(TextBox box) => PortNumber(box).HasValue;
+    internal static int ReadPort(TextBox box) => PortNumber(box) ?? throw new ArgumentException("Enter a port from 1 to 65535.");
 }

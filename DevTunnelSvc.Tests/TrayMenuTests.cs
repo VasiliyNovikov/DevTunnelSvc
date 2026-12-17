@@ -96,6 +96,12 @@ public sealed class TrayMenuTests
         Menu(pipe.Name, () => Assert.Fail("Unexpected tray exit."), dialogs.Add, _ => { }, NoQueries with { ListTunnels = async ct => new(await list(ct)) }, open);
 
     [TestMethod]
+    [DataRow("""{"SignedIn":true,"Mappings":[],"Servers":[null]}""")]
+    [DataRow("""{"SignedIn":true,"Mappings":[null],"Servers":[]}""")]
+    public void IncompleteRowsAreRejectedBeforeOpeningManage(string payload) =>
+        Assert.ThrowsExactly<InvalidDataException>(() => LocalStatus.Parse(payload));
+
+    [TestMethod]
     public async Task StatusProbeDiscardsLargeOutputAndReturnsTheInstalledClisExitCode()
     {
         var probe = OperatingSystem.IsWindows()
@@ -236,7 +242,10 @@ public sealed class TrayMenuTests
         var request = new Request("connect", tunnel.Tunnel, 443, 5443);
         List<LocalStatus> refreshed = [];
         Task Submit(CancellationToken closed) => connect((send, _) => send(request), local => { refreshed.Add(local); return null; }, closed);
+        Assert.IsFalse(await connect((_, _) => throw new AssertFailedException("Started an action after Manage closed."),
+            _ => throw new AssertFailedException("Refreshed a closed view."), new CancellationToken(canceled: true)));
         var attempt = Submit(CancellationToken.None);
+        Assert.IsFalse(menu.CanOpenManage);
         Assert.AreSame(attempt, Submit(CancellationToken.None));
         Assert.AreSame(attempt, ClickManage(menu, pipe.Token), "Don't start a competing status query while connecting.");
         await ReplyTo(request, new(false, "Listen port in use."));
@@ -250,6 +259,7 @@ public sealed class TrayMenuTests
         await ReplyTo(status, Report(connected));
         await retry;
         Assert.AreEqual(connected, refreshed.Single().Mappings.Single());
+        Assert.IsTrue(menu.CanOpenManage);
 
         using var closing = new CancellationTokenSource();
         var pending = Submit(closing.Token);
@@ -289,6 +299,7 @@ public sealed class TrayMenuTests
         {
             var first = ClickManage(menu, pipe.Token);
             await loading.Task.WaitAsync(pipe.Token);
+            Assert.IsFalse(menu.CanOpenManage);
             Assert.IsNotNull(apply);
             Assert.IsTrue(await apply((send, _) => send(host), local =>
             {

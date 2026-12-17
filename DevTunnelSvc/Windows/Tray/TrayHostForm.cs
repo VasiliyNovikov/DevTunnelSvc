@@ -11,6 +11,7 @@ namespace DevTunnelSvc.Platform;
 internal sealed class TrayHostForm
 {
     private readonly SelectorBarItem port = Mode("Port", "\uE839"), app = Mode("App", "\uE71D"), ssh = Mode("SSH", "\uE756");
+    private readonly SelectorBar selector;
     private readonly TextBlock hint = TrayEditor.Hint("");
     private readonly ComboBox server;
     private readonly TextBox tunnel = TrayEditor.TunnelName();
@@ -29,7 +30,7 @@ internal sealed class TrayHostForm
             tunnel.Text = existing.Id;
         }
         app.IsEnabled = ssh.IsEnabled = allowApps;
-        var selector = new SelectorBar { Name = "HostType", Items = { port, app, ssh }, SelectedItem = port };
+        selector = new() { Name = "HostType", Items = { port, app, ssh }, SelectedItem = port };
         AutomationProperties.SetName(selector, "Host type");
         local.PlaceholderText = "Same as tunnel port";
         var ports = new Grid { ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition() }, Children = { published, local } };
@@ -60,9 +61,9 @@ internal sealed class TrayHostForm
     }
 
     private void CheckInput() => Editor.Dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(tunnel.Text) &&
-        TrayEditor.ValidPort(published) && (local.Text.Length == 0 || TrayEditor.ValidPort(local)) && HasProgram();
+        ValidPorts() && (!app.IsSelected || !string.IsNullOrWhiteSpace(executable.Text));
 
-    private bool HasProgram() => !app.IsSelected || !string.IsNullOrWhiteSpace(executable.Text);
+    private bool ValidPorts() => TrayEditor.ValidPort(published) && (local.Text.Length == 0 || TrayEditor.ValidPort(local));
 
     private Request HostRequest()
     {
@@ -75,10 +76,9 @@ internal sealed class TrayHostForm
 
     private Mapping Configure(Mapping map)
     {
-        if (port.IsSelected) return map;
-        if (ssh.IsSelected && ssh.IsEnabled) return map.WithSshServer();
-        if (app.IsSelected && app.IsEnabled)
-            return map.WithApp(HostedApp.FromCli([executable.Text.Trim(), .. CommandLineParser.SplitCommandLine(arguments.Text)]));
-        throw new ArgumentException("Select an available host type.");
+        if (selector.SelectedItem is not { IsEnabled: true } mode) throw new ArgumentException("Select an available host type.");
+        if (mode == port) return map;
+        if (mode == ssh) return map.WithSshServer();
+        return map.WithApp(HostedApp.FromCli([executable.Text.Trim(), .. CommandLineParser.SplitCommandLine(arguments.Text)]));
     }
 }
