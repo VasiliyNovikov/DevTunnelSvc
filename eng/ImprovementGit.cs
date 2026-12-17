@@ -9,9 +9,16 @@ internal sealed class ImprovementGit(string root)
 
     internal ModelProfiles Profiles(string revision) => new(Git("show", $"{revision}:{ModelProfiles.FileName}"));
 
-    internal bool SameMutationLayout(string first, string second) =>
-        Git("diff", "--name-only", first, second, "--", MutationShards.FileName, "eng/MutationShards.cs", "eng/MutationTarget.cs",
-            "eng/quality.cs", "DevTunnelSvc.Tests/stryker-config.json", "dotnet-tools.json", ".github/workflows/ci.yml").Length == 0;
+    internal bool SameMutationLayout(string first, string second)
+    {
+        if (Git("diff", "--name-only", first, second, "--", MutationShards.FileName, "eng/MutationShards.cs", "eng/MutationTarget.cs",
+            "eng/quality.cs", "DevTunnelSvc.Tests/stryker-config.json", "dotnet-tools.json", ".github/workflows/ci.yml").Length != 0)
+            return false;
+
+        // File paths determine ownership. Count renames as a removal and addition, but allow content edits.
+        var sources = MutationBalance.Components.Select(component => $":(glob)DevTunnelSvc/{component}/**/*.cs");
+        return Git(["diff", "--no-renames", "--diff-filter=ADT", "--name-only", first, second, "--", .. sources]).Length == 0;
+    }
 
     internal static bool IsSetting(string file) => file is ModelProfiles.FileName or MutationShards.FileName;
 

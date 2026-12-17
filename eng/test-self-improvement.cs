@@ -282,18 +282,22 @@ static void CheckBalance(ImprovementGit tree, ModelCatalog catalog, string scrat
         throw new InvalidDataException("Only the nominated source may move; old timings must no longer apply.");
     tree.VerifyShards(parent, candidate, MutationBalance.Load(agent.Evidence));
     Reject<InvalidDataException>(() => tree.VerifyShards(parent, candidate, []));
-    CheckChangedLayout(tree, scratch, parent, agent.Evidence);
+    CheckChangedLayout(tree, Path.Combine(scratch, "repartition"), parent, agent.Evidence, rename: false);
+    CheckChangedLayout(tree, Path.Combine(scratch, "rename"), parent, agent.Evidence, rename: true);
     File.WriteAllText(Path.Combine(tree.Root, MutationShards.FileName), moves.Replace("Move.cs", "Untracked.cs"));
     Reject<InvalidDataException>(() => tree.Commit(candidate, "Untracked shard assignment"));
 }
 
-static void CheckChangedLayout(ImprovementGit tree, string scratch, string parent, string checkpoint)
+static void CheckChangedLayout(ImprovementGit tree, string scratch, string parent, string checkpoint, bool rename)
 {
     var main = tree.Worktree(Path.Combine(scratch, "new-layout"), parent);
     var moves = tree.Git("show", $"HEAD:{MutationShards.FileName}");
-    var concurrent = moves.Replace("Move.cs", "Stay.cs");
-    File.WriteAllText(Path.Combine(main.Root, MutationShards.FileName), concurrent);
-    main.Commit(parent, "Concurrent repartition");
+    if (rename)
+        main.Git("mv", "DevTunnelSvc/Relay/Browser/Move.cs", "DevTunnelSvc/Relay/Browser/Renamed.cs");
+    else
+        File.WriteAllText(Path.Combine(main.Root, MutationShards.FileName), moves.Replace("Move.cs", "Stay.cs"));
+    main.Commit(parent, "Concurrent layout change");
+    var concurrent = main.Git("show", $"HEAD:{MutationShards.FileName}");
     if (main.PrepareRetry(Path.Combine(scratch, "stale-only"), tree.Head, checkpoint, revise: false).Draft != null)
         throw new InvalidDataException("A stale move on its own must not create an empty proposal.");
 
@@ -307,6 +311,7 @@ static void CheckChangedLayout(ImprovementGit tree, string scratch, string paren
         if (!dropped || balances.Length != 0 || draft == null || !draft.Commit(parent, "Still useful"))
             throw new InvalidDataException("Withdraw only stale moves before revising or rebasing the rest.");
         draft.Rebase(main.Head, _ => throw new InvalidOperationException("A stale move must not cause a conflict."));
+        draft.Save(main.Head, Path.Combine(scratch, $"replayed-{revise}.bundle"));
         if (draft.Git("show", $"HEAD:{MutationShards.FileName}") != concurrent ||
             draft.Git("show", "HEAD:README.md") != "Preserve this improvement\n")
             throw new InvalidDataException("A stale move lost the concurrent layout or unrelated proposal.");

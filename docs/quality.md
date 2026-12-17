@@ -39,7 +39,7 @@ When uncertain, take the newest eligible numeric release in the current family, 
 
 ### Mutation rebalancing
 
-Compare the `Run mutation tests` step within each sharded component, not queue time, job setup or unrelated projects. Use the latest five successful `main` runs with complete, positive timings and the same partition and CI configuration. Require at least three. A component is **unbalanced** when its slowest median is both **at least 25% longer** and **at least two minutes longer** than its fastest median. The sample window limits the effect of a slow runner; the absolute floor avoids churn on short jobs.
+Compare the `Run mutation tests` step within each sharded component, not queue time, job setup or unrelated projects. Use the latest five successful `main` runs with complete, positive timings and the same partition, tracked sharded source paths and CI configuration. Require at least three. A component is **unbalanced** when its slowest median is both **at least 25% longer** and **at least two minutes longer** than its fastest median. The sample window limits the effect of a slow runner; the absolute floor avoids churn on short jobs.
 
 For an unbalanced component, try moving a few measured files from the slowest shard to the fastest. Use tested mutants, timeouts and covering-test counts from a matching `mutation` artifact to estimate the benefit. Report the evidence and defer if it is insufficient. Submit only the moves in `artifacts/audit/mutation-moves.json`. The controller updates the [assignment exceptions](../eng/mutation-shards.json), never the shard count, tests, filters or scoring rules.
 

@@ -181,8 +181,7 @@ MutationBalance[] CollectEvidence(string directory)
     }
     if (reports.Count != 0)
         File.WriteAllText(Path.Combine(directory, "unavailable.txt"), $"No recent unexpired reports for {string.Join(", ", reports)}.");
-    var balances = Repository.Measured.Where(component => MutationShards.Count(component) > 1)
-        .Select(component => MutationBalance.Measure(component, comparable)).ToArray();
+    var balances = MutationBalance.Components.Select(component => MutationBalance.Measure(component, comparable)).ToArray();
     if (mutationRun is { } sample)
     {
         var folder = Path.Combine(directory, sample.ToString(CultureInfo.InvariantCulture), "mutation");
@@ -212,7 +211,7 @@ static void AddWorkloads(MutationBalance balance, long run, string directory)
         Console.WriteLine($"Deferring {balance.Component} rebalancing: missing mutation reports in run {run}.");
         return;
     }
-    // A historical report may predate a file addition. Inspect its tested mutants, not today's inventory.
+    // Historical reports describe earlier source text. Inspect tested mutants, not today's source snapshots.
     var component = new MutationTarget(balance.Component);
     foreach (var (part, path) in reports)
     {

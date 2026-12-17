@@ -5,6 +5,7 @@ internal sealed record MutationBalance(string Component, long[] Runs, Dictionary
 {
     internal const string Evidence = "mutation-balance.json";
     internal const string Moves = "artifacts/audit/mutation-moves.json";
+    internal static IEnumerable<string> Components => Repository.Measured.Where(component => MutationShards.Count(component) > 1);
 
     internal static void Save(string directory, MutationBalance[] balances) =>
         File.WriteAllText(Path.Combine(directory, Evidence), JsonSerializer.Serialize(balances, MutationShards.Json));
