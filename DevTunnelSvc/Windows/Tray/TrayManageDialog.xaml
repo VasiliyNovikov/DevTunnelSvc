@@ -18,7 +18,7 @@
             <TextBlock Text="Manage tunnels" Style="{ThemeResource TitleTextBlockStyle}" />
             <TextBlock Grid.Column="1" x:Name="SignIn" VerticalAlignment="Center"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <Button Grid.Column="2" x:Name="AddServer" AccessKey="A">
+            <Button Grid.Column="2" x:Name="AddServer" AccessKey="A" AutomationProperties.Name="Add server">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <FontIcon Glyph="&#xE839;" FontSize="16" />
                     <TextBlock Text="Add server" />
@@ -34,7 +34,7 @@
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="10,4,6,6">
                     <FontIcon Glyph="&#xE753;" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                     <TextBlock Grid.Column="1" x:Name="CloudHeading" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
-                    <Button Grid.Column="2" x:Name="CreateTunnel" AccessKey="C">
+                    <Button Grid.Column="2" x:Name="CreateTunnel" AccessKey="C" AutomationProperties.Name="Create tunnel">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE710;" FontSize="14" />
                             <TextBlock Text="Create tunnel" />
@@ -55,7 +55,8 @@
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="10,4,6,6">
                     <FontIcon Glyph="&#xE770;" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                     <TextBlock Grid.Column="1" x:Name="LocalHeading" VerticalAlignment="Center" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                    <Button Grid.Column="2" x:Name="NewHost" AccessKey="H" Style="{ThemeResource AccentButtonStyle}">
+                    <Button Grid.Column="2" x:Name="NewHost" AccessKey="H" AutomationProperties.Name="New host"
+                            Style="{ThemeResource AccentButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE898;" FontSize="16" />
                             <TextBlock Text="New host" />

@@ -362,8 +362,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
     private async Task StartHostAsync(string mode)
     {
         var host = await OpenEditorAsync((Button)Root.FindName("NewHost"));
-        var selector = Field<SelectorBar>(host, "HostType");
-        selector.SelectedItem = selector.Items.Single(item => item.Text == mode);
+        await SelectModeAsync(host, mode);
         Field<ComboBox>(host, "Server").SelectedItem = "lab";
         Field<TextBox>(host, "TunnelName").Text = "work";
         var port = Field<TextBox>(host, "TunnelPort");
@@ -377,6 +376,24 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
         Require(result.Host && result.Tunnel == "lab/work" && result.LocalPort == (mode == "Port" ? 3000 : result.TunnelPort),
             "Wrong host name or local port.");
         Require(result.Kind == (mode switch { "App" => "host-app", "SSH" => "host-ssh", _ => null }), "Wrong host kind.");
+    }
+
+    private static async Task SelectModeAsync(ContentDialog host, string mode)
+    {
+        var selector = Field<SelectorBar>(host, "HostType");
+        void Select(string text) => selector.SelectedItem = selector.Items.Single(item => item.Text == text);
+        if (mode == "SSH") Select("App");
+        Select(mode);
+        var local = Field<TextBox>(host, "LocalPort");
+        var expected = mode == "Port" ? "Local target port" : "Local SSH port";
+        await WaitFor(() => Equals(local.Header, expected), $"Wrong local port role for {mode}.");
+        if (mode == "SSH")
+        {
+            var fields = Elements(host).OfType<TextBox>();
+            Require(!fields.Any(box => box.Name == "Executable" && box.Visibility == Visibility.Visible), "App fields stayed visible for SSH.");
+            Require(Elements(host).OfType<TextBlock>().Any(block => block.Text.Contains("full shell", StringComparison.Ordinal)),
+                "SSH access warning missing after switching from App.");
+        }
     }
 
     private static async Task SpecifyProgramAsync(ContentDialog host)

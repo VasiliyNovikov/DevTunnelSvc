@@ -51,8 +51,9 @@ internal sealed class TrayHostForm
 
     private void SelectMode()
     {
-        executable.Visibility = arguments.Visibility = folder.Visibility = app.IsSelected ? Visibility.Visible : Visibility.Collapsed;
-        local.Header = port.IsSelected ? "Local target port" : "Local SSH port";
+        // Individual IsSelected flags can still reflect the previous tab during SelectionChanged.
+        executable.Visibility = arguments.Visibility = folder.Visibility = selector.SelectedItem == app ? Visibility.Visible : Visibility.Collapsed;
+        local.Header = selector.SelectedItem == port ? "Local target port" : "Local SSH port";
         hint.Text = HostHint();
         CheckInput();
     }
@@ -60,13 +61,13 @@ internal sealed class TrayHostForm
     private string HostHint()
     {
         if (!app.IsEnabled) return "Forward to a local TCP port. App and SSH hosting require the per-user service.";
-        if (app.IsSelected) return @"Each key in .ssh\authorized_keys can run this app as you. Arguments are saved; don't include secrets.";
-        if (ssh.IsSelected) return @"Every accepted key in .ssh\authorized_keys grants full shell, command and file access as you.";
+        if (selector.SelectedItem == app) return @"Each key in .ssh\authorized_keys can run this app as you. Arguments are saved; don't include secrets.";
+        if (selector.SelectedItem == ssh) return @"Every accepted key in .ssh\authorized_keys grants full shell, command and file access as you.";
         return "Forward traffic to a local TCP port. Enter a new or existing tunnel name.";
     }
 
     private void CheckInput() => Editor.Dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(tunnel.Text) &&
-        ValidPorts() && (!app.IsSelected || !string.IsNullOrWhiteSpace(executable.Text));
+        ValidPorts() && (selector.SelectedItem != app || !string.IsNullOrWhiteSpace(executable.Text));
 
     private bool ValidPorts() => TrayEditor.ValidPort(published) && (local.Text.Length == 0 || TrayEditor.ValidPort(local));
 
