@@ -23,15 +23,18 @@ internal static class SshCommand
         finally
         {
             await io.CancelAsync();
-            if (!process.HasExited)
-            {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) when (process.HasExited) { }
-                await process.WaitForExitAsync(CancellationToken.None);
-            }
-            await Task.WhenAll(input, stdout, stderr).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            try { await StopAsync(process); }
+            finally { await Task.WhenAll(input, stdout, stderr).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); }
         }
         await stream.Channel.CloseAsync((uint)process.ExitCode, ct);
+    }
+
+    private static async Task StopAsync(Process process)
+    {
+        if (process.HasExited) return;
+        try { process.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) when (process.HasExited) { return; }
+        await process.WaitForExitAsync(CancellationToken.None);
     }
 
     private static ProcessStartInfo StartInfo(HostedApp program, Func<IDictionary<string, string>>? environment)

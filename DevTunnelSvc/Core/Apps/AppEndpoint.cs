@@ -58,7 +58,12 @@ internal sealed class AppEndpoint : IAppEndpoint
     {
         try { await run(); }
         catch (OperationCanceledException) { /* Peer disconnect, handshake deadline or unhost. */ }
-        catch (Exception ex) when (IsSessionError(ex)) { report($"SSH app session failed: {AppLog.ErrorCode(ex)}"); }
+        // Killing a command tree can report one native error per descendant that could not be stopped.
+        catch (Exception ex) when (IsSessionError(ex) ||
+            ex is AggregateException { InnerExceptions.Count: > 0 } group && group.Flatten().InnerExceptions.All(IsSessionError))
+        {
+            report($"SSH app session failed: {AppLog.ErrorCode(ex)}");
+        }
     }
 
     public async Task ServeAsync(Stream client, CancellationToken ct)

@@ -60,12 +60,19 @@ internal sealed class CommandOutput(SshChannel channel) : SshService(channel.Ses
             {
                 var count = await ReserveAsync(length - offset, ct);
                 var data = SshBuffer.From(bytes, offset, count);
-                ChannelMessage message = stderr ? new ErrorData(data) : new ChannelDataMessage { Data = data };
-                message.RecipientChannel = channel.RemoteChannelId;
-                await SendMessageAsync(message, ct);
+                await SendMessageAsync(Packet(channel.RemoteChannelId, stderr, data), ct);
                 offset += count;
             }
         }
+    }
+
+    internal static ChannelMessage Packet(uint recipient, bool stderr, SshBuffer segment)
+    {
+        // During key exchange SendMessageAsync queues the message and returns before serialization.
+        var data = segment.Copy();
+        ChannelMessage message = stderr ? new ErrorData(data) : new ChannelDataMessage { Data = data };
+        message.RecipientChannel = recipient;
+        return message;
     }
 
     private sealed class ErrorData(SshBuffer data) : ChannelMessage

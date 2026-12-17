@@ -1,8 +1,11 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Service;
+using Microsoft.DevTunnels.Ssh.IO;
 using Tmds.Ssh;
+using SshBuffer = Microsoft.DevTunnels.Ssh.Buffer;
 
 namespace DevTunnelSvc.Tests;
 
@@ -50,6 +53,33 @@ public sealed partial class ServiceTests
         Assert.AreEqual("diagnostic", Encoding.UTF8.GetString(stderr.ToArray()));
         Assert.IsTrue(bytes.AsSpan().SequenceEqual(stdout.ToArray()));
         Assert.DoesNotContain("diagnostic", string.Join('\n', events));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void QueuedSshOutputSurvivesReuseOfTheProcessReadBuffer(bool stderr)
+    {
+        var buffer = "!data!"u8.ToArray();
+        var packet = CommandOutput.Packet(42, stderr, SshBuffer.From(buffer, 1, 4));
+        "next"u8.CopyTo(buffer.AsSpan(1));
+        var reader = new SshDataReader(packet.ToBuffer());
+        Assert.AreEqual((byte)(stderr ? 95 : 94), reader.ReadByte());
+        Assert.AreEqual(42u, reader.ReadUInt32());
+        if (stderr) Assert.AreEqual(1u, reader.ReadUInt32());
+        Assert.IsTrue(reader.ReadBinary().Span.SequenceEqual("data"u8));
+    }
+
+    [TestMethod]
+    public async Task IncompleteCommandTreeTerminationIsReportedWithoutFaultingTheListener()
+    {
+        var failed = new AggregateException(new Win32Exception(5, "private command"));
+        await AppEndpoint.RunSessionAsync(() => Task.FromException(failed), events.Enqueue);
+        Assert.Contains("session failed", events.Single());
+        Assert.DoesNotContain("private command", events.Single());
+        var unexpected = new AggregateException(new InvalidCastException());
+        await Assert.ThrowsExactlyAsync<AggregateException>(() =>
+            AppEndpoint.RunSessionAsync(() => Task.FromException(unexpected), events.Enqueue));
     }
 
     [TestMethod]
@@ -122,7 +152,7 @@ public sealed partial class ServiceTests
         var script = Path.Combine(stateDirectory.FullName, "setup.ps1");
         var destination = stateDirectory.CreateSubdirectory("received");
         var download = Path.Combine(stateDirectory.FullName, "received.zip");
-        var payload = new byte[263173];
+        var payload = new byte[1024 * 1024 + 17];
         Random.Shared.NextBytes(payload);
         File.WriteAllBytes(upload, payload);
         File.WriteAllText(script, "example");
