@@ -46,8 +46,6 @@ internal sealed class TrayTables(ListView tunnels, ListView mappings, bool allow
         return cells;
     }
 
-    internal Task HostAsync(TunnelKey? existing) => edit(new TrayHostForm(Servers, allowApps, existing).Editor);
-
     private FrameworkElement PortLinks(TunnelSummary tunnel)
     {
         var ports = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = 68, ItemHeight = 36 };
@@ -55,7 +53,7 @@ internal sealed class TrayTables(ListView tunnels, ListView mappings, bool allow
             ports.Children.Add(PortLink(tunnel, port));
         var add = TrayTable.IconButton("\uE710", $"Host a port on {tunnel.Tunnel}");
         add.IsEnabled = Servers.Length != 0;
-        add.Click += async (_, _) => await HostAsync(TunnelKey.Parse(tunnel.Tunnel));
+        add.Click += async (_, _) => await edit(new TrayHostForm(Servers, allowApps, TunnelKey.Parse(tunnel.Tunnel)).Editor);
         ports.Children.Add(add);
         return ports;
     }

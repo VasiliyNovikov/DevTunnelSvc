@@ -22,14 +22,11 @@ internal sealed class TrayHostForm
     private readonly TextBox folder = new() { Name = "Folder", Header = "Working folder (optional)", PlaceholderText = "Folder containing the executable" };
     internal TrayEditor Editor { get; }
 
-    internal TrayHostForm(string[] servers, bool allowApps, TunnelKey? existing)
+    internal TrayHostForm(string[] servers, bool allowApps, TunnelKey existing)
     {
         server = TrayEditor.ServerPicker(servers);
-        if (existing is not null)
-        {
-            server.SelectedItem = existing.Server;
-            tunnel.Text = existing.Id;
-        }
+        server.SelectedItem = existing.Server;
+        tunnel.Text = existing.Id;
         app.IsEnabled = ssh.IsEnabled = allowApps;
         selector = new() { Name = "HostType", Items = { port, app, ssh }, SelectedItem = port };
         AutomationProperties.SetName(selector, "Host type");

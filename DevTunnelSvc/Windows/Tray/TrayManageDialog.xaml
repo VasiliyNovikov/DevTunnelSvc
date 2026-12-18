@@ -40,7 +40,8 @@
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="10,4,6,6">
                     <FontIcon Glyph="&#xE753;" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                     <TextBlock Grid.Column="1" x:Name="CloudHeading" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
-                    <Button Grid.Column="2" x:Name="CreateTunnel" AccessKey="C" AutomationProperties.Name="Create tunnel">
+                    <Button Grid.Column="2" x:Name="CreateTunnel" AccessKey="C" AutomationProperties.Name="Create tunnel"
+                            Style="{ThemeResource AccentButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE710;" FontSize="14" />
                             <TextBlock Text="Create tunnel" />
@@ -85,20 +86,13 @@
         </Thumb>
         <Border Grid.Row="3" Style="{StaticResource PanelCard}">
             <Grid RowDefinitions="Auto,*">
-                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="10,4,6,6">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10" Margin="10,4,6,6">
                     <FontIcon Glyph="&#xE770;" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                     <TextBlock Grid.Column="1" x:Name="LocalHeading" VerticalAlignment="Center" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                    <Button Grid.Column="2" x:Name="NewHost" AccessKey="H" AutomationProperties.Name="New host"
-                            Style="{ThemeResource AccentButtonStyle}">
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <FontIcon Glyph="&#xE898;" FontSize="16" />
-                            <TextBlock Text="New host" />
-                        </StackPanel>
-                    </Button>
                 </Grid>
                 <ListView Grid.Row="1" x:Name="Mappings" SelectionMode="None" AutomationProperties.Name="Local hosts and connections" />
                 <TextBlock Grid.Row="1" x:Name="LocalEmpty" HorizontalAlignment="Center" VerticalAlignment="Center"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="No local mappings. Choose a port above or start a new host." />
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="No local mappings. Choose a port to connect or + to host." />
             </Grid>
         </Border>
         <Grid Grid.Row="4" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" Margin="0,14,0,0">

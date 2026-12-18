@@ -399,7 +399,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
 
     private async Task StartHostAsync(string mode)
     {
-        var host = await HostEditorAsync(mode);
+        var host = await HostEditorAsync();
         await SelectModeAsync(host, mode);
         var port = Field<TextBox>(host, "TunnelPort");
         port.Text = "0";
@@ -414,18 +414,11 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
         Require(result.Kind == (mode switch { "App" => "host-app", "SSH" => "host-ssh", _ => null }), "Wrong host kind.");
     }
 
-    private async Task<ContentDialog> HostEditorAsync(string mode)
+    private async Task<ContentDialog> HostEditorAsync()
     {
-        if (mode == "Port")
-        {
-            var host = await OpenEditorAsync((Button)Root.FindName("NewHost"));
-            Field<ComboBox>(host, "Server").SelectedItem = "lab";
-            Field<TextBox>(host, "TunnelName").Text = "work";
-            return host;
-        }
         Cloud.ScrollIntoView(FindTunnel("lab/work"));
         var plus = PortButton("lab/work", null);
-        await WaitFor(() => plus.IsLoaded, "Missing add-port action on an already hosted tunnel.");
+        await WaitFor(() => plus.IsLoaded, "Missing add-port action on this tunnel.");
         var prefilled = await OpenEditorAsync(plus);
         Require(Equals(Field<ComboBox>(prefilled, "Server").SelectedItem, "lab") && Field<TextBox>(prefilled, "TunnelName").Text == "work",
             "The inline plus lost the selected server or tunnel.");

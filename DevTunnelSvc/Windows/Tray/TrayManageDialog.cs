@@ -34,7 +34,6 @@ public sealed partial class TrayManageDialog : Window
     {
         Servers.Click += async (_, _) => await EditAsync(TrayServers.Manage(tables.Local));
         CreateTunnel.Click += async (_, _) => await EditAsync(TrayEditor.Create(tables.Servers));
-        NewHost.Click += async (_, _) => await tables.HostAsync(null);
         Reload.Click += async (_, _) => await ApplyAsync(null, "Refreshing...", reload: true, closed);
         Dismiss.Click += (_, _) => Close();
         var key = new KeyboardAccelerator { Key = VirtualKey.Escape };
@@ -65,7 +64,7 @@ public sealed partial class TrayManageDialog : Window
         CloudHeading.Text = $"Available tunnels ({rows.Count})";
         Warning.Text = error ?? "";
         Warning.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
-        CloudEmpty.Text = error is null ? "Create a tunnel or start a new host." : "No tunnels available.";
+        CloudEmpty.Text = error is null ? "Create a tunnel to host your first port." : "No tunnels available.";
         CloudEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         tables.SetTunnels(rows);
     }
@@ -73,7 +72,7 @@ public sealed partial class TrayManageDialog : Window
     private void UpdateActions()
     {
         Tunnels.IsEnabled = Mappings.IsEnabled = Reload.IsEnabled = Servers.IsEnabled = !Progress.IsActive;
-        CreateTunnel.IsEnabled = NewHost.IsEnabled = !Progress.IsActive && tables.Servers.Length != 0;
+        CreateTunnel.IsEnabled = !Progress.IsActive && tables.Servers.Length != 0;
     }
 
     private async Task EditAsync(TrayEditor form)
