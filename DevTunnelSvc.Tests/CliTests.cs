@@ -21,6 +21,7 @@ public sealed class CliTests
         Assert.AreEqual(0, exitCode);
         Assert.Contains("Usage: devtunnelsvc", output);
         Assert.Contains("--version", output);
+        Assert.Contains("--target-ip", output);
         Assert.Contains("unhost <tunnel>:<port>", output);
         Assert.Contains("NAME on the default relay or SERVER/NAME", output);
         Assert.Contains("server default", output);
@@ -275,6 +276,38 @@ public sealed class CliTests
     [DataRow("connect", "lab/blue-tunnel:8422:18422", 18422)]
     public Task MappingsNameTheTunnelPortAndOptionallyTheLocalPort(string command, string mapping, int localPort) =>
         AssertSendsAsync([command, mapping], new(command, "relay/lab/blue-tunnel", 8422, localPort));
+
+    [TestMethod]
+    public Task ExplicitTargetUsesACommandThatLoopbackOnlyServicesWillReject() =>
+        AssertSendsAsync(["host", "lab/web:8080:80", "--target-ip=::ffff:192.0.2.1"],
+            new("host-ip", "relay/lab/web", 8080, 80) { TargetIp = "192.0.2.1" });
+
+    [TestMethod]
+    [DataRow("router.local")]
+    [DataRow("192.168.1")]
+    [DataRow("192.168.1.1:80")]
+    [DataRow("[::1]:80")]
+    [DataRow("fe80::1%eth0")]
+    [DataRow("0.0.0.0")]
+    [DataRow("::")]
+    public async Task InvalidTargetIpFailsBeforeResolvingTheDefaultRelay(string address)
+    {
+        var result = await Cli.CaptureAsync(["host", "web:80", "--target-ip", address]);
+        Assert.AreNotEqual(0, result.Code);
+        Assert.Contains("--target-ip", result.Error);
+        Assert.IsEmpty(result.Output);
+    }
+
+    [TestMethod]
+    [DataRow("connect")]
+    [DataRow("host-app")]
+    [DataRow("host-ssh")]
+    public async Task OnlyPlainHostAcceptsATargetIp(string command)
+    {
+        var result = await Cli.CaptureAsync([command, "lab/web:80", "--target-ip", "127.0.0.2"]);
+        Assert.AreEqual(2, result.Code);
+        Assert.Contains("--target-ip", result.Error);
+    }
 
     [TestMethod]
     [DataRow("host", "lab/blue-tunnel", "Expected TUNNEL:PORT[:TARGET_PORT]")]

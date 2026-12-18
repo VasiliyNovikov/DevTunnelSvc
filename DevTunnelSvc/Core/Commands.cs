@@ -234,18 +234,22 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command Forward(bool host)
     {
         var name = host ? "host" : "connect";
+        var targetIp = new Option<string>("--target-ip") { Description = "IPv4 or IPv6 address to connect to from the host (default 127.0.0.1)." };
         var mapping = new Argument<string>("mapping")
         {
             Description = host
-                ? "TUNNEL:PORT[:TARGET_PORT], the tunnel port to host and the local port it reaches, which defaults to PORT."
+                ? "TUNNEL:PORT[:TARGET_PORT], the tunnel port to host and the target port it reaches, which defaults to PORT."
                 : "TUNNEL:PORT[:LISTEN_PORT], the tunnel port to connect and the local port to listen on, which defaults to PORT."
         };
         var command = Action(name, async (r, ct) =>
         {
+            var target = host && r.GetValue(targetIp) is { } ip ? Mapping.ParseTargetIp(ip) : null;
             var map = await ResolveMappingAsync(host, r.GetRequiredValue(mapping), ct);
-            return await send(new(name, Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort), ct);
+            return await send(new(target is null ? name : Mapping.HostWithIp, Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort)
+                { TargetIp = target?.ToString() }, ct);
         });
         command.Arguments.Add(mapping);
+        if (host) command.Options.Add(targetIp);
         return command;
     }
 

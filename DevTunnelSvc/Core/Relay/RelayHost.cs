@@ -12,7 +12,7 @@ internal sealed class RelayHost : IAsyncDisposable
     private readonly RelayTransport relay;
     private readonly string hostPath;
     private readonly CancellationTokenSource closing = new();
-    private readonly ConcurrentDictionary<int, (int Target, RelayStreams Streams)> routes = new();
+    private readonly ConcurrentDictionary<int, (IPEndPoint Target, RelayStreams Streams)> routes = new();
     public Task ConnectionLost { get; }
     public bool Disconnected => closing.IsCancellationRequested;
     public string State => Disconnected ? "Disconnected" : "Connected";
@@ -59,7 +59,7 @@ internal sealed class RelayHost : IAsyncDisposable
         {
             var notice = await RelayWire.ReadNoticeAsync(control, ct);
             if (routes.TryGetValue(notice.Port, out var route))
-                route.Streams.Open(new TcpClient(AddressFamily.InterNetwork), $"{RelayApi.Root}/streams/{notice.Id:D}", route.Target);
+                route.Streams.Open(new TcpClient(route.Target.AddressFamily), $"{RelayApi.Root}/streams/{notice.Id:D}", route.Target);
         }
     }
 
@@ -69,7 +69,7 @@ internal sealed class RelayHost : IAsyncDisposable
     {
         if (routes.Count >= RelayApi.PortLimit) throw new InvalidOperationException("Relay tunnel port limit reached.");
         var streams = new RelayStreams(relay, closing.Token);
-        if (!routes.TryAdd(map.TunnelPort, (map.LocalPort, streams)))
+        if (!routes.TryAdd(map.TunnelPort, (map.HostTarget, streams)))
         {
             await streams.DisposeAsync();
             throw new InvalidOperationException("Tunnel port already hosted.");

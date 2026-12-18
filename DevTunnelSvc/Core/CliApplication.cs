@@ -46,7 +46,8 @@ internal sealed class CliApplication(IHostPlatform platform)
           create [<name>] [--server <name>]  Create a named or generated tunnel
           delete <tunnel>                 Delete an owned tunnel
           list [--server <name>]          List tunnels on the default or named relay
-          host <tunnel>:<port>[:<target-port>]
+          host <tunnel>:<port>[:<target-port>] [--target-ip <ip>]
+                                          Forward to the target IP (default 127.0.0.1)
           connect <tunnel>:<port>[:<listen-port>]
                                           Use NAME on the default relay or SERVER/NAME; local port defaults to tunnel port
           host-app <tunnel>:<port>[:<ssh-port>] [--mode independent] -- <program> [args...]

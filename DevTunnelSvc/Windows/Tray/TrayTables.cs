@@ -85,7 +85,7 @@ internal sealed class TrayTables(ListView tunnels, ListView mappings, bool allow
 
     private static string[] MappingCells(LocalMappingStatus m)
     {
-        var endpoint = $"localhost:{m.LocalPort} ({(m.Host ? "target" : "listener")})";
+        var endpoint = $"{m.LocalEndpoint} ({(m.Host ? "target" : "listener")})";
         return [Role(m), m.Tunnel, m.TunnelPort.ToString(CultureInfo.InvariantCulture), endpoint, m.State];
     }
 

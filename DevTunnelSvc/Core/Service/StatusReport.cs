@@ -25,11 +25,17 @@ internal sealed record LocalMappingStatus(bool Host, string Tunnel, int TunnelPo
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Kind { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetEndpoint { get; init; }
     internal string Name => Mapping.NameOf(Host, Tunnel, TunnelPort);
+    internal string LocalEndpoint => TargetEndpoint ?? $"localhost:{LocalPort}";
 
     internal static LocalMappingStatus From(MappingSession session) =>
         new(session.Map.Host, session.Map.Tunnel.ToString(), session.Map.TunnelPort, session.Map.LocalPort, session.State)
-        { Kind = session.Map.HasSshEndpoint ? session.Map.Kind : null };
+        {
+            Kind = session.Map.HasSshEndpoint ? session.Map.Kind : null,
+            TargetEndpoint = session.Map.TargetEndpoint
+        };
 }
 
 [JsonSourceGenerationOptions(RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]

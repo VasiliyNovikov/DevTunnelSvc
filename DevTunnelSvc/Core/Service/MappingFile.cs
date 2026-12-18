@@ -6,13 +6,14 @@ using DevTunnelSvc.Tunnels;
 namespace DevTunnelSvc.Service;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-internal sealed record SavedMapping(string Kind, string Tunnel, int TunnelPort, int LocalPort) : AppSelection
+internal sealed record SavedMapping(string Kind, string Tunnel, int TunnelPort, int LocalPort,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetIp = null) : AppSelection
 {
     // An elevated mapping only stores the locator. Older services must not treat it as a plain forward.
     internal static SavedMapping From(Mapping map) =>
-        new(map.Kind, map.Tunnel.ToString(), map.TunnelPort, map.LocalPort) { ApprovalId = map.ApprovalId, App = map.App };
+        new(map.Kind, map.Tunnel.ToString(), map.TunnelPort, map.LocalPort, map.TargetIp?.ToString()) { ApprovalId = map.ApprovalId, App = map.App };
 
-    internal Mapping ToMapping() => CreateMapping(Kind, Tunnel, TunnelPort, LocalPort);
+    internal Mapping ToMapping() => CreateMapping(Kind, Tunnel, TunnelPort, LocalPort, TargetIp);
 }
 
 internal sealed record SavedMappings(int Version, SavedMapping[] Mappings);

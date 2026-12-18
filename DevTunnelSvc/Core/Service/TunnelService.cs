@@ -50,7 +50,7 @@ internal sealed class TunnelService : IAsyncDisposable
             LocalStatus.Command => () => Task.FromResult(StatusDetails()),
             "service-pid" => () => Task.FromResult(Environment.ProcessId.ToString(CultureInfo.InvariantCulture)),
             "logout" => () => EndSessionAsync(logout: true),
-            "host" or "host-app" or "host-elevated-app" or "host-ssh" or "host-elevated-ssh" or "connect" => () => OpenAsync(request, ct),
+            "host" or Mapping.HostWithIp or "host-app" or "host-elevated-app" or "host-ssh" or "host-elevated-ssh" or "connect" => () => OpenAsync(request, ct),
             "prepare-app-elevation" or "prepare-ssh-elevation" => () => PrepareElevationAsync(request),
             "unhost" => () => RemoveMappingAsync(request.RemovalName, host: true),
             "disconnect-tunnel-port" => () => RemoveMappingAsync(request.RemovalName, host: false),

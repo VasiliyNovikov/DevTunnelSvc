@@ -72,6 +72,15 @@ devtunnelsvc connect web:8080:5000
 
 Both commands default the local port to the tunnel port: `host web:8080` and `connect web:8080` use port `8080` everywhere. The client listens only on loopback and maps each tunnel port once; an occupied listen port is an error. Run `host` once per tunnel port to share one host connection. Removing one port leaves the others up.
 
+`host` connects to `127.0.0.1` by default. Use `--target-ip` to select a different destination for each tunnel port. For example, to reach port `80` on two router interfaces from the same host:
+
+```shell
+devtunnelsvc host router:8081:80 --target-ip 192.168.10.1
+devtunnelsvc host router:8082:80 --target-ip 192.168.20.1
+```
+
+Use an IPv4 or IPv6 address without brackets, a port or an interface name. The host saves the destination with the mapping. This can expose a service on another machine reachable from the host. It does not bind a source NIC or change the client's listener. To test actual ingress through each interface, run the host outside the router with a route to each network.
+
 `host` allocates the name automatically. You can also reserve a name with `devtunnelsvc create web` or let `devtunnelsvc create` generate one. Choose 1–32 lowercase letters, digits or hyphens, starting with a letter or digit. `list` shows available tunnels, connection counts, UTC expiration and registered ports. `status` shows local mappings across **all** relays, including those still restoring.
 
 ### Multiple relays
@@ -292,7 +301,7 @@ The deployment workflow tests enabled viewers in Chromium with temporary keys, l
 
 See `/openapi/v1.json` on the relay for the REST contract. `POST /api/v1/auth/exchange` validates the GitHub bearer against the configured OAuth App and returns a 15-minute opaque relay bearer. The service renews it before expiry, passing `previousToken` in the JSON body. This rotates the bearer without disconnecting active sockets. If authorization lapses, the relay closes them. All other API requests and WebSocket handshakes require the relay bearer in the `Authorization` header.
 
-Under `/api/v1`, `PUT /tunnels/{name}` ensures the allocation exists. A WebSocket at `/tunnels/{name}/host` claims the single host lease. Its first JSON notice is `{ "id": "<lease-guid>", "port": 0 }`. The same authenticated session publishes or withdraws ports with `PUT` or `DELETE` on `/hosts/{id}/ports/{port}`. The host's local target port never goes to the relay.
+Under `/api/v1`, `PUT /tunnels/{name}` ensures the allocation exists. A WebSocket at `/tunnels/{name}/host` claims the single host lease. Its first JSON notice is `{ "id": "<lease-guid>", "port": 0 }`. The same authenticated session publishes or withdraws ports with `PUT` or `DELETE` on `/hosts/{id}/ports/{port}`. The host's target IP and port never go to the relay.
 
 Clients subscribe at `/tunnels/{name}/ports/{port}/listen` and open a separate `/connect` WebSocket under the same port for each TCP connection. The host receives a notice with the port and a single-use stream ID and opens `/streams/{id}` within 15 seconds. Both sides send binary messages of up to 16 KiB; an empty message signals a TCP half-close. Limits per account are 64 names, 32 sessions, 64 listener subscriptions and 64 concurrent TCP streams, with up to 32 published ports per tunnel.
 

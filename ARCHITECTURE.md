@@ -44,6 +44,8 @@ Persist successful mappings in the per-user state directory separately from cred
 
 `RelayTunnelProvider` opens sessions using the [WebSocket protocol](README.md#relay-protocol-v1). `HostedTunnel` serializes route changes on one `RelayHost` lease per tunnel. A reconnect restores every route; removing one doesn't interrupt the others. `RelayListener` reserves the requested loopback port, never a nearby port. `RelayStreams` cancels and awaits the TCP streams owned by each mapping.
 
+Only plain `host` accepts `--target-ip`. An explicit destination uses the `host-ip` control command and saved mapping kind so a loopback-only service cannot silently publish the wrong target. The destination belongs to that route, not the shared lease. Clients and the relay select only the tunnel port; hosted SSH listeners and their targets stay on loopback.
+
 The [updater migrations](docs/releases.md#upgrade-migrations) convert v1 mappings to v2 before restore. `MappingFile` reads only the current format. The v3 control pipe and v1 approval helper have their own transport IDs; they are not CLI aliases. Keep the helper's ID stable across an update so a saved approval can still attach or be revoked.
 
 The WebSocket relay restores only offline metadata, never leases, routes or API sessions. `RelayTunnel.Ports` is the live set; `PortTraffic` is for display and can describe the last published set while offline. On service shutdown cancel recovery and release each shared relay lease as a unit: withdrawing ports individually would look like explicit `unhost` commands and lose the final set. Keep counting at `StreamPair` for CLI, preview and SSH so all paths use the granted tunnel port. Restoring counters must not emit new traffic metrics.

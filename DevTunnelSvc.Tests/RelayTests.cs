@@ -940,6 +940,35 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
+    public Task HostSelectsDifferentAddressesOnTheSameTargetPort() => WithRelayServiceAsync(async (relay, _, service) =>
+    {
+        await RegisterAsync(service, relay);
+        var targetPort = relay.Ports.Reserve();
+        using var first = new TcpListener(IPAddress.Loopback, targetPort);
+        using var second = new TcpListener(IPAddress.Parse("127.0.0.2"), targetPort);
+        first.Start();
+        second.Start();
+        await RunRelayCommandAsync(service, relay, "host", $"web:8080:{targetPort}");
+        var route = await RunRelayCommandAsync(service, relay, "host", $"web:8081:{targetPort}", "--target-ip", "127.0.0.2");
+        Assert.Contains($"lab/web:8081 -> 127.0.0.2:{targetPort}", route);
+
+        var clientPort = relay.Ports.Reserve();
+        await RunRelayCommandAsync(service, relay, "connect", $"web:8081:{clientPort}");
+        await VerifyCliForwardAsync(relay, clientPort, second);
+        var otherPort = relay.Ports.Reserve();
+        await RunRelayCommandAsync(service, relay, "connect", $"web:8080:{otherPort}");
+        await VerifyCliForwardAsync(relay, otherPort, first);
+    });
+
+    private static async Task VerifyCliForwardAsync(LoopbackRelay relay, int port, TcpListener app)
+    {
+        using var caller = new TcpClient();
+        await caller.ConnectAsync(IPAddress.Loopback, port, relay.Token);
+        using var accepted = await app.AcceptTcpClientAsync(relay.Token);
+        await RelayTests.RoundTripAsync(caller.GetStream(), accepted.GetStream(), relay.Token);
+    }
+
+    [TestMethod]
     public Task FirstRelaySupportsTheShortCliFromRegistrationThroughRemoval() => WithRelayServiceAsync(async (relay, registry, service) =>
     {
         Task<string> Run(params string[] args) => RunRelayCommandAsync(service, relay, args);
@@ -956,10 +985,7 @@ public sealed partial class ServiceTests
         await Run("host", $"web:8080:{((IPEndPoint)app.LocalEndpoint).Port}");
         await Run("connect", $"web:8080:{port}");
         Assert.Contains("8080", await Run("list"));
-        using var caller = new TcpClient();
-        await caller.ConnectAsync(IPAddress.Loopback, port, relay.Token);
-        using var accepted = await app.AcceptTcpClientAsync(relay.Token);
-        await RelayTests.RoundTripAsync(caller.GetStream(), accepted.GetStream(), relay.Token);
+        await VerifyCliForwardAsync(relay, port, app);
         await Run("disconnect", "web:8080");
         await Run("unhost", "web:8080");
         Assert.Contains("Deleted default/web", await Run("delete", "web"));

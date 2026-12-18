@@ -10,7 +10,7 @@ internal sealed class RelayStreams(RelayTransport relay, CancellationToken disco
     private readonly CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(disconnected);
     private readonly List<Task> active = [];
 
-    internal void Open(TcpClient tcp, string path, int? targetPort = null)
+    internal void Open(TcpClient tcp, string path, IPEndPoint? target = null)
     {
         lock (active)
         {
@@ -20,22 +20,22 @@ internal sealed class RelayStreams(RelayTransport relay, CancellationToken disco
                 tcp.Dispose();
                 return;
             }
-            active.Add(ForwardAsync(tcp, path, targetPort, lifetime.Token));
+            active.Add(ForwardAsync(tcp, path, target, lifetime.Token));
         }
     }
 
-    private async Task ForwardAsync(TcpClient tcp, string path, int? targetPort, CancellationToken ct)
+    private async Task ForwardAsync(TcpClient tcp, string path, IPEndPoint? target, CancellationToken ct)
     {
         using (tcp)
         {
             try
             {
                 using var socket = await relay.OpenAsync(path, ct);
-                if (targetPort is int port)
+                if (target is not null)
                 {
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     deadline.CancelAfter(RelayApi.HandshakeTimeout);
-                    await tcp.ConnectAsync(IPAddress.Loopback, port, deadline.Token);
+                    await tcp.ConnectAsync(target, deadline.Token);
                 }
                 tcp.NoDelay = true;
                 await RelayWire.BridgeAsync(tcp, socket, ct);

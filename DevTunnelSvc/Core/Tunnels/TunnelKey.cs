@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Protocol;
 
@@ -19,6 +21,11 @@ internal sealed record TunnelKey(string Server, string Id)
 
 internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int LocalPort)
 {
+    // A distinct kind prevents older services from ignoring the address and forwarding to loopback.
+    internal const string HostWithIp = "host-ip";
+    internal IPAddress? TargetIp { get; init; }
+    internal IPEndPoint HostTarget => new(TargetIp ?? IPAddress.Loopback, LocalPort);
+    internal string? TargetEndpoint => TargetIp is null ? null : HostTarget.ToString();
     internal HostedApp? App { get; private init; }
     internal Guid? ApprovalId { get; private init; }
     internal bool IsSshServer { get; private init; }
@@ -28,6 +35,7 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
         (true, true) => "host-elevated-ssh",
         (true, false) => "host-ssh",
         (false, true) => "host-elevated-app",
+        _ when TargetIp is not null => HostWithIp,
         _ => App is not null ? "host-app" : Host ? "host" : "connect"
     };
     private const string HostPrefix = "host:";
@@ -44,7 +52,20 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
         "host-elevated-app" => " (elevated SSH app)",
         _ => ""
     };
-    public string Route => Host ? $"{Tunnel}:{TunnelPort} -> localhost:{LocalPort}{AppLabel}" : $"localhost:{LocalPort} -> {Tunnel}:{TunnelPort}";
+    private string LocalEndpoint => TargetEndpoint ?? $"localhost:{LocalPort}";
+    public string Route => Host ? $"{Tunnel}:{TunnelPort} -> {LocalEndpoint}{AppLabel}" : $"{LocalEndpoint} -> {Tunnel}:{TunnelPort}";
+
+    internal static IPAddress ParseTargetIp(string value)
+    {
+        // TryParse also accepts shortened or octal IPv4 addresses and bracketed IPv6 endpoints with ports.
+        if (value.AsSpan().ContainsAny('[', '%') || !IPAddress.TryParse(value, out var address) ||
+            (address.AddressFamily == AddressFamily.InterNetwork && address.ToString() != value))
+            throw new ArgumentException("Expected an IPv4 or IPv6 address for --target-ip, without a port or interface.");
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
+            throw new ArgumentException("--target-ip requires a destination, not a wildcard address.");
+        return address;
+    }
 
     internal Mapping WithApp(HostedApp? app)
     {
@@ -80,8 +101,7 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
         _ => throw new ArgumentException("Expected TUNNEL:PORT.")
     };
 
-    // TUNNEL:PORT[:LOCAL_PORT] starts with the tunnel port that both machines share. The local port on this machine,
-    // the host's target or the client's listener, defaults to the tunnel port.
+    // The host target port or client listen port defaults to the tunnel port that both machines share.
     internal static (string Tunnel, int TunnelPort, int LocalPort) ParsePorts(bool host, string spec)
     {
         var parts = spec.Split(':');

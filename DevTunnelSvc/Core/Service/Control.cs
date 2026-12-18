@@ -19,17 +19,18 @@ internal abstract record AppSelection
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? ApprovalId { get; init; }
 
-    protected Mapping CreateMapping(string kind, string? tunnel, int tunnelPort, int localPort)
+    protected Mapping CreateMapping(string kind, string? tunnel, int tunnelPort, int localPort, string? targetIp = null)
     {
         var map = Mapping.Create(kind != "connect", tunnel, tunnelPort, localPort);
-        return (kind, App, ApprovalId) switch
+        return (kind, App, ApprovalId, targetIp) switch
         {
-            ("host-app", _, null) => map.WithApp(App),
-            ("host-ssh", null, null) => map.WithSshServer(),
-            ("host-elevated-app", null, _) => map.WithApproval(ApprovalId),
-            ("host-elevated-ssh", null, _) => map.WithApproval(ApprovalId).WithSshServer(),
-            ("host" or "connect", null, null) => map,
-            _ => throw new ArgumentException("Invalid app hosting request.")
+            (Mapping.HostWithIp, null, null, not null) => map with { TargetIp = Mapping.ParseTargetIp(targetIp) },
+            ("host-app", _, null, null) => map.WithApp(App),
+            ("host-ssh", null, null, null) => map.WithSshServer(),
+            ("host-elevated-app", null, _, null) => map.WithApproval(ApprovalId),
+            ("host-elevated-ssh", null, _, null) => map.WithApproval(ApprovalId).WithSshServer(),
+            ("host" or "connect", null, null, null) => map,
+            _ => throw new ArgumentException("Invalid mapping request.")
         };
     }
 }
@@ -46,9 +47,12 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RelayOrigin { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetIp { get; init; }
+
     internal string? TunnelName => Control.TunnelName(Tunnel);
 
-    internal Mapping OpenMapping() => CreateMapping(Command, TunnelName, TunnelPort, LocalPort);
+    internal Mapping OpenMapping() => CreateMapping(Command, TunnelName, TunnelPort, LocalPort, TargetIp);
 
     // Normalize only the tunnel in ROLE:TUNNEL:PORT. The command determines which port it names.
     internal string? RemovalName => Tunnel?.Split(':') is [var role, var tunnel, var port]

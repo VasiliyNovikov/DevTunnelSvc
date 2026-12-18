@@ -131,6 +131,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
             Assert.DoesNotContain("test-credential", status);
             var details = JsonSerializer.Deserialize(await pipe.SendAsync(new(LocalStatus.Command)), StatusJson.Default.LocalStatus)!;
             Assert.IsTrue(details.SignedIn);
+            Assert.AreEqual("localhost:3000", details.Mappings.Single(m => m.Host).LocalEndpoint);
             CollectionAssert.AreEquivalent(new LocalMappingStatus[] { new(true, "lab/blue-tunnel", 8080, 3000, "Connected"),
                 new(false, "lab/blue-tunnel", 8080, 5000, "Connected") }, details.Mappings);
             Assert.Contains("unhost", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => pipe.SendAsync(new("delete", "relay/lab/blue-tunnel")))).Message);
@@ -158,6 +159,8 @@ public sealed partial class ServiceTests : IAsyncDisposable
         Assert.Contains("permission denied", result.Error);
         await AssertTunnelAbsentAsync(state, CancellationToken.None);
         Request[] invalid = [Host with { TunnelPort = 0 }, Connect with { LocalPort = 65536 }, new("connect", "relay/lab/..", 1, 2),
+            Host with { Command = "host-ip" }, Host with { Command = "host-ip", TargetIp = "example.invalid" },
+            Host with { Command = "host-ssh", TargetIp = "127.0.0.2" }, Connect with { TargetIp = "127.0.0.2" },
             Host with { Command = "host-with-protocol" }, Host with { Tunnel = "blue-tunnel.use2" }, Connect with { Tunnel = "ssh/lab/web" }];
         foreach (var request in invalid)
             await Assert.ThrowsExactlyAsync<ArgumentException>(() => state.ExecuteAsync(request, CancellationToken.None));
@@ -181,6 +184,49 @@ public sealed partial class ServiceTests : IAsyncDisposable
     {
         Assert.IsEmpty(backend.Sessions);
         Assert.IsEmpty(mappings.Read());
+    }
+
+    [TestMethod]
+    public async Task ReleasedHostMappingWithoutAnAddressRestoresOnLoopback()
+    {
+        StateFile.WriteAtomically(Path.Combine(stateDirectory.FullName, "mappings.json"), """
+            {"version":2,"mappings":[{"kind":"host","tunnel":"lab/web","tunnelPort":8080,"localPort":3000}]}
+            """u8.ToArray());
+        var ready = NextEvent("Restored host mapping.");
+        await using var service = CreateService(backend);
+        await ready.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual(new IPEndPoint(IPAddress.Loopback, 3000), backend.Sessions.Single().Map.HostTarget);
+    }
+
+    [TestMethod]
+    public async Task HostTargetIpSurvivesTheControlPipeAndRestartWithoutChangingRemoval()
+    {
+        const string route = "lab/web:80 -> [2001:db8::5]:80";
+        await using (var service = await SignedInServiceAsync("test-token"))
+        {
+            using var pipe = new TestPipe(10);
+            var server = pipe.ServeAsync(service, TextWriter.Null, RecordEvent);
+            try
+            {
+                var result = await Cli.CaptureAsync(["host", "--target-ip", "2001:db8::5", "web:80"], pipe.SendAsync);
+                Assert.AreEqual(0, result.Code, result.Error);
+                Assert.Contains(route, result.Output);
+            }
+            finally { await pipe.StopAsync(server); }
+        }
+
+        var saved = ReadMappingsV2(Path.Combine(stateDirectory.FullName, "mappings.json"))[0];
+        Assert.AreEqual("host-ip", saved.GetProperty("kind").GetString());
+        Assert.AreEqual("2001:db8::5", saved.GetProperty("targetIp").GetString());
+        await using var restored = CreateService(backend);
+        var ct = CancellationToken.None;
+        Assert.Contains(route, await restored.ExecuteAsync(new("status"), ct));
+        var tray = LocalStatus.Parse(await restored.ExecuteAsync(new(LocalStatus.Command), ct));
+        Assert.AreEqual("[2001:db8::5]:80", tray.Mappings.Single().LocalEndpoint);
+        Assert.Contains("already exists", (await Cli.CaptureAsync(["host", "web:80"], restored.ExecuteAsync)).Error);
+        Assert.AreEqual(0, (await Cli.CaptureAsync(["unhost", "web:80"], restored.ExecuteAsync)).Code);
+        Assert.IsEmpty(mappings.Read());
+        Assert.DoesNotContain("2001:db8", string.Join('\n', events));
     }
 
     [TestMethod]
@@ -557,6 +603,9 @@ public sealed partial class ServiceTests : IAsyncDisposable
     [DataRow("null")]
     [DataRow("""{"version":3,"mappings":[]}""")]
     [DataRow("""{"version":2,"mappings":[null]}""")]
+    [DataRow("""{"version":2,"mappings":[{"kind":"host-ip","tunnel":"lab/web","tunnelPort":80,"localPort":80}]}""")]
+    [DataRow("""{"version":2,"mappings":[{"kind":"host-ip","tunnel":"lab/web","tunnelPort":80,"localPort":80,"targetIp":"router.invalid"}]}""")]
+    [DataRow("""{"version":2,"mappings":[{"kind":"host-ssh","tunnel":"lab/web","tunnelPort":80,"localPort":80,"targetIp":"127.0.0.2"}]}""")]
     [DataRow("""{"version":2,"mappings":[{"kind":"host","tunnel":"relay/lab/web","tunnelPort":80,"localPort":80}]}""")]
     [DataRow("""{"version":2,"mappings":[{"kind":"connect","tunnel":"lab/web","tunnelPort":443,"localPort":443},{"kind":"connect","tunnel":"lab/web","tunnelPort":443,"localPort":5443}]}""")]
     [DataRow("""{"version":1,"mappings":[null]}""")]
