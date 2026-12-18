@@ -60,7 +60,7 @@ public sealed partial class ServiceTests
             try
             {
                 var result = await Cli.CaptureAsync(["host-ssh", $"blue-tunnel:8080:{port}",
-                    "--env", "DTS_LABEL=work tree=1", "--env", "DTS_SUFFIX=ready"], pipe.SendAsync);
+                    "--env", "DTS_LABEL=work tree=1", "--env", "DTS_SUFFIX=ready", "--env", "DTS_EMPTY="], pipe.SendAsync);
                 Assert.AreEqual(0, result.Code, result.Error);
                 Assert.DoesNotContain("work tree", result.Output);
                 Assert.IsNull(backend.Sessions.Single().Map.Ssh);
@@ -77,13 +77,15 @@ public sealed partial class ServiceTests
         var details = await restored.ExecuteAsync(new(LocalStatus.Command), ct);
         Assert.DoesNotContain("work tree", details);
         Assert.AreEqual("host-ssh", LocalStatus.Parse(details).Mappings.Single().Kind);
-        var command = OperatingSystem.IsWindows() ? "echo %DTS_LABEL%-%DTS_SUFFIX%" : "echo \"$DTS_LABEL-$DTS_SUFFIX\"";
+        var command = OperatingSystem.IsWindows()
+            ? "set DTS_EMPTY && echo %DTS_LABEL%-%DTS_SUFFIX%"
+            : "[[ -v DTS_EMPTY && -z $DTS_EMPTY ]] && echo \"$DTS_LABEL-$DTS_SUFFIX\"";
         foreach (var terminal in new[] { false, true })
         {
             using var ssh = await LoginAsync(port, key, known, ct);
             using var process = await ssh.ExecuteAsync(command, new ExecuteOptions { AllocateTerminal = terminal }, ct);
             var (output, error) = await process.ReadToEndAsStringAsync(ct);
-            Assert.AreEqual(0, await process.GetExitCodeAsync(ct), error);
+            Assert.AreEqual(0, await process.GetExitCodeAsync(ct), $"PTY: {terminal}. {output} {error}");
             Assert.Contains("work tree=1-ready", output);
         }
         Assert.DoesNotContain("work tree", string.Join('\n', events));

@@ -99,7 +99,8 @@ public sealed partial class ServiceTests
             var pin = new MemoryStream();
             pins.Add(pin);
             var endpoint = grant.Offer.IsSshServer
-                ? new AppEndpoint(new NativeSshServer(test.stateDirectory.FullName, grant.Offer.Ssh), auth)
+                ? new AppEndpoint(new NativeSshServer(test.stateDirectory.FullName, grant.Offer.Ssh), auth,
+                    () => new Dictionary<string, string> { ["PATH"] = OperatingSystem.IsWindows() ? Environment.SystemDirectory : "/usr/bin:/bin" })
                 : new AppEndpoint(grant.Offer.App!, auth);
             return Task.FromResult(new ApprovedApp(grant, endpoint, pin));
         }

@@ -6,10 +6,12 @@ namespace DevTunnelSvc.Apps;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record SshOptions(bool LoadProfile, string[] Environment)
 {
+    internal static StringComparer NameComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     internal Dictionary<string, string> Validate()
     {
         if (Environment is null) throw new ArgumentException("Missing SSH environment.");
-        var variables = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var variables = new Dictionary<string, string>(NameComparer);
         foreach (var assignment in Environment)
         {
             if (assignment?.Split('=', 2) is not [var name, var value] || !IsName(name) || value.Contains('\0'))
@@ -29,11 +31,17 @@ internal abstract class SshPrograms(SshOptions? options = null)
     internal delegate SshPrograms Factory(string home, SshOptions? options);
 
     protected bool LoadProfile { get; } = options is { LoadProfile: true };
-    internal Dictionary<string, string> Variables { get; } = options?.Validate() ?? [];
+    protected Dictionary<string, string> Variables { get; } = options?.Validate() ?? [];
     internal abstract HostedApp Shell { get; }
     internal abstract HostedApp? Sftp { get; }
     internal HostedApp? Command(string? line) => string.IsNullOrEmpty(line) || line.Contains('\0') ? null : Interpret(line);
     protected abstract HostedApp Interpret(string line);
+
+    internal IDictionary<string, string> ApplyVariables(IDictionary<string, string> child)
+    {
+        foreach (var (name, value) in Variables) child[name] = value;
+        return child;
+    }
 
     // Closing the group stops the command and attached children, not processes that deliberately detached.
     internal abstract (Process Child, IDisposable Group) Start(ProcessStartInfo start);

@@ -1,3 +1,4 @@
+using System.Collections;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Net.Sockets;
@@ -27,11 +28,21 @@ internal sealed class AppEndpoint : IAppEndpoint
     private readonly TraceSource trace = new("DevTunnelSvc.SshApp", SourceLevels.Off);
 
     internal static AppEndpoint ForUser(Mapping map, AppAccess access) => map.IsSshServer
-        ? new(access.OpenServer(map.Ssh), access)
+        ? new(access.OpenServer(map.Ssh), access, UserEnvironment)
         : new(map.App ?? throw new ArgumentException("Missing hosted application."), access);
 
-    internal AppEndpoint(SshPrograms server, AppAccess access, Func<IDictionary<string, string>>? environment = null)
-        : this(server.Shell, access, environment) => this.server = server;
+    // Porta.Pty treats empty overrides as deletions when inheriting. Supply the same complete
+    // child environment for PTYs and pipes, starting from the caller's identity-specific baseline.
+    private static Dictionary<string, string> UserEnvironment()
+    {
+        var result = new Dictionary<string, string>(SshOptions.NameComparer);
+        foreach (DictionaryEntry pair in Environment.GetEnvironmentVariables())
+            result[(string)pair.Key] = (string)pair.Value!;
+        return result;
+    }
+
+    internal AppEndpoint(SshPrograms server, AppAccess access, Func<IDictionary<string, string>> environment)
+        : this(server.Shell, access, () => server.ApplyVariables(environment())) => this.server = server;
 
     internal AppEndpoint(HostedApp app, AppAccess access, Func<IDictionary<string, string>>? environment = null)
     {

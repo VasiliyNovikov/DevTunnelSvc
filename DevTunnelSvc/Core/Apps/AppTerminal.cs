@@ -6,7 +6,7 @@ using Porta.Pty;
 
 namespace DevTunnelSvc.Apps;
 
-internal sealed class AppTerminal(Func<IDictionary<string, string>>? environment = null, IReadOnlyDictionary<string, string>? variables = null)
+internal sealed class AppTerminal(Func<IDictionary<string, string>>? environment = null)
 {
     private readonly Lock gate = new();
     private readonly Channel<string> signals = Channel.CreateBounded<string>(8);
@@ -52,8 +52,6 @@ internal sealed class AppTerminal(Func<IDictionary<string, string>>? environment
             InheritEnvironment = environment is null
         };
         if (environment is not null) options.Environment = environment();
-        if (variables is not null)
-            foreach (var (name, value) in variables) options.Environment[name] = value;
         options.Environment["TERM"] = term!;
         lock (gate) (options.Cols, options.Rows) = (columns, rows);
         return options;
