@@ -428,10 +428,10 @@ internal static class Cli
 {
 #if WINDOWS
     internal static readonly WindowsPlatform Interactive = new(() => null, _ => throw new AssertFailedException("Unexpected launch."));
-    internal static readonly CredentialProtection Credentials = Interactive.Credentials;
 #else
-    internal static readonly CredentialProtection Credentials = new LinuxPlatform("unused", "unused", (_, _) => throw new AssertFailedException("Unexpected systemctl.")).Credentials;
+    internal static readonly LinuxPlatform Interactive = new("unused", "unused", (_, _) => throw new AssertFailedException("Unexpected systemctl."));
 #endif
+    internal static readonly CredentialProtection Credentials = Interactive.Credentials;
     internal static readonly AutoUpdateActions NoBackgroundUpdates = new(() => throw new AssertFailedException("Unexpected auto-update opt-in."),
         _ => throw new AssertFailedException("Unexpected release poll."), (_, _) => throw new AssertFailedException("Unexpected updater."), TimeProvider.System);
     internal static readonly LocalActions NoLocalActions = new(

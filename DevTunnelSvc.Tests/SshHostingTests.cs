@@ -45,7 +45,7 @@ public sealed partial class ServiceTests
         var saved = file.RootElement.GetProperty("mappings");
         Assert.IsFalse(saved[0].TryGetProperty("ssh", out _));
         Assert.IsTrue(saved[1].GetProperty("ssh").GetProperty("loadProfile").GetBoolean());
-        Assert.IsTrue(mappings.Read().Single(map => map.TunnelPort == 8023).Ssh!.LoadProfile);
+        Assert.IsTrue(mappings.Read().Single(map => map.TunnelPort == 8023).Ssh is { LoadProfile: true });
     }
 
     [TestMethod]
@@ -74,6 +74,9 @@ public sealed partial class ServiceTests
         await using var restored = CreateService(backend);
         await WaitForStateAsync(restored, "8080  Connected", ct);
         Assert.DoesNotContain("work tree", await restored.ExecuteAsync(new("status"), ct));
+        var details = await restored.ExecuteAsync(new(LocalStatus.Command), ct);
+        Assert.DoesNotContain("work tree", details);
+        Assert.AreEqual("host-ssh", LocalStatus.Parse(details).Mappings.Single().Kind);
         var command = OperatingSystem.IsWindows() ? "echo %DTS_LABEL%-%DTS_SUFFIX%" : "echo \"$DTS_LABEL-$DTS_SUFFIX\"";
         foreach (var terminal in new[] { false, true })
         {

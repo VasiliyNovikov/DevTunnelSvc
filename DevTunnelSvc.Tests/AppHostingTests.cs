@@ -21,7 +21,7 @@ public sealed partial class ServiceTests
 {
     private string AuthorizedKeys => Path.Combine(stateDirectory.FullName, ".ssh", "authorized_keys");
     private AppAccess Access(bool managed = false) =>
-        new(stateDirectory.FullName, new(stateDirectory.FullName, managed) { CreateServer = (home, options) => new NativeSshServer(home, options) }, Cli.Credentials);
+        new(stateDirectory.FullName, new(stateDirectory.FullName, managed) { CreateServer = Cli.Interactive.CreateSshServer }, Cli.Credentials);
     private static CancellationTokenSource AppDeadline(int seconds = 15) => new(TimeSpan.FromSeconds(seconds));
 
     private string AuthorizeTestKey()

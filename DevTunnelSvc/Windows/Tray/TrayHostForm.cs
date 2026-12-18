@@ -74,7 +74,7 @@ internal sealed class TrayHostForm
         var tunnelPort = TrayEditor.ReadPort(published);
         var localPort = local.Text.Length == 0 ? tunnelPort : TrayEditor.ReadPort(local);
         var map = Configure(new(Host: true, key, TunnelPort: tunnelPort, LocalPort: localPort));
-        return new(map.Kind, Service.Control.TunnelId(key), tunnelPort, localPort) { App = map.App };
+        return Request.Host(map);
     }
 
     private Mapping Configure(Mapping map)
