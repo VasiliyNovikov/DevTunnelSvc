@@ -214,6 +214,7 @@ static void CheckModels(ImprovementGit tree, string scratch)
     if (!reviewer.Review(Path.Combine(scratch, "feedback"), []) || !resolver.Resolve(["README.md"]))
         throw new InvalidDataException("A candidate must not select its own agents.");
 
+    CheckDuplicateReview(tree.Worktree(Path.Combine(scratch, "duplicates"), parent), catalog, scratch);
     CheckBalance(tree.Worktree(Path.Combine(scratch, "balance"), tree.Head), catalog, scratch);
     CheckNominations(tree, scratch, catalog);
     Reject<InvalidDataException>(() => candidate.VerifyUpgrade(baseline));
@@ -221,6 +222,46 @@ static void CheckModels(ImprovementGit tree, string scratch)
     var reviewed = tree.Head;
     File.Delete(path);
     Reject<InvalidDataException>(() => tree.Commit(reviewed, "Remove model policy"));
+}
+
+static void CheckDuplicateReview(ImprovementGit tree, ModelCatalog catalog, string scratch)
+{
+    foreach (var file in new[] { "Directory.Build.props", "Directory.Packages.props", Repository.BaselineFile, "eng/Repository.cs", "eng/duplication.cs" })
+        File.Copy(Path.Combine(Repository.Root, file), Path.Combine(tree.Root, file));
+    tree.Git("add", "-A");
+    tree.Git("commit", "-m", "Install the duplication gate");
+    var tests = Directory.CreateDirectory(Path.Combine(tree.Root, "DevTunnelSvc.Tests"));
+    var source = Path.Combine(tests.FullName, "Status.cs");
+    const string assertions = """
+        Assert.Contains(mapping.OpenMapping().Name, await pipe.SendAsync(new("status")));
+        Assert.IsFalse(backend.Sessions.Single().Disposed);
+        """;
+    File.WriteAllText(source, assertions + "\n" + assertions);
+    tree.Commit(tree.Head, "Repeat assertions");
+
+    var feedback = Path.Combine(scratch, "duplicate-feedback");
+    var reviews = 0;
+    var reviewer = new ImprovementAgent(tree, Path.Combine(scratch, "duplicate-summary"), tree.Profiles("HEAD"), catalog, start =>
+    {
+        reviews++;
+        return Reply(start, "claude-opus-5.5", "APPROVED", readOnly: true);
+    });
+    if (reviewer.Review(feedback, []) || reviews != 0)
+        throw new InvalidDataException("Send duplicates back for revision before spending a model review.");
+    var findings = File.ReadAllText(feedback);
+    var report = Repository.ReportPath("duplication", tree.Root);
+    var clones = File.ReadAllText(report);
+    if (!findings.StartsWith("REVISE\n", StringComparison.Ordinal) || !findings.Contains(clones, StringComparison.Ordinal))
+        throw new InvalidDataException("The revision needs the complete report with both copy locations.");
+
+    File.WriteAllText(source, assertions);
+    tree.Commit(tree.Head, "Share the assertions");
+    if (!reviewer.Review(feedback, []) || reviews != 1)
+        throw new InvalidDataException("A clean revision still requires independent review.");
+
+    File.WriteAllText(report, clones);
+    File.WriteAllText(Path.Combine(tree.Root, "eng", "duplication.cs"), "return 1;\n");
+    Reject<InvalidDataException>(() => reviewer.Review(feedback, []));
 }
 
 static void CheckNominations(ImprovementGit tree, string scratch, ModelCatalog catalog)
@@ -429,8 +470,10 @@ static string Reply(ProcessStartInfo start, string model, string text, bool read
     var args = start.ArgumentList;
     string Option(string key) => args[args.IndexOf(key) + 1];
     var permissions = args.Where(arg => arg.StartsWith("--allow-tool=shell(dotnet eng/", StringComparison.Ordinal));
-    if (!permissions.SequenceEqual(args.Contains("--autopilot") ? ["--allow-tool=shell(dotnet eng/mutation-scope.cs)"] : Array.Empty<string>()))
-        throw new InvalidDataException("Only the implementer may run the scoped mutation driver.");
+    string[] drivers = args.Contains("--autopilot")
+        ? ["--allow-tool=shell(dotnet eng/duplication.cs)", "--allow-tool=shell(dotnet eng/mutation-scope.cs)"] : [];
+    if (!permissions.SequenceEqual(drivers))
+        throw new InvalidDataException("Only the implementer may run the duplication and scoped mutation drivers.");
     if (Option("--model") != model || Option("--reasoning-effort") != effort || Option("--context") != context ||
         args.Contains("--deny-tool=write") != readOnly || args.Contains("--deny-tool=shell") != readOnly)
         throw new InvalidDataException("Wrong role profile or tool permissions.");

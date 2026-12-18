@@ -49,7 +49,8 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
             """;
         var mode = reportOnly ? "Report only. Do not edit. End with NO_CHANGE." : """
             Implement a focused, high-value set of related, well-supported improvements. Reproduce bugs with focused
-            tests before fixing them. Run focused tests. Follow the scoped mutation rules in docs/quality.md:
+            tests before fixing them. Run focused tests. After C# edits run dotnet eng/duplication.cs and extract
+            shared behavior to resolve any clones before returning READY. Follow the scoped mutation rules in docs/quality.md:
             only use dotnet eng/mutation-scope.cs on affected production files. Use --reference with
             the rejected candidate's score.json or a comparable main mutation score in artifacts/audit when
             available. Report measured scope and estimate separately. Never run the full suite, even in parts;
@@ -106,6 +107,7 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
     {
         checkout.Profiles("HEAD").RequireAvailable(catalog);
         checkout.VerifyShards("HEAD^", "HEAD", balances);
+        if (RequestDeduplication(feedback)) return false;
         MutationBalance.Save(Evidence, balances);
         profiles.Describe(catalog, Evidence);
         File.WriteAllText(Path.Combine(Evidence, "proposal.diff"), checkout.Git("diff", "--no-renames", "HEAD^", "HEAD"));
@@ -130,6 +132,26 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
         return false;
     }
 
+    private bool RequestDeduplication(string feedback)
+    {
+        if (checkout.Git("diff", "--name-only", "HEAD^", "HEAD", "--", "*.cs").Length == 0) return false;
+        var report = Repository.ReportPath("duplication", checkout.Root);
+        // A dotnet build failure can also exit 1, before the detector replaces an old report.
+        File.Delete(report);
+        var check = Process.Run(new ProcessStartInfo("dotnet", [Path.Combine("eng", "duplication.cs")]) { WorkingDirectory = checkout.Root });
+        if (!File.Exists(report))
+            throw new InvalidDataException($"The duplication check exited with {check.ExitCode} without a report.");
+        var clones = JsonElement.Parse(File.ReadAllBytes(report));
+        var count = clones.GetArrayLength();
+        if (check.ExitCode == 0 && count == 0) return false;
+        if (check.ExitCode != 1 || count == 0)
+            throw new InvalidDataException($"The duplication check exited with {check.ExitCode} but reported {count} clone groups.");
+
+        File.WriteAllText(feedback, "REVISE\nExtract the shared behavior in these C# clones without weakening tests:\n" + clones.GetRawText());
+        File.AppendAllText(summary, $"Requested revision before independent review: {count} C# clone group(s).\n");
+        return true;
+    }
+
     private string Ask(string task, Role role)
     {
         catalog.Require(profiles[role].Model);
@@ -142,7 +164,7 @@ internal sealed class ImprovementAgent(ImprovementGit checkout, string summary, 
         // Copilot matches only the first dotnet subcommand. Keep the full quality driver out of this allowlist.
         if (role == Role.Implement)
             tools = [.. tools, $"--allow-tool=write({ModelProfiles.Choices})", $"--allow-tool=write({MutationBalance.Choices})",
-                     "--allow-tool=shell(dotnet build)", "--allow-tool=shell(dotnet test)",
+                     "--allow-tool=shell(dotnet build)", "--allow-tool=shell(dotnet test)", "--allow-tool=shell(dotnet eng/duplication.cs)",
                      "--allow-tool=shell(dotnet eng/mutation-scope.cs)", "--autopilot", "--max-autopilot-continues=30"];
         var start = new ProcessStartInfo("copilot",
         [

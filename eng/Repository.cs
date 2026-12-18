@@ -25,6 +25,6 @@ internal static class Repository
         return value;
     }
 
-    internal static string ReportPath(string gate) =>
-        Path.Combine(Directory.CreateDirectory(Path.Combine(Root, "artifacts", gate)).FullName, "report.json");
+    internal static string ReportPath(string gate, string? root = null) =>
+        Path.Combine(Directory.CreateDirectory(Path.Combine(root ?? Root, "artifacts", gate)).FullName, "report.json");
 }
