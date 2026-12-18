@@ -244,8 +244,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         {
             var target = host && r.GetValue(targetIp) is { } ip ? Mapping.ParseTargetIp(ip) : null;
             var map = await ResolveMappingAsync(host, r.GetRequiredValue(mapping), ct);
-            return await send(new(target is null ? name : Mapping.HostWithIp, Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort)
-            { TargetIp = target?.ToString() }, ct);
+            return await send(Request.Open(map with { TargetIp = target }), ct);
         });
         command.Arguments.Add(mapping);
         if (host) command.Options.Add(targetIp);
@@ -277,7 +276,13 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         {
             Environment.Validators.Add(result =>
             {
-                if (result.Tokens.Count != result.IdentifierTokenCount) result.AddError("Specify one NAME=VALUE for each --env.");
+                if (result.Tokens.Count != result.IdentifierTokenCount)
+                {
+                    result.AddError("Specify one NAME=VALUE for each --env.");
+                    return;
+                }
+                try { SshOptions.ParseEnvironment(result.Tokens.Select(token => token.Value)); }
+                catch (ArgumentException ex) { result.AddError(ex.Message); }
             });
         }
 
@@ -306,7 +311,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         {
             var map = configure(await ResolveMappingAsync(host: true, r.GetRequiredValue(mapping), ct), r);
             if (localActions.Elevation is { } elevation && r.GetValue(elevated)) return await elevation.PublishAsync(map, send, ct);
-            return await send(Request.Host(map), ct);
+            return await send(Request.Open(map), ct);
         }, description);
         command.Arguments.Add(mapping);
         if (localActions.Elevation is not null) command.Options.Add(elevated);

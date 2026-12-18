@@ -26,7 +26,7 @@ internal sealed record AppOffer(string Tunnel, int TunnelPort, int LocalPort, Ho
         App?.Validate();
         if (Ssh is not null)
         {
-            var variables = Ssh.Validate();
+            var variables = SshOptions.ParseEnvironment(Ssh.Environment);
             // The helper owns the initial directory and cmd.exe's executable search policy.
             if (variables.ContainsKey("USERPROFILE") || variables.ContainsKey("NoDefaultCurrentDirectoryInExePath"))
                 throw new InvalidDataException("Cannot override USERPROFILE or NoDefaultCurrentDirectoryInExePath with --elevated.");

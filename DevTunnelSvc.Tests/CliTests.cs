@@ -137,11 +137,10 @@ public sealed class CliTests
     [DataRow("BAD NAME=private")]
     [DataRow("NAME=private\0suffix")]
     [DataRow("DTS_TEST=private")]
-    public async Task HostSshRejectsInvalidOrRepeatedEnvironmentNamesBeforePublishing(string assignment)
+    public async Task HostSshRejectsInvalidOrRepeatedEnvironmentNamesBeforeResolvingTheRelay(string assignment)
     {
-        var result = await Cli.CaptureAsync(["host-ssh", "lab/work:8022", "--env", "DTS_TEST=first", "--env", assignment],
-            (_, _) => throw new AssertFailedException("Unexpected publication."));
-        Assert.AreNotEqual(0, result.Code);
+        var result = await Cli.CaptureAsync(["host-ssh", "work:8022", "--env", "DTS_TEST=first", "--env", assignment]);
+        Assert.AreEqual(2, result.Code);
         Assert.Contains("--env", result.Error);
         Assert.DoesNotContain("private", result.Error);
     }

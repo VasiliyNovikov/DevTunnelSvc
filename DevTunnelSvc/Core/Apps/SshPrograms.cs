@@ -8,11 +8,11 @@ internal sealed record SshOptions(bool LoadProfile, string[] Environment)
 {
     internal static StringComparer NameComparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    internal Dictionary<string, string> Validate()
+    internal static Dictionary<string, string> ParseEnvironment(IEnumerable<string> assignments)
     {
-        if (Environment is null) throw new ArgumentException("Missing SSH environment.");
+        if (assignments is null) throw new ArgumentException("Missing SSH environment.");
         var variables = new Dictionary<string, string>(NameComparer);
-        foreach (var assignment in Environment)
+        foreach (var assignment in assignments)
         {
             if (assignment?.Split('=', 2) is not [var name, var value] || !IsName(name) || value.Contains('\0'))
                 throw new ArgumentException("Use --env NAME=VALUE. Names must start with a letter or underscore and contain only ASCII letters, digits and underscores.");
@@ -31,7 +31,7 @@ internal abstract class SshPrograms(SshOptions? options = null)
     internal delegate SshPrograms Factory(string home, SshOptions? options);
 
     protected bool LoadProfile { get; } = options is { LoadProfile: true };
-    protected Dictionary<string, string> Variables { get; } = options?.Validate() ?? [];
+    protected Dictionary<string, string> Variables { get; } = options is null ? [] : SshOptions.ParseEnvironment(options.Environment);
     internal abstract HostedApp Shell { get; }
     internal abstract HostedApp? Sftp { get; }
     internal HostedApp? Command(string? line) => string.IsNullOrEmpty(line) || line.Contains('\0') ? null : Interpret(line);

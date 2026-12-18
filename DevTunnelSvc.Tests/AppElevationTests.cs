@@ -188,7 +188,11 @@ public sealed partial class ServiceTests
             Assert.Contains("elevated SSH server", result.Output);
             Assert.Contains("arbitrary commands", fixture.LastReview!);
             Assert.Contains("ssh-rsa SHA256:", fixture.LastReview!);
-            if (configured) Assert.Contains("DTS_FILE=check.txt", fixture.LastReview!);
+            if (configured)
+            {
+                Assert.Contains("DTS_FILE=check.txt", fixture.LastReview!);
+                Assert.Contains("PowerShell profiles: Disabled", fixture.LastReview!);
+            }
         }
         var map = mappings.Read().Single();
         Assert.DoesNotContain("DTS_FILE", File.ReadAllText(Path.Combine(stateDirectory.FullName, "mappings.json")));

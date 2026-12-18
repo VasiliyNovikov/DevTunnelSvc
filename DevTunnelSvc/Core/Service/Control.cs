@@ -56,7 +56,7 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
 
     internal string? TunnelName => Control.TunnelName(Tunnel);
 
-    internal static Request Host(Mapping map) =>
+    internal static Request Open(Mapping map) =>
         new(map.OpenCommand, Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort)
         { App = map.App, Ssh = map.Ssh, TargetIp = map.TargetIp?.ToString() };
 

@@ -41,8 +41,7 @@ public sealed partial class ServiceTests
             return Task.FromResult("saved");
         });
         Assert.AreEqual(0, result.Code, result.Error);
-        using var file = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(path));
-        var saved = file.RootElement.GetProperty("mappings");
+        var saved = ReadMappingsV2(path);
         Assert.IsFalse(saved[0].TryGetProperty("ssh", out _));
         Assert.IsTrue(saved[1].GetProperty("ssh").GetProperty("loadProfile").GetBoolean());
         Assert.IsTrue(mappings.Read().Single(map => map.TunnelPort == 8023).Ssh is { LoadProfile: true });
@@ -309,12 +308,17 @@ public sealed partial class ServiceTests
     {
         var request = Host with { Command = "host-ssh", LocalPort = appPorts.Reserve() };
         var settings = new SshOptions(true, ["DTS_TEST=value"]);
+        var configured = request with { Command = "host-ssh-configured", Ssh = settings };
         foreach (var invalid in new[] { request with { App = HostedApp.FromCli(InteractiveProgram) },
-            request with { Ssh = settings }, Host with { Ssh = settings }, request with { Command = "host-ssh-configured" },
-            request with { Command = "host-ssh-configured", Ssh = new(false, [null!]) },
+            request with { Ssh = settings }, Host with { Ssh = settings }, configured with { Ssh = null },
+            configured with { Ssh = new(false, [null!]) }, configured with { Ssh = new(false, null!) },
+            configured with { TargetIp = "127.0.0.2" }, configured with { Command = "host-ip", TargetIp = "127.0.0.2" },
             request with { Command = "host-elevated-ssh", ApprovalId = Guid.NewGuid(), Ssh = settings },
             request with { ApprovalId = Guid.NewGuid() }, request with { Command = "host-elevated-ssh" } })
             Assert.ThrowsExactly<ArgumentException>(() => invalid.OpenMapping());
+        var approval = Guid.NewGuid();
+        Assert.ThrowsExactly<ArgumentException>(() => configured.OpenMapping().WithApproval(approval));
+        Assert.ThrowsExactly<ArgumentException>(() => Host.OpenMapping().WithApproval(approval).WithSshServer(settings));
         await using var managed = CreateService(backend, managed: true);
         await SignInAsync(managed, "fixture");
         var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => managed.ExecuteAsync(request, CancellationToken.None));

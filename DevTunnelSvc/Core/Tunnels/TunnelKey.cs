@@ -86,7 +86,7 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
     internal Mapping WithSshServer(SshOptions? options = null)
     {
         if (!Host || App is not null || (ApprovalId.HasValue && options is not null)) throw new ArgumentException("Invalid SSH server mapping.");
-        options?.Validate();
+        if (options is not null) SshOptions.ParseEnvironment(options.Environment);
         return this with { IsSshServer = true, Ssh = options };
     }
 

@@ -14,10 +14,10 @@ public sealed partial class ServiceTests
         using var deadline = AppDeadline();
         var ct = deadline.Token;
         var home = stateDirectory.FullName;
-        File.WriteAllText(Path.Combine(home, ".bash_profile"), "export DTS_START=\"login:$DTS_INPUT\"\n");
+        File.WriteAllText(Path.Combine(home, ".bash_profile"), "export DTS_START=\"$dts_input:$DTS_INPUT\"\n");
         File.WriteAllText(Path.Combine(home, ".bashrc"), "export DTS_START=rc\n");
         await using var worker = CreateService(backend);
-        string[] options = loadProfile ? ["--load-profile", "--env", "DTS_INPUT=fixture"] : [];
+        string[] options = loadProfile ? ["--load-profile", "--env", "DTS_INPUT=fixture", "--env", "dts_input=login"] : [];
         var (port, identity, known) = await PublishSshAsync(worker, ct, options);
         var expected = loadProfile ? "login:fixture" : "unset";
         var check = "[[ -n $BASH_VERSION && ${DTS_START-unset} == " + expected + " ]] && exit 23; exit 71";
