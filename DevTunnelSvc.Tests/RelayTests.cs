@@ -817,15 +817,19 @@ public sealed partial class ServiceTests
             (_, _) => throw new AssertFailedException(), TimeProvider.System);
         using var login = new RelayLogin(server, grant, http, TimeProvider.System, events.Enqueue);
         await login.ReplaceAsync(new("synthetic"), deadline.Token);
+        using var accepted = new TcpClient();
+        var pendingHandle = accepted.Client.SafeHandle;
         await using (var streams = new RelayStreams(new(server, login, http, events.Enqueue), deadline.Token))
         {
-            for (int i = 0; i < RelayApi.StreamLimit; i++) streams.Open(new TcpClient(), "/pending");
+            streams.Open(accepted, "/pending");
+            for (int i = 1; i < RelayApi.StreamLimit; i++) streams.Open(new TcpClient(), "/pending");
             using var extra = new TcpClient();
             var handle = extra.Client.SafeHandle;
             streams.Open(extra, "/pending");
             Assert.IsTrue(handle.IsClosed);
             Assert.AreEqual(RelayApi.StreamLimit, Volatile.Read(ref connecting));
         }
+        Assert.IsTrue(pendingHandle.IsClosed);
         Assert.AreEqual(0, Volatile.Read(ref connecting));
         Assert.IsFalse(deadline.IsCancellationRequested);
     }
