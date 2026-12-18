@@ -21,14 +21,16 @@ internal sealed record TunnelKey(string Server, string Id)
 
 internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int LocalPort)
 {
-    // A distinct kind prevents older services from ignoring the address and forwarding to loopback.
+    // Distinct operations keep older services from silently dropping a target address or SSH settings.
     internal const string HostWithIp = "host-ip";
+    internal const string ConfiguredSsh = "host-ssh-configured";
     internal IPAddress? TargetIp { get; init; }
     internal IPEndPoint HostTarget => new(TargetIp ?? IPAddress.Loopback, LocalPort);
     internal string? TargetEndpoint => TargetIp is null ? null : HostTarget.ToString();
     internal HostedApp? App { get; private init; }
     internal Guid? ApprovalId { get; private init; }
     internal bool IsSshServer { get; private init; }
+    internal SshOptions? Ssh { get; private init; }
     internal bool HasSshEndpoint => App is not null || ApprovalId.HasValue || IsSshServer;
     internal string Kind => (IsSshServer, ApprovalId.HasValue) switch
     {
@@ -38,6 +40,7 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
         _ when TargetIp is not null => HostWithIp,
         _ => App is not null ? "host-app" : Host ? "host" : "connect"
     };
+    internal string OpenCommand => Ssh is null ? Kind : ConfiguredSsh;
     private const string HostPrefix = "host:";
     private const string ClientPrefix = "connect:";
     internal string Role => Host ? "host" : "client";
@@ -76,17 +79,18 @@ internal sealed record Mapping(bool Host, TunnelKey Tunnel, int TunnelPort, int 
 
     internal Mapping WithApproval(Guid? id)
     {
-        if (!Host || App is not null || id is null || id == Guid.Empty) throw new ArgumentException("Missing or invalid app approval.");
+        if (!Host || App is not null || Ssh is not null || id is null || id == Guid.Empty) throw new ArgumentException("Missing or invalid app approval.");
         return this with { ApprovalId = id };
     }
 
-    internal Mapping WithSshServer()
+    internal Mapping WithSshServer(SshOptions? options = null)
     {
-        if (!Host || App is not null) throw new ArgumentException("Invalid SSH server mapping.");
-        return this with { IsSshServer = true };
+        if (!Host || App is not null || (ApprovalId.HasValue && options is not null)) throw new ArgumentException("Invalid SSH server mapping.");
+        options?.Validate();
+        return this with { IsSshServer = true, Ssh = options };
     }
 
-    internal Mapping PortOnly() => this with { App = null, ApprovalId = null, IsSshServer = false };
+    internal Mapping PortOnly() => this with { App = null, ApprovalId = null, IsSshServer = false, Ssh = null };
 
     // Before v0.1.23, a client mapping's name ended with its listen port.
     internal bool WasNamed(string? name) => !Host && name == $"{ClientPrefix}{Tunnel}:{LocalPort}";

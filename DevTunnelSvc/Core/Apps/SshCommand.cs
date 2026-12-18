@@ -10,6 +10,7 @@ internal static class SshCommand
     {
         program.RequireAvailable();
         var start = StartInfo(program, environment);
+        foreach (var (name, value) in server.Variables) start.Environment[name] = value;
         ct.ThrowIfCancellationRequested();
         using var io = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var command = server.Start(start);

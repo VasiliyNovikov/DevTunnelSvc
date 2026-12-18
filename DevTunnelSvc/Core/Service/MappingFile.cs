@@ -11,7 +11,8 @@ internal sealed record SavedMapping(string Kind, string Tunnel, int TunnelPort, 
 {
     // An elevated mapping only stores the locator. Older services must not treat it as a plain forward.
     internal static SavedMapping From(Mapping map) =>
-        new(map.Kind, map.Tunnel.ToString(), map.TunnelPort, map.LocalPort, map.TargetIp?.ToString()) { ApprovalId = map.ApprovalId, App = map.App };
+        new(map.OpenCommand, map.Tunnel.ToString(), map.TunnelPort, map.LocalPort, map.TargetIp?.ToString())
+        { ApprovalId = map.ApprovalId, App = map.App, Ssh = map.Ssh };
 
     internal Mapping ToMapping() => CreateMapping(Kind, Tunnel, TunnelPort, LocalPort, TargetIp);
 }

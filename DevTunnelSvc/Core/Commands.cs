@@ -45,8 +45,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
         root.Subcommands.Add(Forward(host: true));
         root.Subcommands.Add(Forward(host: false));
         root.Subcommands.Add(HostApp(program));
-        root.Subcommands.Add(SshHost("host-ssh", "Allow shell access, arbitrary commands and system SFTP for keys in ~/.ssh/authorized_keys.",
-            map => map.WithSshServer()));
+        root.Subcommands.Add(HostSsh());
         AddLifetimeCommands(root);
         root.Subcommands.Add(Update());
         root.Subcommands.Add(AutoUpdate());
@@ -256,22 +255,58 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
     private Command HostApp(string[] program)
     {
         var command = SshHost("host-app", "Publish an interactive SSH app. Append -- PROGRAM [ARGS...]. Uses the host user's ~/.ssh/authorized_keys.",
-            map => map.WithApp(HostedApp.FromCli(program)));
+            (map, _) => map.WithApp(HostedApp.FromCli(program)));
         var mode = new Option<string>("--mode") { Description = "Independent terminal per SSH client (default)." };
         mode.AcceptOnlyFromAmong("independent");
         command.Options.Add(mode);
         return command;
     }
 
-    private Command SshHost(string name, string description, Func<Mapping, Mapping> configure)
+    private sealed class SshServerArguments
+    {
+        internal Option<bool> Profile { get; } = new("--load-profile")
+        { Description = "Load PowerShell profiles or start login Bash for both shells and remote commands." };
+        internal Option<string[]> Environment { get; } = new("--env")
+        {
+            Arity = ArgumentArity.OneOrMore,
+            HelpName = "NAME=VALUE",
+            Description = "Set a session environment variable. Repeat for multiple names. Do not pass secrets."
+        };
+
+        internal SshServerArguments()
+        {
+            Environment.Validators.Add(result =>
+            {
+                if (result.Tokens.Count != result.IdentifierTokenCount) result.AddError("Specify one NAME=VALUE for each --env.");
+            });
+        }
+
+        internal Mapping Configure(Mapping map, ParseResult result)
+        {
+            var loadProfile = result.GetValue(Profile);
+            var variables = result.GetValue(Environment) ?? [];
+            return map.WithSshServer(loadProfile || variables.Length != 0 ? new(loadProfile, variables) : null);
+        }
+    }
+
+    private Command HostSsh()
+    {
+        var options = new SshServerArguments();
+        var command = SshHost("host-ssh", "Allow shell access, arbitrary commands and system SFTP for keys in ~/.ssh/authorized_keys.", options.Configure);
+        command.Options.Add(options.Profile);
+        command.Options.Add(options.Environment);
+        return command;
+    }
+
+    private Command SshHost(string name, string description, Func<Mapping, ParseResult, Mapping> configure)
     {
         var mapping = new Argument<string>("mapping") { Description = "TUNNEL:PORT[:SSH_PORT], with the SSH listener on host loopback." };
         var elevated = new Option<bool>("--elevated") { Description = "Request UAC and review administrator access and SSH keys for this Windows sign-in." };
         var command = Action(name, async (r, ct) =>
         {
-            var map = configure(await ResolveMappingAsync(host: true, r.GetRequiredValue(mapping), ct));
+            var map = configure(await ResolveMappingAsync(host: true, r.GetRequiredValue(mapping), ct), r);
             if (localActions.Elevation is { } elevation && r.GetValue(elevated)) return await elevation.PublishAsync(map, send, ct);
-            return await send(new(map.Kind, Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort) { App = map.App }, ct);
+            return await send(Request.Host(map), ct);
         }, description);
         command.Arguments.Add(mapping);
         if (localActions.Elevation is not null) command.Options.Add(elevated);

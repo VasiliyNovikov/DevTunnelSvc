@@ -120,9 +120,30 @@ public sealed class CliTests
         });
         Assert.AreEqual(0, result.Code, result.Error);
         Assert.AreEqual(new Request("host-ssh", "relay/lab/work", 8022, 10022), published);
-        Assert.AreEqual(2, (await Cli.CaptureAsync(["host-ssh", target, "--", "program"])).Code);
-        Assert.AreEqual(2, (await Cli.CaptureAsync(["host-ssh", target, "--elevated"])).Code);
-        Assert.Contains("authorized_keys", (await Cli.CaptureAsync(["host-ssh", "--help"])).Output);
+        string[][] invalid = [["host-ssh", target, "--", "program"], ["host-ssh", target, "--elevated"],
+            ["host-app", target, "--load-profile", "--", "program"], ["host-ssh", target, "--env"],
+            ["host-ssh", target, "--env", "FLAG=value", "--env"]];
+        foreach (var args in invalid) Assert.AreEqual(2, (await Cli.CaptureAsync(args)).Code);
+        var help = (await Cli.CaptureAsync(["host-ssh", "--help"])).Output;
+        Assert.Contains("authorized_keys", help);
+        Assert.Contains("--load-profile", help);
+        Assert.Contains("--env", help);
+    }
+
+    [TestMethod]
+    [DataRow("missing-value")]
+    [DataRow("=private")]
+    [DataRow("1NAME=private")]
+    [DataRow("BAD NAME=private")]
+    [DataRow("NAME=private\0suffix")]
+    [DataRow("DTS_TEST=private")]
+    public async Task HostSshRejectsInvalidOrRepeatedEnvironmentNamesBeforePublishing(string assignment)
+    {
+        var result = await Cli.CaptureAsync(["host-ssh", "lab/work:8022", "--env", "DTS_TEST=first", "--env", assignment],
+            (_, _) => throw new AssertFailedException("Unexpected publication."));
+        Assert.AreNotEqual(0, result.Code);
+        Assert.Contains("--env", result.Error);
+        Assert.DoesNotContain("private", result.Error);
     }
 
     [TestMethod]

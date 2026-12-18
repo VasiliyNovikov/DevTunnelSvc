@@ -8,23 +8,23 @@ namespace DevTunnelSvc.Platform;
 
 internal sealed class NativeSshServer : SshPrograms
 {
+    private const string EnterHome = "Set-Location -LiteralPath $env:USERPROFILE";
     private readonly bool elevated;
     internal override HostedApp Shell { get; }
     internal HostedApp Interpreter { get; }
     internal override HostedApp? Sftp { get; }
 
-    internal NativeSshServer(string home, bool elevated = false)
+    internal NativeSshServer(string home, SshOptions? options = null, bool elevated = false) : base(options)
     {
         this.elevated = elevated;
         // Launch elevated images from their protected directories. Change to the profile only inside the trusted program.
         HostedApp Program(string path, params string[] args) => new(path, args, elevated ? Path.GetDirectoryName(path)! : home);
         var system = Environment.SystemDirectory;
         var sftp = Path.Combine(system, "OpenSSH", "sftp-server.exe");
-        string[] arguments = elevated
-            ? ["-NoLogo", "-NoProfile", "-NoExit", "-Command", "Set-Location -LiteralPath $env:USERPROFILE"]
-            : ["-NoLogo", "-NoProfile"];
+        string[] arguments = LoadProfile ? ["-NoLogo"] : ["-NoLogo", "-NoProfile"];
+        if (elevated) arguments = [.. arguments, "-NoExit", "-Command", EnterHome];
         Shell = Program(PowerShell(), arguments);
-        Interpreter = Program(Path.Combine(system, "cmd.exe"));
+        Interpreter = Program(LoadProfile ? Shell.Executable : Path.Combine(system, "cmd.exe"));
         if (File.Exists(sftp)) Sftp = Program(sftp, "-d", home);
     }
 
@@ -37,6 +37,11 @@ internal sealed class NativeSshServer : SshPrograms
 
     protected override HostedApp Interpret(string line)
     {
+        if (LoadProfile)
+        {
+            var command = elevated ? $"{EnterHome} -ErrorAction Stop; {line}" : line;
+            return Interpreter with { Arguments = ["-NoLogo", "-Command", command] };
+        }
         var prefix = elevated ? "cd /d \"%USERPROFILE%\" && " : "";
         return Interpreter with { Arguments = ["/d", "/s", "/c", $"\"{prefix}{line}\""], VerbatimCommandLine = true };
     }

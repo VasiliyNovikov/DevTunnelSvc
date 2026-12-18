@@ -12,16 +12,78 @@ namespace DevTunnelSvc.Tests;
 
 public sealed partial class ServiceTests
 {
-    private async Task<(int Port, string Identity, string Hosts)> PublishSshAsync(TunnelService service, CancellationToken ct)
+    private async Task<(int Port, string Identity, string Hosts)> PublishSshAsync(TunnelService service, CancellationToken ct, params string[] options)
     {
         var identity = AuthorizeTestKey();
         var port = appPorts.Reserve();
         await SignInAsync(service, "fixture", ct);
-        var result = await Cli.CaptureAsync(["host-ssh", $"blue-tunnel:8080:{port}"], service.ExecuteAsync);
+        var result = await Cli.CaptureAsync(["host-ssh", $"blue-tunnel:8080:{port}", .. options], service.ExecuteAsync);
         Assert.AreEqual(0, result.Code, result.Error);
         Assert.Contains($"lab/blue-tunnel:8080 -> localhost:{port} (SSH server)", result.Output);
         Assert.Contains("SSH host key: SHA256:", result.Output);
         return (port, identity, KnownHosts(port));
+    }
+
+    [TestMethod]
+    public async Task SshProfileOptInSurvivesStorageWithoutChangingExistingServers()
+    {
+        var path = Path.Combine(stateDirectory.FullName, "mappings.json");
+        StateFile.WriteAtomically(path, """
+            {"version":2,"mappings":[{"kind":"host-ssh","tunnel":"lab/work","tunnelPort":8022,"localPort":10022}]}
+            """u8.ToArray());
+        var existing = mappings.Read().Single();
+        Assert.IsTrue(existing.IsSshServer);
+        Assert.IsNull(existing.Ssh);
+        var result = await Cli.CaptureAsync(["host-ssh", "--load-profile", "lab/work:8023"], (request, _) =>
+        {
+            Assert.AreNotEqual("host-ssh", request.Command, "An older worker would silently ignore the profile request.");
+            mappings.Save([existing, request.OpenMapping()]);
+            return Task.FromResult("saved");
+        });
+        Assert.AreEqual(0, result.Code, result.Error);
+        using var file = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(path));
+        var saved = file.RootElement.GetProperty("mappings");
+        Assert.IsFalse(saved[0].TryGetProperty("ssh", out _));
+        Assert.IsTrue(saved[1].GetProperty("ssh").GetProperty("loadProfile").GetBoolean());
+        Assert.IsTrue(mappings.Read().Single(map => map.TunnelPort == 8023).Ssh!.LoadProfile);
+    }
+
+    [TestMethod]
+    public async Task SshServerRestoresEnvironmentForTerminalAndRedirectedCommands()
+    {
+        var key = AuthorizeTestKey();
+        var port = appPorts.Reserve();
+        await using (var worker = await SignedInServiceAsync("fixture"))
+        {
+            using var pipe = new TestPipe(15);
+            var serving = pipe.ServeAsync(worker, TextWriter.Null, RecordEvent);
+            try
+            {
+                var result = await Cli.CaptureAsync(["host-ssh", $"blue-tunnel:8080:{port}",
+                    "--env", "DTS_LABEL=work tree=1", "--env", "DTS_SUFFIX=ready"], pipe.SendAsync);
+                Assert.AreEqual(0, result.Code, result.Error);
+                Assert.DoesNotContain("work tree", result.Output);
+                Assert.IsNull(backend.Sessions.Single().Map.Ssh);
+            }
+            finally { await pipe.StopAsync(serving); }
+        }
+
+        using var deadline = AppDeadline();
+        var ct = deadline.Token;
+        var known = KnownHosts(port);
+        await using var restored = CreateService(backend);
+        await WaitForStateAsync(restored, "8080  Connected", ct);
+        Assert.DoesNotContain("work tree", await restored.ExecuteAsync(new("status"), ct));
+        var command = OperatingSystem.IsWindows() ? "echo %DTS_LABEL%-%DTS_SUFFIX%" : "echo \"$DTS_LABEL-$DTS_SUFFIX\"";
+        foreach (var terminal in new[] { false, true })
+        {
+            using var ssh = await LoginAsync(port, key, known, ct);
+            using var process = await ssh.ExecuteAsync(command, new ExecuteOptions { AllocateTerminal = terminal }, ct);
+            var (output, error) = await process.ReadToEndAsStringAsync(ct);
+            Assert.AreEqual(0, await process.GetExitCodeAsync(ct), error);
+            Assert.Contains("work tree=1-ready", output);
+        }
+        Assert.DoesNotContain("work tree", string.Join('\n', events));
     }
 
     [TestMethod]
@@ -64,7 +126,7 @@ public sealed partial class ServiceTests
         using var deadline = AppDeadline();
         var home = stateDirectory.FullName;
         var probe = new CommandPipeProbe(new NativeSshServer(home));
-        var access = new AppAccess(home, new(home) { CreateServer = _ => probe }, Cli.Credentials);
+        var access = new AppAccess(home, new(home) { CreateServer = (_, _) => probe }, Cli.Credentials);
         await using var worker = new TunnelService(backend, mappings, RecordEvent, access);
         var target = await PublishSshAsync(worker, deadline.Token);
         using var client = await LoginAsync(target.Port, target.Identity, target.Hosts, deadline.Token);
@@ -241,7 +303,11 @@ public sealed partial class ServiceTests
     public async Task SshServerDoesNotAcceptAnAppOrRunUnderAServiceAccount()
     {
         var request = Host with { Command = "host-ssh", LocalPort = appPorts.Reserve() };
+        var settings = new SshOptions(true, ["DTS_TEST=value"]);
         foreach (var invalid in new[] { request with { App = HostedApp.FromCli(InteractiveProgram) },
+            request with { Ssh = settings }, Host with { Ssh = settings }, request with { Command = "host-ssh-configured" },
+            request with { Command = "host-ssh-configured", Ssh = new(false, [null!]) },
+            request with { Command = "host-elevated-ssh", ApprovalId = Guid.NewGuid(), Ssh = settings },
             request with { ApprovalId = Guid.NewGuid() }, request with { Command = "host-elevated-ssh" } })
             Assert.ThrowsExactly<ArgumentException>(() => invalid.OpenMapping());
         await using var managed = CreateService(backend, managed: true);

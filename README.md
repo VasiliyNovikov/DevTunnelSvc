@@ -139,7 +139,18 @@ ssh -p 2222 app@127.0.0.1
 ssh -p 2222 app@127.0.0.1 echo ready
 ```
 
-Verify the host fingerprint against the host's `host-ssh` output or `devtunnelsvc status`. Each connection supports one session; use separate connections rather than SSH multiplexing. Windows starts PowerShell 7 (or Windows PowerShell) without a profile for shell logins and `cmd.exe /d /s /c` for commands. Linux uses `/bin/sh`. Sessions start in the user's home directory. Without a PTY, stdin, stdout and stderr are separate binary streams. SSH forwarding is not supported.
+Verify the host fingerprint against the host's `host-ssh` output or `devtunnelsvc status`. Each connection supports one session; use separate connections rather than SSH multiplexing. Sessions start in the user's home directory. Without a PTY, stdin, stdout and stderr are separate binary streams. SSH forwarding is not supported.
+
+By default, Windows starts PowerShell 7 (or Windows PowerShell if 7 isn't installed) without profiles for shell logins and `cmd.exe /d /s /c` for commands. Linux uses `/bin/bash` without profile or `.bashrc` files for both. To change startup for one mapping, use either or both options when publishing it:
+
+```shell
+devtunnelsvc host-ssh work:8022:10022 --load-profile --env EDITOR=vim --env "PROJECT=work tree"
+```
+
+- `--load-profile` loads profiles for **both shells and remote commands**. Windows commands now use PowerShell syntax instead of `cmd.exe`. Linux starts login Bash, which reads `/etc/profile` and the first readable `~/.bash_profile`, `~/.bash_login` or `~/.profile`. Profile output can interfere with tools that parse command output. SFTP never runs a shell profile.
+- Repeat `--env NAME=VALUE` to set variables for each shell, command and SFTP process, not for the service. Use distinct names with ASCII letters, digits and underscores, not starting with a digit. Values can be empty or contain `=`. Profiles can change them; a PTY uses the client's `TERM`. **Don't pass secrets**: values can appear in shell history and are saved in plain text with ordinary mappings.
+
+`unhost` and publish again to change these settings.
 
 The SSH library supports server-initiated key rotation. Clients that initiate an earlier rekey can disconnect with `Key exchange not started`.
 
@@ -160,6 +171,8 @@ devtunnelsvc host-app TUNNEL:8022:10022 --elevated -- "C:\Program Files\Example\
 ```
 
 For an SSH server instead, run `devtunnelsvc host-ssh TUNNEL:8022:10022 --elevated`. This requires a separate approval for **unrestricted administrator commands, shells and file access**. Review the selected shell, command interpreter and optional SFTP helper. A fixed-app approval cannot authorize a server.
+
+You can also specify `--load-profile` and `--env` with `--elevated`. Review the exact overrides before approving. They apply on top of the helper's isolated child environment; `USERPROFILE` and `NoDefaultCurrentDirectoryInExePath` are reserved. **Profile scripts, including later edits, run as administrator**, and environment variables can trigger additional code. These settings stay with the approval in memory, not in the saved mapping.
 
 The first request starts one administrator helper for this Windows sign-in. UAC prompts for Windows PowerShell, which obtains a verified stable DevTunnelSvc release from GitHub in a protected directory under Program Files. It does not elevate the per-user installation or register anything to run at boot. Every app requires a separate local review of the executable, arguments, working directory, file hash and SSH key fingerprints. Only approve trusted keys and programs: **an elevated shell gives remote administrator access**. The client still connects as `app`. Verify the elevated helper's separate SSH host fingerprint.
 

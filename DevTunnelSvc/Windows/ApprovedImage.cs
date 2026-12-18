@@ -131,7 +131,7 @@ internal sealed class WindowsAppReview(string directory, CredentialProtection cr
     private async Task<ApprovedApp> OpenAsync(AppOffer offer, AppGrant? previous, CancellationToken ct)
     {
         offer.Validate();
-        var server = offer.IsSshServer ? new NativeSshServer(ApprovedEnvironment.UserHome, elevated: true) : null;
+        var server = offer.IsSshServer ? new NativeSshServer(ApprovedEnvironment.UserHome, offer.Ssh, elevated: true) : null;
         var images = new ApprovedPrograms();
         try
         {

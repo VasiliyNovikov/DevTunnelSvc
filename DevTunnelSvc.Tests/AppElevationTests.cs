@@ -99,7 +99,7 @@ public sealed partial class ServiceTests
             var pin = new MemoryStream();
             pins.Add(pin);
             var endpoint = grant.Offer.IsSshServer
-                ? new AppEndpoint(new NativeSshServer(test.stateDirectory.FullName), auth)
+                ? new AppEndpoint(new NativeSshServer(test.stateDirectory.FullName, grant.Offer.Ssh), auth)
                 : new AppEndpoint(grant.Offer.App!, auth);
             return Task.FromResult(new ApprovedApp(grant, endpoint, pin));
         }
@@ -168,7 +168,9 @@ public sealed partial class ServiceTests
     }
 
     [TestMethod]
-    public async Task ElevatedSshServerNeedsItsOwnApprovalAndRetainsItsModeAcrossHelperUpdates()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ElevatedSshServerNeedsItsOwnApprovalAndRetainsItsModeAcrossHelperUpdates(bool configured)
     {
         await using var fixture = new ApprovalFixture(this);
         var ct = fixture.Token;
@@ -178,14 +180,17 @@ public sealed partial class ServiceTests
         await using (var worker = fixture.Worker())
         {
             await SignInAsync(worker, "fixture");
-            var result = await Cli.CaptureAsync(["host-ssh", $"blue-tunnel:8080:{port}", "--elevated"],
+            string[] options = configured ? ["--env", "DTS_FILE=check.txt"] : [];
+            var result = await Cli.CaptureAsync(["host-ssh", $"blue-tunnel:8080:{port}", "--elevated", .. options],
                 worker.ExecuteAsync, Cli.NoLocalActions with { Elevation = fixture.Client });
             Assert.AreEqual(0, result.Code, result.Error);
             Assert.Contains("elevated SSH server", result.Output);
             Assert.Contains("arbitrary commands", fixture.LastReview!);
             Assert.Contains("ssh-rsa SHA256:", fixture.LastReview!);
+            if (configured) Assert.Contains("DTS_FILE=check.txt", fixture.LastReview!);
         }
         var map = mappings.Read().Single();
+        Assert.DoesNotContain("DTS_FILE", File.ReadAllText(Path.Combine(stateDirectory.FullName, "mappings.json")));
         Assert.IsNull(map.App);
         Assert.IsTrue(map.IsSshServer);
         var otherMode = map.PortOnly().WithApproval(map.ApprovalId);
@@ -198,6 +203,7 @@ public sealed partial class ServiceTests
         using var ssh = await LoginAsync(port, key, known, ct);
         var probe = OperatingSystem.IsWindows() ? "cmd /d /c \"if exist .\\check.txt (type .\\check.txt) else (exit /b 127)\""
             : "sh -c 'cat ./check.txt'";
+        if (configured) probe = OperatingSystem.IsWindows() ? "type .\\%DTS_FILE%" : "cat \"./$DTS_FILE\"";
         using var process = await ssh.ExecuteAsync(probe, ct);
         var (stdout, stderr) = await process.ReadToEndAsStringAsync(ct);
         Assert.AreEqual(0, await process.GetExitCodeAsync(ct), stderr);
@@ -205,6 +211,24 @@ public sealed partial class ServiceTests
         await restored.ExecuteAsync(Request.RemoveMapping(true, map.Name), ct);
         Assert.AreEqual(0, fixture.LiveApprovals);
         Assert.AreEqual(1, fixture.Reviews);
+    }
+
+    [TestMethod]
+    public async Task ElevatedSshProfilesAndLiteralEnvironmentAreReviewedBeforePublication()
+    {
+        await using var helper = new ApprovalFixture(this) { Decline = true };
+        AuthorizeTestKey();
+        await using var worker = helper.Worker();
+        await SignInAsync(worker, "fixture", helper.Token);
+        var result = await Cli.CaptureAsync(["host-ssh", $"blue-tunnel:8022:{appPorts.Reserve()}", "--elevated",
+            "--load-profile", "--env", "DTS_MESSAGE=first\nsecond"], worker.ExecuteAsync, Cli.NoLocalActions with { Elevation = helper.Client });
+        Assert.Contains("declined", result.Error);
+        var text = helper.LastReview!;
+        Assert.Contains("Load for shells and commands", text);
+        Assert.Contains("future changes", text);
+        Assert.Contains(@"DTS_MESSAGE=first\nsecond", text);
+        Assert.DoesNotContain("DTS_MESSAGE", string.Join('\n', events));
+        AssertNoMappings(backend);
     }
 
     [TestMethod]
@@ -501,7 +525,10 @@ public sealed partial class ServiceTests
         AuthorizeTestKey();
         var key = AppAccess.ReadKeys(new(stateDirectory.FullName)).Single();
         var valid = empty with { Keys = [key] };
+        var server = valid with { App = null, Version = 3, Ssh = new(true, []) };
         AppOffer[] invalid = [valid with { App = null }, valid with { Version = AppOffer.SshVersion },
+            valid with { Ssh = server.Ssh }, server with { Version = 2 }, server with { Ssh = null },
+            server with { Ssh = new(false, ["USERPROFILE=other"]) }, server with { Ssh = new(false, ["NoDefaultCurrentDirectoryInExePath="]) },
             valid with { Keys = [key, null!] }, valid with { Keys = [.. Enumerable.Repeat(key, 13)] }];
         foreach (var offer in invalid) Assert.ThrowsExactly<InvalidDataException>(() => offer.Validate());
         Assert.Contains("encoding", Assert.ThrowsExactly<InvalidDataException>(() => (key with { Algorithm = "ssh-ed25519" }).Describe()).Message);

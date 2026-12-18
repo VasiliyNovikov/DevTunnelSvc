@@ -5,10 +5,17 @@ using DevTunnelSvc.Apps;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed partial class NativeSshServer(string home) : SshPrograms
+internal sealed partial class NativeSshServer : SshPrograms
 {
-    internal override HostedApp Shell { get; } = new("/bin/sh", [], home);
-    internal override HostedApp? Sftp { get; } = FindSftp(home);
+    internal override HostedApp Shell { get; }
+    internal override HostedApp? Sftp { get; }
+
+    internal NativeSshServer(string home, SshOptions? options = null) : base(options)
+    {
+        Variables.TryAdd("HOME", home);
+        Shell = new("/bin/bash", LoadProfile ? ["--login"] : ["--noprofile", "--norc"], home);
+        Sftp = FindSftp(home);
+    }
 
     private static HostedApp? FindSftp(string home)
     {
@@ -17,7 +24,7 @@ internal sealed partial class NativeSshServer(string home) : SshPrograms
         return paths.FirstOrDefault(File.Exists) is { } path ? new(path, [], home) : null;
     }
 
-    protected override HostedApp Interpret(string line) => Shell with { Arguments = ["-c", line] };
+    protected override HostedApp Interpret(string line) => Shell with { Arguments = [.. Shell.Arguments, "-c", line] };
 
     internal override (Process Child, IDisposable Group) Start(ProcessStartInfo start)
     {

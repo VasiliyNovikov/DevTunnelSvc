@@ -10,13 +10,27 @@ internal sealed record AppOffer(string Tunnel, int TunnelPort, int LocalPort, Ho
 {
     internal const int CurrentVersion = 1;
     internal const int SshVersion = 2;
-    internal bool IsSshServer => Version == SshVersion;
+    private const int ConfiguredSshVersion = 3;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SshOptions? Ssh { get; init; }
+
+    internal static int SshVersionFor(SshOptions? options) => options is null ? SshVersion : ConfiguredSshVersion;
+    internal bool IsSshServer => Version == SshVersionFor(Ssh);
 
     internal Mapping Validate()
     {
         // A missing v1 app must never be interpreted as a request for an unrestricted shell.
-        if (Version != (App is null ? SshVersion : CurrentVersion)) throw new InvalidDataException("Incompatible app approval protocol.");
+        if (App is null ? !IsSshServer : Version != CurrentVersion || Ssh is not null)
+            throw new InvalidDataException("Incompatible app approval protocol.");
         App?.Validate();
+        if (Ssh is not null)
+        {
+            var variables = Ssh.Validate();
+            // The helper owns the initial directory and cmd.exe's executable search policy.
+            if (variables.ContainsKey("USERPROFILE") || variables.ContainsKey("NoDefaultCurrentDirectoryInExePath"))
+                throw new InvalidDataException("Cannot override USERPROFILE or NoDefaultCurrentDirectoryInExePath with --elevated.");
+        }
         if (Keys.Length is 0 or > 12 || Keys.Contains(null))
             throw new InvalidDataException("Review requires between 1 and 12 plain SSH keys.");
         return Mapping.Create(host: true, Control.TunnelName(Tunnel), TunnelPort, LocalPort);
@@ -37,7 +51,7 @@ internal sealed record AppOffer(string Tunnel, int TunnelPort, int LocalPort, Ho
                 {keys}
 
                 Mapping: {map.Route}
-                {digest}
+                {digest}{StartupReview()}
 
                 Only approve trusted keys. Changes to authorized_keys do not change this approval. Stop suspends access; unhost, logout or Windows sign-out revoke it.
                 """;
@@ -56,6 +70,16 @@ internal sealed record AppOffer(string Tunnel, int TunnelPort, int LocalPort, Ho
 
             Only approve trusted apps, arguments and keys. Changes to authorized_keys do not change this approval. Stop suspends access; unhost, logout or Windows sign-out revoke it.
             """;
+    }
+
+    private string StartupReview()
+    {
+        if (Ssh is null) return "";
+        var profiles = Ssh.LoadProfile
+            ? "Load for shells and commands. User-editable scripts, including future changes, run as administrator."
+            : "Disabled.";
+        var variables = JsonSerializer.Serialize(Ssh.Environment, AppOfferJson.Default.StringArray);
+        return $"\nPowerShell profiles: {profiles}\nEnvironment overrides (can run additional code as administrator): {variables}";
     }
 }
 

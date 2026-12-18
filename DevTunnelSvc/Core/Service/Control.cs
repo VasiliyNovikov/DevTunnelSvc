@@ -19,17 +19,21 @@ internal abstract record AppSelection
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? ApprovalId { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SshOptions? Ssh { get; init; }
+
     protected Mapping CreateMapping(string kind, string? tunnel, int tunnelPort, int localPort, string? targetIp = null)
     {
         var map = Mapping.Create(kind != "connect", tunnel, tunnelPort, localPort);
-        return (kind, App, ApprovalId, targetIp) switch
+        return (kind, App, ApprovalId, targetIp, Ssh) switch
         {
-            (Mapping.HostWithIp, null, null, not null) => map with { TargetIp = Mapping.ParseTargetIp(targetIp) },
-            ("host-app", _, null, null) => map.WithApp(App),
-            ("host-ssh", null, null, null) => map.WithSshServer(),
-            ("host-elevated-app", null, _, null) => map.WithApproval(ApprovalId),
-            ("host-elevated-ssh", null, _, null) => map.WithApproval(ApprovalId).WithSshServer(),
-            ("host" or "connect", null, null, null) => map,
+            (Mapping.HostWithIp, null, null, not null, null) => map with { TargetIp = Mapping.ParseTargetIp(targetIp) },
+            ("host-app", _, null, null, null) => map.WithApp(App),
+            ("host-ssh", null, null, null, null) => map.WithSshServer(),
+            (Mapping.ConfiguredSsh, null, null, null, not null) => map.WithSshServer(Ssh),
+            ("host-elevated-app", null, _, null, null) => map.WithApproval(ApprovalId),
+            ("host-elevated-ssh", null, _, null, null) => map.WithApproval(ApprovalId).WithSshServer(),
+            ("host" or "connect", null, null, null, null) => map,
             _ => throw new ArgumentException("Invalid mapping request.")
         };
     }
@@ -51,6 +55,10 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
     public string? TargetIp { get; init; }
 
     internal string? TunnelName => Control.TunnelName(Tunnel);
+
+    internal static Request Host(Mapping map) =>
+        new(map.OpenCommand, Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort)
+        { App = map.App, Ssh = map.Ssh, TargetIp = map.TargetIp?.ToString() };
 
     internal Mapping OpenMapping() => CreateMapping(Command, TunnelName, TunnelPort, LocalPort, TargetIp);
 

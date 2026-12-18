@@ -505,24 +505,54 @@ public sealed partial class ServiceTests
         });
 
     [TestMethod]
-    public async Task WindowsSshServerReviewPinsTheShellInterpreterAndAvailableFileServer()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SshProfileSelectsThePreferredPowerShellForBothShellAndCommands(bool elevated)
+    {
+        // Inspect the native launch contract without executing the developer's PowerShell profiles.
+        var home = stateDirectory.FullName;
+        var defaults = new NativeSshServer(home, elevated: elevated);
+        Assert.Contains("-NoProfile", defaults.Shell.Arguments);
+        Assert.AreEqual(Path.Combine(Environment.SystemDirectory, "cmd.exe"), defaults.Command("echo app")!.Executable);
+        var server = new NativeSshServer(home, new(true, []), elevated);
+        var preferred = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"PowerShell\7\pwsh.exe");
+        Assert.AreEqual(File.Exists(preferred) ? "pwsh.exe" : "powershell.exe", Path.GetFileName(server.Shell.Executable));
+        Assert.AreEqual(defaults.Shell.Executable, server.Shell.Executable);
+        Assert.DoesNotContain("-NoProfile", server.Shell.Arguments);
+        const string line = """Write-Output "a b"; exit 12""";
+        var command = server.Command(line)!;
+        Assert.AreEqual(server.Shell.Executable, command.Executable);
+        Assert.IsFalse(command.VerbatimCommandLine);
+        Assert.DoesNotContain("-NoProfile", command.Arguments);
+        Assert.AreEqual("-Command", command.Arguments[^2]);
+        Assert.EndsWith(line, command.Arguments[^1]);
+        Assert.AreEqual(elevated, command.Arguments[^1].Contains("$env:USERPROFILE", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task WindowsSshServerReviewPinsTheShellInterpreterAndAvailableFileServer(bool loadProfile)
     {
         using var limit = AppDeadline();
         var root = stateDirectory.FullName;
         AuthorizeTestKey();
-        var offer = new AppOffer("relay/lab/shell", 8022, 10022, null, [.. AppAccess.ReadKeys(new(root))], AppOffer.SshVersion);
+        var offer = new AppOffer("relay/lab/shell", 8022, 10022, null, [.. AppAccess.ReadKeys(new(root))], loadProfile ? 3 : 2)
+        { Ssh = loadProfile ? new(true, ["DTS_EXAMPLE=approved"]) : null };
         var prompts = new List<string>();
         var review = CaptureApproval(prompts);
         await using var server = await review.ReviewAsync(offer, limit.Token);
         var message = prompts.Single();
         Assert.Contains("unrestricted SSH administrator access", message);
         Assert.Contains("Interactive shell:", message);
-        Assert.Contains(Path.Combine(Environment.SystemDirectory, "cmd.exe"), message);
+        var interpreter = new NativeSshServer(root, offer.Ssh, elevated: true).Interpreter.Executable;
+        Assert.Contains($"Command interpreter: {interpreter}", message);
+        if (loadProfile) Assert.Contains("DTS_EXAMPLE=approved", message);
         var sftp = Path.Combine(Environment.SystemDirectory, "OpenSSH", "sftp-server.exe");
         Assert.Contains(File.Exists(sftp) ? sftp : "SFTP: not installed", message);
         await using var replacement = await review.AdoptAsync(server.Grant, limit.Token);
         Assert.HasCount(1, prompts);
-        var changed = server.Grant with { Digest = server.Grant.Digest.Replace("cmd.exe", "unknown.exe", StringComparison.Ordinal) };
+        var changed = server.Grant with { Digest = server.Grant.Digest.Replace(interpreter, "unknown.exe", StringComparison.Ordinal) };
         await Assert.ThrowsExactlyAsync<InvalidDataException>(() => review.AdoptAsync(changed, limit.Token));
     }
 

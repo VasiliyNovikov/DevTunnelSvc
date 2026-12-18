@@ -9,7 +9,7 @@ namespace DevTunnelSvc.Apps;
 // One authenticated session per connection. A fixed app can only answer a PTY-backed shell request.
 internal sealed class AppSession(HostedApp app, SshPrograms? server, Func<IDictionary<string, string>>? environment) : IDisposable
 {
-    private readonly AppTerminal terminal = new(environment);
+    private readonly AppTerminal terminal = new(environment, server?.Variables);
     private readonly TaskCompletionSource<HostedApp> start = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SshStream? stream;
     private bool accepted;

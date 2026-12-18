@@ -16,8 +16,8 @@ internal sealed class AppElevation(ControlPipe broker, Func<bool> running, Func<
         var worker = await send(new(prepare, tunnel, map.TunnelPort, map.LocalPort), ct);
         if (!int.TryParse(worker, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0)
             throw new InvalidDataException("The service returned an invalid process ID. Elevation was not requested.");
-        var offer = new AppOffer(tunnel, map.TunnelPort, map.LocalPort, map.App, [.. readKeys()],
-            map.IsSshServer ? AppOffer.SshVersion : AppOffer.CurrentVersion);
+        var version = map.IsSshServer ? AppOffer.SshVersionFor(map.Ssh) : AppOffer.CurrentVersion;
+        var offer = new AppOffer(tunnel, map.TunnelPort, map.LocalPort, map.App, [.. readKeys()], version) { Ssh = map.Ssh };
         offer.Validate();
         map.App?.RequireAvailable();
         if (!running()) await launch(ct);

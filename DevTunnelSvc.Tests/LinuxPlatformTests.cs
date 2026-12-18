@@ -1,7 +1,35 @@
 using System.Diagnostics;
 using DevTunnelSvc.Platform;
+using Tmds.Ssh;
 
 namespace DevTunnelSvc.Tests;
+
+public sealed partial class ServiceTests
+{
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task SshBashLoadsLoginFilesOnlyWhenRequestedForShellAndExec(bool loadProfile)
+    {
+        using var deadline = AppDeadline();
+        var ct = deadline.Token;
+        var home = stateDirectory.FullName;
+        File.WriteAllText(Path.Combine(home, ".bash_profile"), "export DTS_START=\"login:$DTS_INPUT\"\n");
+        File.WriteAllText(Path.Combine(home, ".bashrc"), "export DTS_START=rc\n");
+        await using var worker = CreateService(backend);
+        string[] options = loadProfile ? ["--load-profile", "--env", "DTS_INPUT=fixture"] : [];
+        var (port, identity, known) = await PublishSshAsync(worker, ct, options);
+        var expected = loadProfile ? "login:fixture" : "unset";
+        var check = "[[ -n $BASH_VERSION && ${DTS_START-unset} == " + expected + " ]] && exit 23; exit 71";
+        using var client = await LoginAsync(port, identity, known, ct);
+        using var command = await client.ExecuteAsync(check, ct);
+        Assert.AreEqual(23, await command.GetExitCodeAsync(ct));
+        using var next = await LoginAsync(port, identity, known, ct);
+        using var shell = await next.ExecuteShellAsync(new ExecuteOptions { AllocateTerminal = true }, ct);
+        await shell.WriteAsync(check + "\r", ct);
+        Assert.AreEqual(23, await shell.GetExitCodeAsync(ct));
+    }
+}
 
 [TestClass]
 public sealed class LinuxPlatformTests

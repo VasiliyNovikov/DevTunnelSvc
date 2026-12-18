@@ -18,7 +18,7 @@ internal interface IHostPlatform
     Task<string> SendAsync(Request request, CancellationToken ct) => Control.SendAsync(request, Endpoint, ct);
     Func<UpdateOptions, CancellationToken, Task<string>>? NativeUpdate => null;
     AppElevation? AppElevation => null;
-    SshPrograms CreateSshServer(string home);
+    SshPrograms.Factory CreateSshServer { get; }
     Task LaunchServiceAsync(CancellationToken ct);
     Task<string> StopAsync(Func<CancellationToken, Task<string>> stopForeground, CancellationToken ct) => stopForeground(ct);
     void RequireForegroundAllowed() { }
@@ -52,7 +52,7 @@ internal sealed class CliApplication(IHostPlatform platform)
                                           Use NAME on the default relay or SERVER/NAME; local port defaults to tunnel port
           host-app <tunnel>:<port>[:<ssh-port>] [--mode independent] -- <program> [args...]
                                           Run one interactive app per authorized SSH client
-          host-ssh <tunnel>:<port>[:<ssh-port>]
+          host-ssh <tunnel>:<port>[:<ssh-port>] [--load-profile] [--env NAME=VALUE]...
                                           Grant SSH shell, command and optional system SFTP access as this user
           status                          Show active and restoring mappings on all relays
           unhost <tunnel>:<port>          Stop hosting and forget a host mapping
