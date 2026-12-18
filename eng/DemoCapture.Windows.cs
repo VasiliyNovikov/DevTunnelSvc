@@ -60,7 +60,20 @@ internal static partial class DemoCapture
     {
         const int rightButtonUp = 0x0205, keySelect = 0x0401;
         var point = (uint)((ushort)x | ((ushort)y << 16));
-        if (PostMessage(tray.Flyout.Handle, tray.CallbackMessage, point, keyboard ? keySelect : rightButtonUp) == 0)
+        Notify(tray, point, keyboard ? keySelect : rightButtonUp);
+    }
+
+    internal static void DoubleClick(NotificationArea tray)
+    {
+        const int select = 0x0400, doubleClick = 0x0203;
+        Notify(tray, 0, select);
+        Notify(tray, 0, doubleClick);
+        Notify(tray, 0, select);
+    }
+
+    private static void Notify(NotificationArea tray, uint point, int notification)
+    {
+        if (PostMessage(tray.Flyout.Handle, tray.CallbackMessage, point, notification) == 0)
             throw new Win32Exception();
     }
 

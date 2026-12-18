@@ -25,13 +25,19 @@ internal static partial class TrayWindowHost
     {
         var scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(window)) / 96d;
         var app = window.AppWindow;
-        var area = DisplayArea.GetFromWindowId(app.Id, DisplayAreaFallback.Primary).WorkArea;
+        var display = DisplayArea.GetFromWindowId(app.Id, DisplayAreaFallback.Primary);
+        var area = display.WorkArea;
         var w = Math.Min(area.Width, (int)Math.Round(width * scale));
         var h = Math.Min(area.Height, (int)Math.Round(height * scale));
-        app.MoveAndResize(new RectInt32(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h));
+        app.MoveAndResize(new RectInt32(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h), display);
         var presenter = (OverlappedPresenter)app.Presenter;
         presenter.IsResizable = presenter.IsMaximizable = resizable;
         presenter.IsMinimizable = false;
+        if (resizable)
+        {
+            presenter.PreferredMinimumWidth = Math.Min(area.Width, (int)(600 * scale));
+            presenter.PreferredMinimumHeight = Math.Min(area.Height, (int)(440 * scale));
+        }
         app.IsShownInSwitchers = false;
         FollowCaptionTheme(window);
         var icon = LoadIcon((int)Math.Round(16 * scale));
@@ -71,7 +77,8 @@ internal static partial class TrayWindowHost
 
     internal static void Present(Window window)
     {
-        ((OverlappedPresenter)window.AppWindow.Presenter).Restore();
+        if (window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } minimized)
+            minimized.Restore();
         window.Activate();
     }
 

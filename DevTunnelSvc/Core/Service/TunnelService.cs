@@ -72,7 +72,7 @@ internal sealed class TunnelService : IAsyncDisposable
         "relay-origin" => () => Task.FromResult(relays.Get(request.Server).Server.Origin.AbsoluteUri),
         "relay-login" => () => LoginRelayAsync(request, ct),
         "server-default" => () => Task.FromResult(request.Server is { } name ? relays.SetDefault(name) : relays.Get(null).Server.Name),
-        "server-remove" => () => RemoveServerAsync(request.Server, ct),
+        "server-remove" => () => RemoveServerAsync(request, ct),
         "server-list" => () => Task.FromResult(relays.Registered()),
         "list" or "relay-list" => async () => TunnelSummary.FormatTable(await relays.Get(request.Server).ListAsync(ct)),
         "delete" => () => DeleteAsync(TunnelKey.Parse(request.TunnelName), ct),
@@ -92,9 +92,11 @@ internal sealed class TunnelService : IAsyncDisposable
         return $"Signed in to {provider.Server.Name}.";
     }
 
-    private Task<string> RemoveServerAsync(string? alias, CancellationToken ct)
+    private Task<string> RemoveServerAsync(Request request, CancellationToken ct)
     {
-        var relay = relays.Get(alias);
+        var relay = relays.Get(request.Server);
+        if (request.RelayOrigin is { } displayed && displayed != relay.Server.Origin.AbsoluteUri)
+            throw new InvalidOperationException("This server registration changed. Refresh and try again.");
         if (sessions.Values.Any(s => s.Map.Tunnel.Server == relay.Server.Name))
             throw new InvalidOperationException("Remove this server's mappings with 'unhost' or 'disconnect' first.");
         return relays.RemoveAsync(relay, ct);
@@ -109,7 +111,7 @@ internal sealed class TunnelService : IAsyncDisposable
         // A registered server may have no tunnels yet. Keep the default first and never include grants.
         var status = new LocalStatus(relays.SignedIn, [.. sessions.Values.Select(LocalMappingStatus.From)], relays.All.Count != 0)
         {
-            Servers = [.. relays.All.Select(r => new LocalServerStatus(r.Server.Name, r.Login.SignedIn))]
+            Servers = [.. relays.All.Select(r => new LocalServerStatus(r.Server.Name, r.Login.SignedIn, r.Server.Origin.AbsoluteUri))]
         };
         return JsonSerializer.Serialize(status, StatusJson.Default.LocalStatus);
     }

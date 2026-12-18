@@ -1,10 +1,16 @@
 <Window
     x:Class="DevTunnelSvc.Platform.TrayManageDialog"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="DevTunnelSvc Manage">
-    <Grid Padding="24,16,24,16" RowSpacing="16" RowDefinitions="Auto,*,*,Auto"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Padding="24,16,24,16"
           Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition x:Name="CloudRow" Height="*" MinHeight="128" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition x:Name="LocalRow" Height="*" MinHeight="128" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
         <Grid.Resources>
             <Style x:Key="PanelCard" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
@@ -14,14 +20,14 @@
                 <Setter Property="Padding" Value="8" />
             </Style>
         </Grid.Resources>
-        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="12" Margin="0,0,0,14">
             <TextBlock Text="Manage tunnels" Style="{ThemeResource TitleTextBlockStyle}" />
             <TextBlock Grid.Column="1" x:Name="SignIn" VerticalAlignment="Center"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <Button Grid.Column="2" x:Name="AddServer" AccessKey="A" AutomationProperties.Name="Add server">
+            <Button Grid.Column="2" x:Name="Servers" AccessKey="S" AutomationProperties.Name="Servers">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <FontIcon Glyph="&#xE839;" FontSize="16" />
-                    <TextBlock Text="Add server" />
+                    <TextBlock Text="Servers" />
                 </StackPanel>
             </Button>
             <Button Grid.Column="3" x:Name="Reload" AccessKey="R" Style="{ThemeResource SubtleButtonStyle}"
@@ -50,7 +56,34 @@
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
             </Grid>
         </Border>
-        <Border Grid.Row="2" Style="{StaticResource PanelCard}">
+        <Thumb Grid.Row="2" x:Name="Splitter" Height="18" HorizontalAlignment="Stretch" IsTabStop="True"
+               UseSystemFocusVisuals="True" AutomationProperties.Name="Resize tunnel panels"
+               ToolTipService.ToolTip="Drag or use the up and down arrows to resize the panels">
+            <Thumb.Template>
+                <ControlTemplate TargetType="Thumb">
+                    <Grid Background="Transparent">
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="Grip.Background" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="Grip.Background" Value="{ThemeResource AccentFillColorDefaultBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <Border x:Name="Grip" Width="48" Height="4" CornerRadius="2"
+                                Background="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Grid>
+                </ControlTemplate>
+            </Thumb.Template>
+        </Thumb>
+        <Border Grid.Row="3" Style="{StaticResource PanelCard}">
             <Grid RowDefinitions="Auto,*">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="10,4,6,6">
                     <FontIcon Glyph="&#xE770;" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
@@ -68,7 +101,7 @@
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="No local mappings. Choose a port above or start a new host." />
             </Grid>
         </Border>
-        <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+        <Grid Grid.Row="4" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" Margin="0,14,0,0">
             <ProgressRing x:Name="Progress" Width="18" Height="18" IsActive="False" />
             <TextBlock Grid.Column="1" x:Name="Activity" VerticalAlignment="Center" TextWrapping="Wrap"
                        AutomationProperties.LiveSetting="Polite" IsTextSelectionEnabled="True" />

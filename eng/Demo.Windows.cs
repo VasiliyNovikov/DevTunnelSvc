@@ -31,6 +31,9 @@ internal sealed class DemoState(string scenario)
         new ReleaseDiscovery(_ => Task.FromResult<ReleaseInfo?>(scenario == "current" ? null : new("v99.0.0", []))),
         _ => scenario == "offline" ? throw new IOException("Demo cloud is offline.") : Task.FromResult(catalog.List()));
 
+    private static string? LayoutDirectory(string[] args) => args is [] or ["--scenario", _]
+        ? Path.Combine(Path.GetDirectoryName(Environment.ProcessPath!)!, "demo-layout") : null;
+
     internal async Task<int> RunAsync(string[] args)
     {
         using var lifetime = new CancellationTokenSource();
@@ -44,7 +47,7 @@ internal sealed class DemoState(string scenario)
             var queries = await MenuQueriesAsync(firstReply, local.Releases, lifetime.Token);
             using var tray = new DevTunnelSvc.Platform.TrayIcon(pipe, Console.WriteLine, queries, stopped.SetResult,
                 "DevTunnelSvc Demo", StartUpdate, ShellIconData.TryShowToast, (_, _) => Task.FromResult(new DevTunnelSvc.Auth.GitHubCredential("demo-only")),
-                (icon, actions, windows) =>
+                LayoutDirectory(args), (icon, actions, windows) =>
                 {
                     if (args is not ["--test"]) icon.Show();
                     DispatcherQueue.GetForCurrentThread().TryEnqueue(async () =>
@@ -113,6 +116,7 @@ internal sealed class DemoCatalog(bool empty)
         "relay-add" => Add(request),
         "relay-origin" => servers[request.Server!].Origin,
         "relay-login" => SignIn(request),
+        "server-remove" => RemoveServer(request),
         "relay-create" => Create(request),
         "connect" or "host" or "host-app" or "host-ssh" => Open(request.OpenMapping()),
         "unhost" or "disconnect-tunnel-port" => Remove(request),
@@ -123,7 +127,7 @@ internal sealed class DemoCatalog(bool empty)
     {
         var local = new LocalStatus(servers.Values.Any(s => s.SignedIn), [.. mappings], servers.Count != 0)
         {
-            Servers = [.. servers.Select(s => new LocalServerStatus(s.Key, s.Value.SignedIn))]
+            Servers = [.. servers.Select(s => new LocalServerStatus(s.Key, s.Value.SignedIn, s.Value.Origin))]
         };
         return JsonSerializer.Serialize(local, StatusJson.Default.LocalStatus);
     }
@@ -144,6 +148,17 @@ internal sealed class DemoCatalog(bool empty)
             throw new InvalidOperationException("Expected a synthetic demo sign-in.");
         servers[alias] = (origin, true);
         return "Demo sign-in complete.";
+    }
+
+    private string RemoveServer(Request request)
+    {
+        var alias = request.Server!;
+        if (request.RelayOrigin != servers[alias].Origin) throw new InvalidOperationException("Demo: server changed.");
+        if (mappings.Any(m => TunnelKey.Parse(m.Tunnel).Server == alias))
+            throw new InvalidOperationException("Demo: disconnect local mappings first.");
+        servers.Remove(alias);
+        cloud = [.. cloud.Where(t => TunnelKey.Parse(t.Tunnel).Server != alias)];
+        return "Demo server removed.";
     }
 
     private string Create(Request request)
@@ -222,10 +237,29 @@ internal static class DemoUI
             var manage = new DemoManage(view, menu);
             await manage.CheckMappingsAsync();
             await manage.CheckHostingAsync();
+            await manage.CheckRemovalAsync();
+            await CheckReopenAsync(view, menu, windows, icon);
             await CheckMenu(menu, icon, ct);
             Console.WriteLine("Isolated WinUI tray passed.");
         }
         await menu.SelectAsync(TrayMenu.Command.Exit, ct);
+    }
+
+    private static async Task CheckReopenAsync(TrayManageDialog view, TrayMenu menu, TrayWindows windows, NotificationArea icon)
+    {
+        var app = view.AppWindow;
+        var position = app.Position;
+        var size = app.Size;
+        app.MoveAndResize(new(position.X + 12, position.Y + 12, size.Width - 24, size.Height - 24));
+        await WaitFor(() => app.Size.Width != size.Width, "Manage did not resize.");
+        var saved = (app.Position, app.Size);
+        view.Close();
+        await WaitFor(() => windows.Manage is null, "Manage did not close.");
+        DemoCapture.DoubleClick(icon);
+        await WaitFor(() => windows.Manage is not null && menu.CanOpenManage, "Double-click did not open Manage.");
+        var reopened = windows.Manage!;
+        Require(reopened.Title.Contains("Demo", StringComparison.Ordinal) && icon.Flyout.Current is null, "Double-click opened the wrong UI.");
+        Require(saved.Equals((reopened.AppWindow.Position, reopened.AppWindow.Size)), "Manage forgot its window bounds.");
     }
 
     private static async Task OpenFromTrayMenu(TrayMenu menu, TrayWindows windows, NotificationArea icon, TaskCompletionSource firstReply)
@@ -309,6 +343,8 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
 
     internal async Task CheckMappingsAsync()
     {
+        Require(HasLabel(DemoCatalog.Web, "This PC") && HasLabel("demo/demo-api", "Remote") && HasLabel("demo/sandbox", "Offline"),
+            "Host ownership should distinguish a local host from a client and an offline allocation.");
         var dialog = await OpenEditorAsync(PortButton(DemoCatalog.Web, 8080));
         var listener = Field<TextBox>(dialog, "LocalPort");
         Require(listener.Text == "8080", "A connection should default to the published port.");
@@ -329,7 +365,9 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
 
     private ListViewItem FindTunnel(string name) => Cloud.Items.Cast<ListViewItem>().Single(row => ((TunnelSummary)row.Tag).Tunnel == name);
 
-    private Button PortButton(string name, int port) =>
+    private bool HasLabel(string name, string text) => ((Grid)FindTunnel(name).Content).Children.OfType<TextBlock>().Any(t => t.Text == text);
+
+    private Button PortButton(string name, int? port) =>
         ((Grid)FindTunnel(name).Content).Children.OfType<VariableSizedWrapGrid>().Single()
             .Children.OfType<Button>().Single(button => Equals(button.Tag, port));
 
@@ -339,7 +377,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
 
     internal async Task CheckHostingAsync()
     {
-        var add = await OpenEditorAsync((Button)Root.FindName("AddServer"));
+        var add = await OpenEditorAsync((Button)Root.FindName("Servers"));
         Field<TextBox>(add, "Alias").Text = "lab";
         var address = Field<TextBox>(add, "Origin");
         address.Text = "http://example.invalid";
@@ -361,10 +399,8 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
 
     private async Task StartHostAsync(string mode)
     {
-        var host = await OpenEditorAsync((Button)Root.FindName("NewHost"));
+        var host = await HostEditorAsync(mode);
         await SelectModeAsync(host, mode);
-        Field<ComboBox>(host, "Server").SelectedItem = "lab";
-        Field<TextBox>(host, "TunnelName").Text = "work";
         var port = Field<TextBox>(host, "TunnelPort");
         port.Text = "0";
         await WaitFor(() => !host.IsPrimaryButtonEnabled, "Zero tunnel port permitted.");
@@ -376,6 +412,40 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
         Require(result.Host && result.Tunnel == "lab/work" && result.LocalPort == (mode == "Port" ? 3000 : result.TunnelPort),
             "Wrong host name or local port.");
         Require(result.Kind == (mode switch { "App" => "host-app", "SSH" => "host-ssh", _ => null }), "Wrong host kind.");
+    }
+
+    private async Task<ContentDialog> HostEditorAsync(string mode)
+    {
+        if (mode == "Port")
+        {
+            var host = await OpenEditorAsync((Button)Root.FindName("NewHost"));
+            Field<ComboBox>(host, "Server").SelectedItem = "lab";
+            Field<TextBox>(host, "TunnelName").Text = "work";
+            return host;
+        }
+        Cloud.ScrollIntoView(FindTunnel("lab/work"));
+        var plus = PortButton("lab/work", null);
+        await WaitFor(() => plus.IsLoaded, "Missing add-port action on an already hosted tunnel.");
+        var prefilled = await OpenEditorAsync(plus);
+        Require(Equals(Field<ComboBox>(prefilled, "Server").SelectedItem, "lab") && Field<TextBox>(prefilled, "TunnelName").Text == "work",
+            "The inline plus lost the selected server or tunnel.");
+        return prefilled;
+    }
+
+    internal async Task CheckRemovalAsync()
+    {
+        while (Mappings.Items.Count > 2) await ChangeAsync(DisconnectButton(2));
+        var servers = await OpenEditorAsync((Button)Root.FindName("Servers"));
+        Button Remove(string alias) => Elements(servers).OfType<Button>().Single(b => Equals(b.Tag, alias));
+        Require(!Remove("demo").IsEnabled, "A server with local mappings can be removed.");
+        var remove = Remove("lab");
+        Invoke(new ButtonAutomationPeer(remove));
+        var flyout = (Flyout)remove.Flyout;
+        await WaitFor(() => flyout.IsOpen, "Removing a server did not ask for confirmation.");
+        var confirm = ((StackPanel)flyout.Content).Children.OfType<Button>().Single();
+        await ChangeAsync(confirm);
+        Require(Cloud.Items.Cast<ListViewItem>().All(row => ((TunnelSummary)row.Tag).Tunnel.StartsWith("demo/", StringComparison.Ordinal))
+            && Mappings.Items.Count == 2, "Removing a server left stale tunnels or affected another server.");
     }
 
     private static async Task SelectModeAsync(ContentDialog host, string mode)

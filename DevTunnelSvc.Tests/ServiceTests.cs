@@ -640,13 +640,19 @@ public sealed partial class ServiceTests : IAsyncDisposable
         Assert.AreEqual("lab/web", partial.Tunnels.Single().Tunnel);
         await service.ExecuteAsync(new("server-default", Server: "other"), relay.Token);
         var local = LocalStatus.Parse(await service.ExecuteAsync(new(LocalStatus.Command), relay.Token));
-        CollectionAssert.AreEqual(new LocalServerStatus[] { new("other", false), new("lab", true) }, local.Servers);
+        var address = relay.Origin.AbsoluteUri;
+        CollectionAssert.AreEqual(new LocalServerStatus[] { new("other", false, address), new("lab", true, address) }, local.Servers);
+        var stale = new Request("server-remove", Server: "lab") { RelayOrigin = "https://previous.invalid/" };
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(stale, relay.Token));
+        Assert.IsTrue(registered.Get("lab").Login.SignedIn);
         Assert.Contains("login --server other", (await List()).Error);
         var result = await Cli.CaptureAsync(["list", "--server", "lab"], service.ExecuteAsync);
         Assert.AreEqual(0, result.Code);
         Assert.Contains("lab/web", result.Output);
         Assert.IsEmpty(result.Error);
         Assert.Contains("signed in", await service.ExecuteAsync(new("status"), relay.Token));
+        await service.ExecuteAsync(stale with { RelayOrigin = address }, relay.Token);
+        Assert.AreEqual("other", registered.All.Single().Server.Name);
     });
 
     [TestMethod]

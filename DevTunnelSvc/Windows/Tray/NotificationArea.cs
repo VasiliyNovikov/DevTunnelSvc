@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using DevTunnelSvc.Updates;
+using Microsoft.UI.Dispatching;
 
 namespace DevTunnelSvc.Platform;
 
@@ -15,14 +16,20 @@ internal sealed partial class NotificationArea : IDisposable
     private readonly SynchronizationContext thread;
     private readonly Func<ShellIconData, string, string, bool> tryShowToast;
     private readonly CancellationToken shutdown;
+    private readonly DispatcherQueueTimer clickTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
+    private Point? pendingMenu;
     private readonly uint taskbarCreated = RegisterMessage("TaskbarCreated");
     private bool shown, disposed;
     internal uint CallbackMessage { get; } = RegisterMessage("DevTunnelSvc.NotificationArea");
     internal TrayFlyout Flyout { get; }
     internal event Action<Point>? MenuRequested;
+    internal event Action? ManageRequested;
 
     [LibraryImport("user32.dll")]
     private static partial int GetSystemMetrics(int index);
+
+    [LibraryImport("user32.dll")]
+    private static partial uint GetDoubleClickTime();
 
     [LibraryImport("user32.dll", EntryPoint = "RegisterWindowMessageW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial uint RegisterWindowMessage(string name);
@@ -42,6 +49,9 @@ internal sealed partial class NotificationArea : IDisposable
         this.tryShowToast = tryShowToast;
         shutdown = ct;
         thread = SynchronizationContext.Current ?? throw new InvalidOperationException("The tray requires a UI dispatcher.");
+        clickTimer.Interval = TimeSpan.FromMilliseconds(GetDoubleClickTime());
+        clickTimer.IsRepeating = false;
+        clickTimer.Tick += OnClickTimeout;
         procedure = ReceiveMessage;
         artwork = TrayWindowHost.LoadIcon(GetSystemMetrics(49)); // SM_CXSMICON
         try
@@ -79,10 +89,39 @@ internal sealed partial class NotificationArea : IDisposable
 
     private void HandleIconNotification(ushort notification, nuint position)
     {
-        const ushort rightButtonUp = 0x0205, contextMenu = 0x007B, select = 0x0400, keySelect = 0x0401;
+        const ushort doubleClick = 0x0203, rightButtonUp = 0x0205, contextMenu = 0x007B, select = 0x0400, keySelect = 0x0401;
+        if (notification == doubleClick) { Post(OpenManage); return; }
         if (notification is not (rightButtonUp or contextMenu or select or keySelect)) return;
         var point = new Point(unchecked((short)position), unchecked((short)(position >> 16)));
-        Post(() => MenuRequested?.Invoke(point));
+        Post(() => RequestMenu(point, defer: notification == select));
+    }
+
+    private void RequestMenu(Point point, bool defer)
+    {
+        if (defer)
+        {
+            if (clickTimer.IsRunning) return;
+            pendingMenu = point;
+            clickTimer.Start();
+            return;
+        }
+        clickTimer.Stop();
+        pendingMenu = null;
+        MenuRequested?.Invoke(point);
+    }
+
+    private void OpenManage()
+    {
+        // Explorer can send NIN_SELECT on both sides of WM_LBUTTONDBLCLK.
+        pendingMenu = null;
+        clickTimer.Start();
+        ManageRequested?.Invoke();
+    }
+
+    private void OnClickTimeout(DispatcherQueueTimer sender, object args)
+    {
+        if (IsActive && pendingMenu is { } point) MenuRequested?.Invoke(point);
+        pendingMenu = null;
     }
 
     private bool IsActive => !disposed && !shutdown.IsCancellationRequested;
@@ -108,6 +147,8 @@ internal sealed partial class NotificationArea : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        clickTimer.Stop();
+        clickTimer.Tick -= OnClickTimeout;
         if (shown) shell.Remove();
         try
         {

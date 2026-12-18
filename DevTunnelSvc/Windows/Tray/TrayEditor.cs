@@ -1,5 +1,4 @@
 using System.Globalization;
-using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using Microsoft.UI.Xaml;
@@ -35,8 +34,14 @@ internal sealed class TrayEditor
     internal async Task<Request?> PromptAsync(XamlRoot root, CancellationToken closed)
     {
         Dialog.XamlRoot = root;
-        if (await Dialog.ShowAsync() != ContentDialogResult.Primary || closed.IsCancellationRequested) return null;
-        return request ?? throw new InvalidOperationException("Missing tunnel action.");
+        await Dialog.ShowAsync();
+        return closed.IsCancellationRequested ? null : request;
+    }
+
+    internal void Complete(Request action)
+    {
+        request = action;
+        Dialog.Hide();
     }
 
     internal static TrayEditor Connect(string tunnel, int tunnelPort)
@@ -49,16 +54,6 @@ internal sealed class TrayEditor
         listener.TextChanging += (_, _) => form.Dialog.IsPrimaryButtonEnabled = ValidPort(listener);
         form.Dialog.Opened += (_, _) => listener.SelectAll();
         return form;
-    }
-
-    internal static TrayEditor AddServer(bool first)
-    {
-        var alias = new TextBox { Name = "Alias", Header = "Server name", PlaceholderText = first ? RelayServers.InitialAlias + " (optional)" : "work" };
-        var address = new TextBox { Name = "Origin", Header = "HTTPS address", PlaceholderText = "https://relay.example.net" };
-        return new("Add server", "Add and sign in", () => new("relay-add",
-            Server: first && string.IsNullOrWhiteSpace(alias.Text) ? null : TunnelKey.RequireName(alias.Text.Trim()))
-        { RelayOrigin = RelayServer.RequireOrigin(address.Text.Trim()).AbsoluteUri },
-            Hint("Only add a relay you trust. It will receive a GitHub access token after you approve sign-in."), alias, address);
     }
 
     internal static TrayEditor Create(string[] servers)

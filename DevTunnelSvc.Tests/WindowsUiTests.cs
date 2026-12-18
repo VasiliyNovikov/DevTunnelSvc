@@ -344,6 +344,30 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    public void ManageRestoresTheUsersLayoutAcrossInstancesAndFitsItToTheRemainingScreen()
+    {
+        var directory = Directory.CreateTempSubdirectory("devtunnel-window-");
+        try
+        {
+            var saved = new TrayLayout(-1860, 140, 1060, 820, true, 0.38);
+            new TrayLayoutFile(directory.FullName, Assert.Fail).Save(saved);
+            var loaded = new TrayLayoutFile(directory.FullName, Assert.Fail).Read();
+            Assert.IsNotNull(loaded);
+            Assert.AreEqual(saved, loaded);
+            var original = loaded.Fit(new(-1920, 0, 1920, 1080), new(0, 0, 1920, 1040));
+            Assert.AreEqual((-1860, 140, 1060, 820), (original.X, original.Y, original.Width, original.Height));
+            var adjusted = loaded.Fit(new(0, 0, 1024, 768), new(0, 48, 1024, 720));
+            Assert.AreEqual((0, 48, 1024, 720), (adjusted.X, adjusted.Y, adjusted.Width, adjusted.Height));
+            var log = new List<string>();
+            var settings = new TrayLayoutFile(directory.FullName, log.Add);
+            settings.Save(saved with { Split = 4 });
+            Assert.IsNull(settings.Read());
+            Assert.Contains("InvalidDataException", log.Single());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [TestMethod]
     public void TrayAppNeverUsesTheWorkersStartupDirectory()
     {
         const string path = @"C:\Demo Tools\sample.exe";

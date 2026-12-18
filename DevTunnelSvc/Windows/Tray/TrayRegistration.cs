@@ -9,10 +9,14 @@ internal delegate Task<bool> TraySubmit(TrayOperation? operation, string pending
 
 internal sealed class TrayRegistration(TrayLogin login, TextBlock activity, Button cancelLogin, TraySubmit apply)
 {
-    internal async Task AddAsync(Request request, LocalStatus local, CancellationToken closed)
+    internal Task ChangeAsync(Request request, LocalStatus local, CancellationToken closed) =>
+        request.Command == "server-remove" ? apply((send, _) => send(request), "Removing server...", reload: true, closed) :
+        AddAsync(request, local, closed);
+
+    private async Task AddAsync(Request request, LocalStatus local, CancellationToken closed)
     {
         var alias = request.Server ?? RelayServers.InitialAlias;
-        var retry = local.Servers.Contains(new LocalServerStatus(alias, SignedIn: false));
+        var retry = local.Servers.Contains(new LocalServerStatus(alias, SignedIn: false, request.RelayOrigin!));
         if (!retry && !await apply((send, _) => send(request), "Adding server...", reload: false, closed)) return;
         if (closed.IsCancellationRequested) return;
         await AuthorizeAsync(alias, request.RelayOrigin!, closed);
@@ -29,7 +33,7 @@ internal sealed class TrayRegistration(TrayLogin login, TextBlock activity, Butt
             var signedIn = await apply((send, ct) => SignInAsync(send, alias, origin, ct),
                 $"Signing in to {alias}...", reload: true, cancel.Token);
             if (!closed.IsCancellationRequested)
-                activity.Text = signedIn ? $"Signed in to {alias}." : $"To retry sign-in for {alias}, choose Add server and enter the same name and address.";
+                activity.Text = signedIn ? $"Signed in to {alias}." : $"To retry sign-in for {alias}, choose Servers and enter the same name and address.";
         }
         finally
         {

@@ -15,22 +15,28 @@ public sealed partial class TrayManageDialog : Window
     private readonly TrayRegistration registration;
     internal ContentDialog? Editor { get; private set; }
 
-    internal TrayManageDialog(TrayChange change, TrayLogin login, bool allowApps)
+    internal TrayManageDialog(TrayChange change, TrayLogin login, bool allowApps, TrayLayoutFile layout)
     {
         this.change = change;
         InitializeComponent();
         TrayWindowHost.Prepare(this, 960, 720, resizable: true);
+        new TrayPlacement(layout, CloudRow, LocalRow).Attach(this, Splitter);
         registration = new(login, Activity, CancelLogin, ApplyAsync);
         tables = new(Tunnels, Mappings, allowApps, EditAsync, mapping =>
             SendAsync(Request.RemoveMapping(mapping.Host, mapping.Name), "Disconnecting...", reload: mapping.Host));
-        AddServer.Click += async (_, _) => await EditAsync(TrayEditor.AddServer(first: !tables.Local.CanList));
+        var lifetime = new CancellationTokenSource();
+        closed = lifetime.Token;
+        Closed += (_, _) => { lifetime.Cancel(); Editor?.Hide(); lifetime.Dispose(); };
+        BindActions();
+    }
+
+    private void BindActions()
+    {
+        Servers.Click += async (_, _) => await EditAsync(TrayServers.Manage(tables.Local));
         CreateTunnel.Click += async (_, _) => await EditAsync(TrayEditor.Create(tables.Servers));
         NewHost.Click += async (_, _) => await tables.HostAsync(null);
         Reload.Click += async (_, _) => await ApplyAsync(null, "Refreshing...", reload: true, closed);
         Dismiss.Click += (_, _) => Close();
-        var lifetime = new CancellationTokenSource();
-        closed = lifetime.Token;
-        Closed += (_, _) => { lifetime.Cancel(); Editor?.Hide(); lifetime.Dispose(); };
         var key = new KeyboardAccelerator { Key = VirtualKey.Escape };
         key.Invoked += (_, e) => { e.Handled = true; if (Editor is not null) Editor.Hide(); else Close(); };
         ((FrameworkElement)Content).KeyboardAccelerators.Add(key);
@@ -40,7 +46,7 @@ public sealed partial class TrayManageDialog : Window
     {
         SetLocal(local);
         SetTunnels([], null);
-        CloudEmpty.Text = local.CanList ? "Loading tunnels..." : "Add a server to get started.";
+        CloudEmpty.Text = local.CanList ? "Loading tunnels..." : "Choose Servers to add a relay and get started.";
         Activity.Text = "";
         return new(SetTunnels, closed);
     }
@@ -66,7 +72,7 @@ public sealed partial class TrayManageDialog : Window
 
     private void UpdateActions()
     {
-        Tunnels.IsEnabled = Mappings.IsEnabled = Reload.IsEnabled = AddServer.IsEnabled = !Progress.IsActive;
+        Tunnels.IsEnabled = Mappings.IsEnabled = Reload.IsEnabled = Servers.IsEnabled = !Progress.IsActive;
         CreateTunnel.IsEnabled = NewHost.IsEnabled = !Progress.IsActive && tables.Servers.Length != 0;
     }
 
@@ -82,7 +88,7 @@ public sealed partial class TrayManageDialog : Window
 
     private Task SubmitAsync(Request request) => request.Command switch
     {
-        "relay-add" => registration.AddAsync(request, tables.Local, closed),
+        "relay-add" or "server-remove" => registration.ChangeAsync(request, tables.Local, closed),
         "relay-create" => CreateAsync(request),
         "connect" => SendAsync(request, "Connecting...", reload: false),
         _ => SendAsync(request, "Starting host...", reload: true)

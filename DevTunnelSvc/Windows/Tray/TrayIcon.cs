@@ -20,22 +20,23 @@ internal sealed class TrayIcon : IDisposable
         {
             requirePublished();
             return TrayMenu.StartWorker(ServiceLifetime.ApplicationExecutable(), Environment.ProcessId, tag, Process.Start);
-        }, ShellIconData.TryShowToast, WindowsPlatform.SignInFromTrayAsync, (icon, _, _) => icon.Show())
+        }, ShellIconData.TryShowToast, WindowsPlatform.SignInFromTrayAsync, InstanceLease.DefaultDirectory, (icon, _, _) => icon.Show())
     { }
 
     internal TrayIcon(ControlPipe pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
         string title, Func<string, Process> launchUpdate, Func<ShellIconData, string, string, bool> tryShowToast,
-        TrayLogin login, Action<NotificationArea, TrayMenu, TrayWindows> initialize)
+        TrayLogin login, string? layoutDirectory, Action<NotificationArea, TrayMenu, TrayWindows> initialize)
     {
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pump = TrayApplication.RunAsync(async () =>
         {
-            using var windows = new TrayWindows(login, allowApps: pipe is not ManagedPipe);
+            using var windows = new TrayWindows(title, login, allowApps: pipe is not ManagedPipe, new TrayLayoutFile(layoutDirectory, log));
             using var flyout = new TrayFlyout();
             using var icon = new NotificationArea(flyout, title, tryShowToast, shutdown.Token);
             using var actions = new TrayMenu(pipe, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, icon.NotifyUpToDate, log);
-            var popup = new TrayPopup(flyout, actions, shutdown.Token);
+            var popup = new TrayPopup(flyout, windows, actions, shutdown.Token);
             icon.MenuRequested += popup.Show;
+            icon.ManageRequested += popup.OpenManage;
             initialize(icon, actions, windows);
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var queue = DispatcherQueue.GetForCurrentThread();
@@ -70,6 +71,7 @@ internal sealed class TrayIcon : IDisposable
 internal sealed class TrayPopup
 {
     private readonly TrayFlyout flyout;
+    private readonly TrayWindows windows;
     private readonly TrayMenu actions;
     private readonly CancellationToken token;
     private readonly MenuFlyoutItem manage, update;
@@ -79,9 +81,10 @@ internal sealed class TrayPopup
     private bool autoEnabled;
     private long opening;
 
-    internal TrayPopup(TrayFlyout flyout, TrayMenu actions, CancellationToken token)
+    internal TrayPopup(TrayFlyout flyout, TrayWindows windows, TrayMenu actions, CancellationToken token)
     {
         this.flyout = flyout;
+        this.windows = windows;
         this.actions = actions;
         this.token = token;
         manage = Item("Manage", "M", new SymbolIcon(Symbol.Setting), () => actions.SelectAsync(TrayMenu.Command.Manage, token));
@@ -104,6 +107,13 @@ internal sealed class TrayPopup
         var item = new MenuFlyoutItem { Text = text, AccessKey = key, Icon = icon };
         item.Click += async (_, _) => await click();
         return item;
+    }
+
+    internal async void OpenManage()
+    {
+        flyout.Dismiss();
+        if (windows.Manage is { } active) TrayWindowHost.Present(active);
+        else await actions.SelectAsync(TrayMenu.Command.Manage, token);
     }
 
     internal void Show(Point point)
@@ -145,7 +155,7 @@ internal sealed class TrayPopup
     }
 }
 
-internal sealed class TrayWindows(TrayLogin login, bool allowApps) : IDisposable
+internal sealed class TrayWindows(string title, TrayLogin login, bool allowApps, TrayLayoutFile layout) : IDisposable
 {
     private readonly Dictionary<string, TrayDialog> notices = new(StringComparer.Ordinal);
     private TrayManageDialog? manage;
@@ -155,7 +165,7 @@ internal sealed class TrayWindows(TrayLogin login, bool allowApps) : IDisposable
     {
         if (manage is null)
         {
-            manage = new(change, login, allowApps);
+            manage = new(change, login, allowApps, layout) { Title = $"{title} Manage" };
             manage.Closed += (_, _) => manage = null;
         }
         var target = manage.Refresh(local);

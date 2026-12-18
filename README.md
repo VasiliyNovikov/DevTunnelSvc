@@ -321,17 +321,17 @@ Successful mappings are saved separately from credentials in the per-user `DevTu
 
 For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` prefix from `status` is optional.
 
-<img src="DevTunnelSvc/Windows/Assets/devtunnelsvc.png" width="32" height="32" alt="Teal tunnel and outbound arrow"> On Windows, right-click the tray icon and choose **Manage**. The two panels show the relay catalog and this computer's mappings together.
+<img src="DevTunnelSvc/Windows/Assets/devtunnelsvc.png" width="32" height="32" alt="Teal tunnel and outbound arrow"> On Windows, double-click the tray icon or right-click and choose **Manage**. Drag the divider between the two panels, or focus it and use the up and down arrows. The window remembers its size, position and panel split across restarts and updates.
 
-- **Add server** registers a trusted HTTPS relay and starts GitHub sign-in. The first server name is optional. If you cancel sign-in, enter the same name and address to retry.
-- **Create tunnel** reserves a name on a signed-in server. Leave the name blank to generate one. Choose **Host a port** on an empty tunnel to use it.
+- **Servers** lists registered relays. Add a trusted HTTPS address and sign in with GitHub. The first server name is optional. If you cancel sign-in, enter the same name and address to retry. Disconnect the server's local mappings before removing it. Removal forgets the registration and sign-in on this PC, not the tunnels on the relay.
+- **Create tunnel** reserves a name on a signed-in server. Leave the name blank to generate one. Use **+** beside any tunnel to host a port, including another port on a tunnel you already host.
 - **New host** publishes a **Port**, a fixed **App** or an **SSH** server on a new or existing tunnel. The local port defaults to the tunnel port. For an app, enter a full executable path or a name on `PATH`. Its working folder defaults to the executable's folder. [App](#forward-an-interactive-cli-app-over-ssh) and [SSH](#host-an-ssh-server-for-remote-commands) require the per-user service. Check `authorized_keys` first: SSH grants full shell and file access. Verify the fingerprint with `devtunnelsvc status`.
-- Under **Available tunnels**, click a published port, keep or change the **Local listen port** and choose **Connect**. Already mapped ports are disabled.
+- **Available tunnels** shows who is hosting each tunnel: **This PC**, **Remote** or **Offline**. Click a published port, keep or change the **Local listen port** and choose **Connect**. Already mapped ports are disabled.
 - Use the **×** on a local row to disconnect and forget just that host or client mapping, even if the relay list is unavailable. Closing **Manage** leaves mappings running.
 
 **About** shows the version. **Exit** stops the default sign-in service; in [Windows Service mode](#optional-windows-service), it closes only the tray.
 
-**Try the Windows UI without a service.** From a checkout with the .NET 11 SDK, run `dotnet eng\demo.cs`. It opens the real WinUI Manage window and adds a separate **DevTunnelSvc Demo** notification-area icon (look in the overflow if hidden). Try `8080` on `demo/atlas-web` with local port `5000`, disconnect either row, or host a new port on `demo/sandbox`. You can also add a sample server such as `https://relay.example.net` and create a tunnel. **Exit** removes only the demo icon. All data is in memory; no real sign-in, programs, listeners, tunnels, downloads, settings changes, or service restarts occur.
+**Try the Windows UI without a service.** From a checkout with the .NET 11 SDK, run `dotnet eng\demo.cs`. It opens the real WinUI Manage window and adds a separate **DevTunnelSvc Demo** notification-area icon (look in the overflow if hidden). Try `8080` on `demo/atlas-web` with local port `5000`, disconnect either row, or host another port with **+**. You can also add a sample server such as `https://relay.example.net` and create a tunnel. **Exit** removes only the demo icon. All server and tunnel data stays in memory; only window layout is saved in `demo-layout` beside the standalone demo. No real sign-in, app launches, listeners, tunnels, downloads or service restarts occur.
 
 Use `--scenario signed-out`, `offline`, `current`, or `update-error` to explore those states. `dotnet eng\demo.cs --capture manage.png` saves the sample window and its real tray menu (`manage.tray.png`) without capturing the desktop. The standalone demo is written separately under `artifacts\winui-demo\<rid>\standalone`.
 

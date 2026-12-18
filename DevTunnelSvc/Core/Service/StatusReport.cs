@@ -5,7 +5,7 @@ using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
 
-internal sealed record LocalServerStatus(string Name, bool SignedIn);
+internal sealed record LocalServerStatus(string Name, bool SignedIn, string Origin);
 
 internal sealed record LocalStatus(bool SignedIn, LocalMappingStatus[] Mappings, bool HasRelays = false)
 {

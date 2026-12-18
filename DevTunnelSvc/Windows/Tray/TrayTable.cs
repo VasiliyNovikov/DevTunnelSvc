@@ -37,6 +37,18 @@ internal sealed class TrayTable
         list.Visibility = list.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    internal static Button IconButton(string glyph, string label)
+    {
+        var button = new Button
+        {
+            Content = new FontIcon { Glyph = glyph, FontSize = 14 },
+            Style = (Style)Application.Current.Resources["SubtleButtonStyle"]
+        };
+        AutomationProperties.SetName(button, label);
+        ToolTipService.SetToolTip(button, label);
+        return button;
+    }
+
     private Grid Row(IEnumerable<string> cells, bool header)
     {
         var grid = new Grid { ColumnSpacing = 8 };
