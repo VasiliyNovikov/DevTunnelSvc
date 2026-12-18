@@ -211,6 +211,8 @@ public sealed partial class ServiceTests : IAsyncDisposable
                 var result = await Cli.CaptureAsync(["host", "--target-ip", "2001:db8::5", "web:80"], pipe.SendAsync);
                 Assert.AreEqual(0, result.Code, result.Error);
                 Assert.Contains(route, result.Output);
+                var tray = await TrayStatusReader.ReadLocalAsync(pipe.Name, pipe.Token);
+                Assert.AreEqual("[2001:db8::5]:80", tray.Mappings.Single().LocalEndpoint);
             }
             finally { await pipe.StopAsync(server); }
         }
@@ -218,11 +220,12 @@ public sealed partial class ServiceTests : IAsyncDisposable
         var saved = ReadMappingsV2(Path.Combine(stateDirectory.FullName, "mappings.json"))[0];
         Assert.AreEqual("host-ip", saved.GetProperty("kind").GetString());
         Assert.AreEqual("2001:db8::5", saved.GetProperty("targetIp").GetString());
-        await using var restored = CreateService(backend);
-        var ct = CancellationToken.None;
-        Assert.Contains(route, await restored.ExecuteAsync(new("status"), ct));
-        var tray = LocalStatus.Parse(await restored.ExecuteAsync(new(LocalStatus.Command), ct));
-        Assert.AreEqual("[2001:db8::5]:80", tray.Mappings.Single().LocalEndpoint);
+        await using var fresh = new TestBackend(Registry, http);
+        var ready = NextEvent("Restored host mapping.");
+        await using var restored = CreateService(fresh);
+        await ready.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.AreEqual(new IPEndPoint(IPAddress.Parse("2001:db8::5"), 80), fresh.Sessions.Single().Map.HostTarget);
+        Assert.Contains(route, await restored.ExecuteAsync(new("status"), CancellationToken.None));
         Assert.Contains("already exists", (await Cli.CaptureAsync(["host", "web:80"], restored.ExecuteAsync)).Error);
         Assert.AreEqual(0, (await Cli.CaptureAsync(["unhost", "web:80"], restored.ExecuteAsync)).Code);
         Assert.IsEmpty(mappings.Read());
