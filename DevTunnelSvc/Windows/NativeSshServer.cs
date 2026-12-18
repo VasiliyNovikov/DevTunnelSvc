@@ -21,11 +21,15 @@ internal sealed class NativeSshServer : SshPrograms
         HostedApp Program(string path, params string[] args) => new(path, args, elevated ? Path.GetDirectoryName(path)! : home);
         var system = Environment.SystemDirectory;
         var sftp = Path.Combine(system, "OpenSSH", "sftp-server.exe");
-        string[] arguments = LoadProfile ? ["-NoLogo"] : ["-NoLogo", "-NoProfile"];
-        if (elevated) arguments = [.. arguments, "-NoExit", "-Command", EnterHome];
-        Shell = Program(PowerShell(), arguments);
+        Shell = Program(PowerShell(), ShellArguments());
         Interpreter = Program(LoadProfile ? Shell.Executable : Path.Combine(system, "cmd.exe"));
         if (File.Exists(sftp)) Sftp = Program(sftp, "-d", home);
+    }
+
+    private string[] ShellArguments()
+    {
+        string[] arguments = LoadProfile ? ["-NoLogo"] : ["-NoLogo", "-NoProfile"];
+        return elevated ? [.. arguments, "-NoExit", "-Command", EnterHome] : arguments;
     }
 
     private static string PowerShell()
