@@ -98,6 +98,35 @@ public sealed partial class RelayTests
     }
 
     [TestMethod]
+    public async Task UnavailableTargetSocketFamilyDoesNotDisconnectOtherPorts()
+    {
+        await using var relay = await LoopbackRelay.StartAsync();
+        var owner = await relay.MachineAsync();
+        var ct = relay.Token;
+        using var app = new TcpListener(IPAddress.Loopback, 0);
+        app.Start();
+        var working = Client(relay);
+        var unsupported = Client(relay, 80);
+        var failure = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transport = new RelayTransport(owner.Server, owner.Login, relay.Transport, message => failure.TrySetResult(message));
+        await using var host = await RelayHost.ConnectAsync(transport, [Host(app, working.TunnelPort)], ct);
+        await host.AddRouteAsync(unsupported.TunnelPort, new UnavailableTarget(), ct);
+        var client = await relay.MachineAsync();
+        await using var live = await client.OpenAsync(working, ct);
+        await using var broken = await client.OpenAsync(unsupported, ct);
+        using var call = await CallAsync(unsupported, ct);
+        Assert.Contains("SocketException", await failure.Task.WaitAsync(ct));
+        Assert.IsFalse(host.Disconnected);
+        await VerifyAsync(app, working, ct);
+    }
+
+    // Simulate a kernel without IPv6 support without changing the test machine's networking.
+    private sealed class UnavailableTarget() : IPEndPoint(IPAddress.IPv6Loopback, 0)
+    {
+        public override AddressFamily AddressFamily => throw new SocketException((int)SocketError.AddressFamilyNotSupported);
+    }
+
+    [TestMethod]
     public async Task RejectedPublicationPreservesOtherPortsButAnUnknownOutcomeRetiresTheLease()
     {
         var map = Mapping.Create(true, Tunnel, 8080, 3000);

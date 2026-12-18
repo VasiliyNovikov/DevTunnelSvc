@@ -246,7 +246,7 @@ internal sealed class Commands(TextReader input, TextWriter output, TextWriter e
             var target = host && r.GetValue(targetIp) is { } ip ? Mapping.ParseTargetIp(ip) : null;
             var map = await ResolveMappingAsync(host, r.GetRequiredValue(mapping), ct);
             return await send(new(target is null ? name : Mapping.HostWithIp, Control.TunnelId(map.Tunnel), map.TunnelPort, map.LocalPort)
-                { TargetIp = target?.ToString() }, ct);
+            { TargetIp = target?.ToString() }, ct);
         });
         command.Arguments.Add(mapping);
         if (host) command.Options.Add(targetIp);

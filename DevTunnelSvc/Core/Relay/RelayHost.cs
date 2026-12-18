@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Sockets;
 using System.Net.WebSockets;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Tunnels;
@@ -37,7 +36,7 @@ internal sealed class RelayHost : IAsyncDisposable
             var lease = await RelayWire.ReadNoticeAsync(socket, deadline.Token);
             if (lease.Port != 0) throw new InvalidDataException("Missing relay host lease.");
             host = new(transport, socket, lease.Id);
-            foreach (var map in maps) await host.AddRouteAsync(map, ct);
+            foreach (var map in maps) await host.AddRouteAsync(map.TunnelPort, map.HostTarget, ct);
             return host;
         }
         catch
@@ -59,24 +58,24 @@ internal sealed class RelayHost : IAsyncDisposable
         {
             var notice = await RelayWire.ReadNoticeAsync(control, ct);
             if (routes.TryGetValue(notice.Port, out var route))
-                route.Streams.Open(new TcpClient(route.Target.AddressFamily), $"{RelayApi.Root}/streams/{notice.Id:D}", route.Target);
+                route.Streams.Open(route.Target, $"{RelayApi.Root}/streams/{notice.Id:D}");
         }
     }
 
     private string PortPath(int port) => FormattableString.Invariant($"{hostPath}/ports/{port}");
 
-    public async Task AddRouteAsync(Mapping map, CancellationToken ct)
+    public async Task AddRouteAsync(int tunnelPort, IPEndPoint target, CancellationToken ct)
     {
         if (routes.Count >= RelayApi.PortLimit) throw new InvalidOperationException("Relay tunnel port limit reached.");
         var streams = new RelayStreams(relay, closing.Token);
-        if (!routes.TryAdd(map.TunnelPort, (map.HostTarget, streams)))
+        if (!routes.TryAdd(tunnelPort, (target, streams)))
         {
             await streams.DisposeAsync();
             throw new InvalidOperationException("Tunnel port already hosted.");
         }
         try
         {
-            await relay.ChangeAsync(HttpMethod.Put, PortPath(map.TunnelPort), ct);
+            await relay.ChangeAsync(HttpMethod.Put, PortPath(tunnelPort), ct);
             if (Disconnected) throw new IOException("Relay host disconnected while publishing a port.");
         }
         catch (Exception error)
@@ -84,7 +83,7 @@ internal sealed class RelayHost : IAsyncDisposable
             // An explicit rejection leaves other ports intact. A lost reply can leave an orphaned route.
             if (error is not RelayRequestException { StatusCode: HttpStatusCode.TooManyRequests or HttpStatusCode.BadRequest })
                 await closing.CancelAsync();
-            routes.TryRemove(map.TunnelPort, out _);
+            routes.TryRemove(tunnelPort, out _);
             await streams.DisposeAsync();
             throw;
         }

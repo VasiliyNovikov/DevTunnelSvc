@@ -17,7 +17,7 @@ internal sealed class HostedTunnel(RelayTransport relay) : IAsyncDisposable
         try
         {
             if (host is { Disconnected: false } live)
-                await live.AddRouteAsync(map, ct);
+                await live.AddRouteAsync(map.TunnelPort, map.HostTarget, ct);
             else await ReconnectAsync([.. routes.Values, map], ct);
             routes.Add(map.TunnelPort, map);
             return new Route(this, map.TunnelPort);

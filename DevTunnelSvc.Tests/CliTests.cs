@@ -278,6 +278,18 @@ public sealed class CliTests
         AssertSendsAsync([command, mapping], new(command, "relay/lab/blue-tunnel", 8422, localPort));
 
     [TestMethod]
+    public async Task ForwardingHelpDistinguishesTheHostTargetFromTheClientListener()
+    {
+        var host = await Cli.CaptureAsync(["host", "--help"]);
+        Assert.Contains("TARGET_PORT", host.Output);
+        Assert.Contains("--target-ip", host.Output);
+        Assert.Contains("127.0.0.1", host.Output);
+        var connect = await Cli.CaptureAsync(["connect", "--help"]);
+        Assert.Contains("LISTEN_PORT", connect.Output);
+        Assert.DoesNotContain("--target-ip", connect.Output);
+    }
+
+    [TestMethod]
     public Task ExplicitTargetUsesACommandThatLoopbackOnlyServicesWillReject() =>
         AssertSendsAsync(["host", "lab/web:8080:80", "--target-ip=::ffff:192.0.2.1"],
             new("host-ip", "relay/lab/web", 8080, 80) { TargetIp = "192.0.2.1" });

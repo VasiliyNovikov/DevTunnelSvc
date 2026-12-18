@@ -10,39 +10,42 @@ internal sealed class RelayStreams(RelayTransport relay, CancellationToken disco
     private readonly CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(disconnected);
     private readonly List<Task> active = [];
 
-    internal void Open(TcpClient tcp, string path, IPEndPoint? target = null)
+    internal void Open(TcpClient accepted, string path) => Start(path, accepted, target: null);
+    internal void Open(IPEndPoint target, string path) => Start(path, accepted: null, target);
+
+    private void Start(string path, TcpClient? accepted, IPEndPoint? target)
     {
         lock (active)
         {
             active.RemoveAll(task => task.IsCompleted);
             if (lifetime.IsCancellationRequested || active.Count >= RelayApi.StreamLimit)
             {
-                tcp.Dispose();
+                accepted?.Dispose();
                 return;
             }
-            active.Add(ForwardAsync(tcp, path, target, lifetime.Token));
+            active.Add(ForwardAsync(path, accepted, target, lifetime.Token));
         }
     }
 
-    private async Task ForwardAsync(TcpClient tcp, string path, IPEndPoint? target, CancellationToken ct)
+    private async Task ForwardAsync(string path, TcpClient? tcp, IPEndPoint? target, CancellationToken ct)
     {
-        using (tcp)
+        try
         {
-            try
+            using var socket = await relay.OpenAsync(path, ct);
+            if (tcp is null)
             {
-                using var socket = await relay.OpenAsync(path, ct);
-                if (target is not null)
-                {
-                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    deadline.CancelAfter(RelayApi.HandshakeTimeout);
-                    await tcp.ConnectAsync(target, deadline.Token);
-                }
-                tcp.NoDelay = true;
-                await RelayWire.BridgeAsync(tcp, socket, ct);
+                // An unavailable address family must fail this stream, not the shared host lease.
+                tcp = new TcpClient(target!.AddressFamily);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                deadline.CancelAfter(RelayApi.HandshakeTimeout);
+                await tcp.ConnectAsync(target, deadline.Token);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-            catch (Exception ex) when (RelayTransport.IsConnectionError(ex)) { relay.Report(ex); }
+            tcp.NoDelay = true;
+            await RelayWire.BridgeAsync(tcp, socket, ct);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (RelayTransport.IsConnectionError(ex)) { relay.Report(ex); }
+        finally { tcp?.Dispose(); }
     }
 
     public async ValueTask DisposeAsync()
