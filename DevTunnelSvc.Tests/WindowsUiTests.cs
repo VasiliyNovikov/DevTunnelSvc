@@ -369,6 +369,18 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    [DataRow(1.25, 1004, 18, 47)]
+    [DataRow(1.5, 1205, 22, 56)]
+    [DataRow(1.75, 923, 24, 64)]
+    public void RestoringFractionalScaleDoesNotShrinkTheFrame(double scale, int width, int border, int caption)
+    {
+        var client = TrayFrame.ClientSize(new(width, 963), new(border, caption), scale);
+        // Win32's resize request uses whole client pixels, then adds the decorations.
+        Assert.AreEqual(width, (int)(client.Width * scale) + border);
+        Assert.AreEqual(963, (int)(client.Height * scale) + caption);
+    }
+
+    [TestMethod]
     public void TrayAppNeverUsesTheWorkersStartupDirectory()
     {
         const string path = @"C:\Demo Tools\sample.exe";

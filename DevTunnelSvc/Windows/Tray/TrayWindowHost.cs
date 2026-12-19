@@ -26,7 +26,7 @@ internal static partial class TrayWindowHost
         window.CanResize = window.CanMaximize = resizable;
         window.CanMinimize = window.ShowInTaskbar = false;
         var area = window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary;
-        var max = area is null ? new Avalonia.Size(width, height) : ClientArea(window, area.WorkingArea.Size, area.Scaling);
+        var max = area is null ? new Avalonia.Size(width, height) : TrayFrame.ClientArea(window, area.WorkingArea.Size, area.Scaling);
         window.Width = Math.Min(width, max.Width);
         window.Height = Math.Min(height, max.Height);
         window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -41,17 +41,6 @@ internal static partial class TrayWindowHost
         bytes.Position = 0;
         window.Icon = new WindowIcon(bytes);
         FollowCaptionTheme(window);
-    }
-
-    internal static Avalonia.Size FrameSize(Window window) => window.FrameSize
-        ?? throw new InvalidOperationException("The desktop window has no frame.");
-
-    internal static Avalonia.Size ClientArea(Window window, PixelSize bounds, double scaling)
-    {
-        // Windows positions and saved bounds include the frame. Avalonia's Width and
-        // Height describe only the client area, in device-independent units.
-        var chrome = PixelSize.FromSize(FrameSize(window) - window.ClientSize, scaling);
-        return new PixelSize(Math.Max(1, bounds.Width - chrome.Width), Math.Max(1, bounds.Height - chrome.Height)).ToSize(scaling);
     }
 
     private static void FollowCaptionTheme(Window window)

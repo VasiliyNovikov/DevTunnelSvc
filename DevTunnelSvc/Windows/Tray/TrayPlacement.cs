@@ -40,9 +40,9 @@ internal sealed class TrayPlacement(TrayLayoutFile file, Window window)
     private void RememberBounds(object? sender, EventArgs e)
     {
         if (window.WindowState != WindowState.Normal || !window.IsVisible) return;
-        var size = PixelSize.FromSize(TrayWindowHost.FrameSize(window), window.RenderScaling);
-        if (size is { Width: > 0, Height: > 0 })
-            normal = new(window.Position.X, window.Position.Y, size.Width, size.Height, Maximized: false, Split: InitialSplit);
+        var bounds = TrayFrame.Bounds(window);
+        if (bounds is { Width: > 0, Height: > 0 })
+            normal = new(bounds.X, bounds.Y, bounds.Width, bounds.Height, Maximized: false, Split: InitialSplit);
     }
 
     private void Restore(TrayLayout saved)
@@ -54,7 +54,7 @@ internal sealed class TrayPlacement(TrayLayoutFile file, Window window)
         var fitted = saved.Fit(display, new(area.X - display.X, area.Y - display.Y, area.Width, area.Height));
         window.WindowStartupLocation = WindowStartupLocation.Manual;
         window.Position = fitted.Position;
-        var client = TrayWindowHost.ClientArea(window, fitted.Size, screen.Scaling);
+        var client = TrayFrame.ClientArea(window, fitted.Size, screen.Scaling);
         window.Width = client.Width;
         window.Height = client.Height;
         if (saved.Maximized) window.WindowState = WindowState.Maximized;

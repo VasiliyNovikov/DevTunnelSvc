@@ -405,8 +405,7 @@ internal static class DemoPlacement
             if (restore) layout.Save(new(area.X, area.Y, area.Width, area.Height, Maximized: false, Split: 0.5));
             new TrayPlacement(layout, window).Attach();
             window.Show();
-            var size = PixelSize.FromSize(window.FrameSize!.Value, window.RenderScaling);
-            var frame = new PixelRect(window.Position, size);
+            var frame = TrayFrame.Bounds(window);
             Require(area.Contains(frame), $"Manage frame {frame} exceeds {area} (restored: {restore}).");
         }
         finally { window.Close(); }

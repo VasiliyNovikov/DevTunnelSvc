@@ -11,12 +11,6 @@ using Bitmap = System.Drawing.Bitmap;
 internal static partial class DemoCapture
 {
     [LibraryImport("user32.dll", SetLastError = true)]
-    private static partial int GetWindowRect(nint window, out NativeRect bounds);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct NativeRect { public int Left, Top, Right, Bottom; }
-
-    [LibraryImport("user32.dll", SetLastError = true)]
     private static partial int PrintWindow(nint window, nint dc, uint flags);
 
     [LibraryImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
@@ -27,8 +21,8 @@ internal static partial class DemoCapture
         // Include this window's real DWM caption; never copy pixels from the desktop.
         await SettleAsync();
         var hwnd = TrayWindowHost.Handle(window);
-        if (GetWindowRect(hwnd, out var rect) == 0) throw new Win32Exception();
-        using var bitmap = new Bitmap(rect.Right - rect.Left, rect.Bottom - rect.Top, PixelFormat.Format32bppRgb);
+        var rect = TrayFrame.Bounds(window);
+        using var bitmap = new Bitmap(rect.Width, rect.Height, PixelFormat.Format32bppRgb);
         using (var graphics = Graphics.FromImage(bitmap))
         {
             var dc = graphics.GetHdc();
