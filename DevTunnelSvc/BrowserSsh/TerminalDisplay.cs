@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices.JavaScript;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Avalonia;
@@ -13,6 +14,7 @@ internal sealed partial class TerminalDisplay
 {
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Image display;
+    private bool fontsRequested;
     private TerminalFont font = new(1);
     internal Grid Root { get; } = Ui.Load<Grid>("TerminalView");
     internal Task Ready => ready.Task;
@@ -41,11 +43,15 @@ internal sealed partial class TerminalDisplay
         ready.TrySetResult();
     }
 
-    private void Paint(string json)
+    private async void Paint(string json)
     {
         var runs = JsonSerializer.Deserialize(json, ScreenJson.Default.TerminalRunArray)
             ?? throw new InvalidDataException("Missing terminal frame.");
         display.Source = new TerminalImage(Root.Bounds.Size, font, runs);
+        if (fontsRequested || !runs.Any(TerminalFont.MissingGlyph)) return;
+        fontsRequested = true;
+        await TerminalFallbacks.LoadAsync();
+        display.InvalidateVisual();
     }
 }
 
@@ -79,6 +85,14 @@ internal sealed class TerminalFont
         if (style.HasFlag(TerminalStyle.Bold)) result.SetFontWeight(FontWeight.Bold);
         if (style.HasFlag(TerminalStyle.Italic)) result.SetFontStyle(FontStyle.Italic);
         return result;
+    }
+
+    internal static bool MissingGlyph(TerminalRun run)
+    {
+        if (Ascii.IsValid(run.Text)) return false;
+        foreach (var rune in run.Text.EnumerateRunes())
+            if (!Face.GlyphTypeface.CharacterToGlyphMap.TryGetGlyph(rune.Value, out _)) return true;
+        return false;
     }
 }
 

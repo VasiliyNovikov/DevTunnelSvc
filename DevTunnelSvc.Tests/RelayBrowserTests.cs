@@ -249,6 +249,7 @@ public sealed partial class RelayTests
                     await page.WaitForFunctionAsync("() => window.received.includes('1\\thosted')");
                 }
                 await CheckAlternateScreenAsync(page);
+                await CheckWideGlyphsAsync(page);
                 Assert.AreEqual(fingerprint, relay.Profiles.Read(42).Fingerprint("web", map.TunnelPort));
                 Assert.AreEqual(1, vault.Signatures);
             });
@@ -335,6 +336,38 @@ public sealed partial class RelayTests
             }
             """);
         Assert.AreEqual("\x1b[A\x1bOB", sent);
+    }
+
+    private static async Task CheckWideGlyphsAsync(IPage page)
+    {
+        // Render four two-cell glyphs. Missing-glyph boxes would be identical even
+        // though the SSH byte stream and the VT backing store contain the right text.
+        await page.EvaluateAsync("""
+            () => window.relayTerminal.write(new TextEncoder().encode(
+                '\x1b[2J\x1b[H\x1b[?25l\u6f22\u5b57\u{1f680}\u{1f642}'))
+            """);
+        var surface = page.Locator("#terminal canvas.avalonia-canvas");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        while (!deadline.IsCancellationRequested)
+        {
+            var frame = await surface.ScreenshotAsync();
+            var distinct = await page.EvaluateAsync<bool>("""
+                async png => {
+                    const image = new Image();
+                    image.src = 'data:image/png;base64,' + png;
+                    await image.decode();
+                    const w = 2 * Math.round(image.width / window.relayTerminal.cols);
+                    const h = Math.round(image.height / window.relayTerminal.rows);
+                    const context = document.createElement('canvas').getContext('2d');
+                    context.drawImage(image, 0, 0);
+                    const glyphs = [0, 1, 2, 3].map(i => context.getImageData(i * w, 0, w, h).data.filter((_, n) => n % 4 === 0));
+                    const changed = i => glyphs[i].some((pixel, n) => pixel !== glyphs[i + 1][n]);
+                    return changed(0) && changed(2) && glyphs.every(glyph => glyph.some(pixel => pixel > 64));
+                }
+                """, Convert.ToBase64String(frame));
+            if (distinct) return;
+        }
+        Assert.Fail("The terminal did not draw distinct CJK and emoji glyphs.");
     }
 
     private static async Task OpenSshAsync(IPage page, Uri origin, int port, string username, Func<string, bool> trust)

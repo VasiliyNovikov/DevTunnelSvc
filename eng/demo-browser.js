@@ -48,7 +48,8 @@ async function terminal() {
     const { createScreen } = await import('/viewer/screen.js');
     const screen = await createScreen();
     window.addEventListener('pagehide', () => screen.dispose(), { once: true });
-    await run('terminal', { attach: screen.attach, fit: screen.fit });
+    const fonts = Promise.withResolvers();
+    await run('terminal', { attach: screen.attach, fit: screen.fit, fontsLoaded: fonts.resolve });
     enableZoom(screen.zoom);
     const write = text => screen.write(new TextEncoder().encode(text));
     const prompt = '\x1b[38;5;80mdemo@lab-tools\x1b[0m:\x1b[94m~\x1b[0m$ ';
@@ -75,7 +76,9 @@ async function terminal() {
             write(text);
         }
     }, () => {});
-    write(`\x1b[1;96mDevTunnelSvc  /  Ghostty terminal\x1b[0m\r\n${usage}\r\n\r\n${prompt}status\r\n${reply('status')}\r\n\r\n${prompt}`);
+    write(`\x1b[1;96mDevTunnelSvc  /  Ghostty terminal\x1b[0m\r\n${usage}\r\n\r\n${prompt}status\r\n${reply('status')}\r\n`);
+    write(`\r\nWide characters: \u6f22\u5b57 \u{1f680}\u{1f642}\r\n\r\n${prompt}`);
+    if (!await fonts.promise) throw new Error('The demo could not load the terminal fonts.');
     report('Simulated SSH | No remote shell');
 }
 
@@ -104,7 +107,7 @@ async function preview() {
 
 if (port) {
     document.body.classList.add('viewer');
-    for (const id of ['home', 'zoom', 'fullscreen']) document.getElementById(id).hidden = false;
+    for (const id of ['home', 'zoom', 'fullscreen', 'licenses']) document.getElementById(id).hidden = false;
 }
 try {
     if (!port) await workspace();

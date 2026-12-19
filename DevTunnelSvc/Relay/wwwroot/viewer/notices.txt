@@ -19,6 +19,11 @@ JetBrains Mono NL - SIL Open Font License 1.1
 License: /vendor/JetBrainsMono-OFL.txt
 Source: https://github.com/JetBrains/JetBrainsMono/tree/v2.304
 
+Noto Sans CJK SC and Noto Emoji - SIL Open Font License 1.1
+Licenses: /vendor/ghostty-0.4.0/cjk-f8d1575.txt and /vendor/ghostty-0.4.0/emoji-b979dba.txt
+Sources: https://github.com/notofonts/noto-cjk/tree/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans
+         https://github.com/google/fonts/tree/b979dba422e445492b0eb9951ac52ee0b4d648c3/ofl/notoemoji
+
 Browser SSH client: .NET and Microsoft.DevTunnels.Ssh (Copyright (c) Microsoft Corporation) - MIT
 License: /vendor/ui/LICENSE.TXT
 Third-party notices: /vendor/ui/THIRD-PARTY-NOTICES.TXT

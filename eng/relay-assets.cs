@@ -35,6 +35,7 @@ if (args.Contains("--terminal"))
     var notice = await VerifiedAsync(fonts + "OFL.txt", "30F0C136E3C88E422D0791ACD97238870F9054A9729BC34CF2FF0D4ED8CAC4AD");
     File.Copy(notice, Path.Combine(output, "JetBrainsMono-OFL.txt"), overwrite: true);
     var ghostty = Directory.CreateDirectory(Path.Combine(output, "ghostty-0.4.0")).FullName;
+    await AddFallbackFontsAsync(ghostty);
     var npm = Environment.GetEnvironmentVariable("NPM_CONFIG_REGISTRY") ?? "https://registry.npmjs.org";
     var archive = await VerifiedAsync(npm.TrimEnd('/') + "/ghostty-web/-/ghostty-web-0.4.0.tgz",
         "90BF473B6C7F43AB5E52EE98D8295E04FB1C6B07B928E9795489DF1E8CB8802E");
@@ -45,6 +46,20 @@ var exitCode = BuildWorkspace();
 if (exitCode != 0) return exitCode;
 Console.WriteLine($"Prepared browser assets in {output}.");
 return 0;
+
+async Task AddFallbackFontsAsync(string folder)
+{
+    const string cjk = "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/";
+    const string emoji = "https://raw.githubusercontent.com/google/fonts/b979dba422e445492b0eb9951ac52ee0b4d648c3/ofl/notoemoji/";
+    async Task Add(string url, string hash, string file) =>
+        File.Copy(await VerifiedAsync(url, hash), Path.Combine(folder, file), overwrite: true);
+    await Add(cjk + "OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
+        "2C76254F6FC379FDDFCE0A7E84FB5385BB135D3E399294F6EEB6680D0365B74B", "cjk-f8d1575.otf");
+    await Add(cjk + "LICENSE", "6A73F9541C2DE74158C0E7CF6B0A58EF774F5A780BF191F2D7EC9CC53EFE2BF2", "cjk-f8d1575.txt");
+    await Add(emoji + "NotoEmoji%5Bwght%5D.ttf",
+        "DE6C18832938AFC99CAF132B39D6A30A19BAC7F2E812E28DB2535B4608D27551", "emoji-b979dba.ttf");
+    await Add(emoji + "OFL.txt", "500BB1CCF43DF7BBB522112F9133A52B16E1C35E809632F5D8609B179152DE5B", "emoji-b979dba.txt");
+}
 
 async Task<string> VerifiedAsync(string url, string expected)
 {

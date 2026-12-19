@@ -40,6 +40,7 @@ async function run() {
             write: screen.write,
             attach: screen.attach,
             fit: screen.fit,
+            fontsLoaded(ok) { if (!ok && !failed) report('Additional character fonts unavailable.', true); },
             rows: () => screen.rows,
             cols: () => screen.cols
         });

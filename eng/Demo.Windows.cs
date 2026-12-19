@@ -51,7 +51,7 @@ internal sealed class DemoState(string scenario)
             var queries = await MenuQueriesAsync(firstReply, local.Releases, lifetime.Token);
             using var tray = new DevTunnelSvc.Platform.TrayIcon(pipe, Console.WriteLine, queries, stopped.SetResult,
                 "DevTunnelSvc Demo", StartUpdate, ShellIconData.TryShowToast, (_, _) => Task.FromResult(new DevTunnelSvc.Auth.GitHubCredential("demo-only")),
-                link => CreateViewer(link, args), LayoutDirectory(args), (icon, actions, windows) =>
+                new DemoViewer(args).Create, LayoutDirectory(args), (icon, actions, windows) =>
                 {
                     if (args is not ["--test"]) icon.Show();
                     Dispatcher.UIThread.Post(async () =>
@@ -221,9 +221,9 @@ internal static class DemoUpdate
 
 }
 
-internal static class DemoUI
+internal sealed class DemoViewer(string[] args)
 {
-    internal static Window CreateViewer(Uri link, string[] args)
+    internal Window Create(Uri link, Action<Window> show)
     {
         if (args is ["--test"])
         {
@@ -236,11 +236,23 @@ internal static class DemoUI
             var page = new Uri(new Uri(origin), link.PathAndQuery);
             var session = args.Length == 6 ? args[3] : Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var profile = Path.Combine(AppContext.BaseDirectory, "demo-viewer", session);
-            return TrayViewer.Create(page, profile);
+            return new TrayViewer(page, profile, show).CreateWindow(page);
         }
         return new TrayDialog(new("DevTunnelSvc Demo", "Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.")).Window;
     }
 
+    internal static async Task CheckLicensesAsync(Window window, TrayWindows windows)
+    {
+        var web = (NativeWebView)window.GetControl<ContentControl>("Page").Content!;
+        await web.InvokeScript("document.querySelector('#licenses').click()");
+        await WaitFor(() => windows.Viewers.Count == 2, "Licenses did not open in a separate viewer window.");
+        windows.Viewers.Single(w => w != window).Close();
+        Require(await web.InvokeScript("document.body.hasAttribute('data-ready')") == "true", "Licenses replaced the live viewer.");
+    }
+}
+
+internal static class DemoUI
+{
     internal static async Task OpenAsync(string[] args, TrayMenu menu, TrayWindows windows, NotificationArea icon, TaskCompletionSource? firstReply, CancellationToken ct)
     {
         if (firstReply is not null) await OpenFromTrayMenu(menu, windows, icon, firstReply);
@@ -424,6 +436,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
         try
         {
             await DemoCapture.SaveViewerAsync(window, Path.ChangeExtension(path, viewer + ".png"));
+            await DemoViewer.CheckLicensesAsync(window, windows);
             view.Window.Close();
             Require(window.IsVisible, "Closing Manage ended the active viewer.");
             Require(window.ShowInTaskbar && window.CanMinimize, "The independent viewer is not reachable from the taskbar.");

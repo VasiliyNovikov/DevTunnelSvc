@@ -13,10 +13,9 @@ internal static class BrowserApp
 {
     private static async Task Main(string[] args)
     {
-        await Ui.Build().StartBrowserAppAsync("app");
-        var lifetime = Application.Current?.ApplicationLifetime as ISingleViewApplicationLifetime
-            ?? throw new InvalidOperationException("Missing browser UI lifetime.");
-        switch (args.Single())
+        var surface = args.Single();
+        var lifetime = await StartAsync(surface);
+        switch (surface)
         {
             case "catalog":
                 lifetime.MainView = BrowserCatalog.Create().Root;
@@ -31,6 +30,15 @@ internal static class BrowserApp
                 break;
             default: throw new ArgumentException("Unknown browser surface.");
         }
+    }
+
+    private static async Task<ISingleViewApplicationLifetime> StartAsync(string surface)
+    {
+        var builder = Ui.Build();
+        if (surface == "terminal") builder.With(TerminalFallbacks.Options);
+        await builder.StartBrowserAppAsync("app");
+        return Application.Current?.ApplicationLifetime as ISingleViewApplicationLifetime
+            ?? throw new InvalidOperationException("Missing browser UI lifetime.");
     }
 
     private static Task ShowPreviewAsync(ISingleViewApplicationLifetime lifetime)

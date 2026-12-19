@@ -25,7 +25,7 @@ internal sealed class TrayIcon : IDisposable
 
     internal TrayIcon(ControlPipe pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
         string title, Func<string, Process> launchUpdate, Func<ShellIconData, string, string, bool> tryShowToast,
-        TrayLogin login, Func<Uri, Window> createViewer, string? layoutDirectory, Action<NotificationArea, TrayMenu, TrayWindows> initialize)
+        TrayLogin login, ViewerFactory createViewer, string? layoutDirectory, Action<NotificationArea, TrayMenu, TrayWindows> initialize)
     {
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pump = TrayApplication.RunAsync(async () =>
@@ -146,7 +146,7 @@ internal sealed class TrayPopup
     }
 }
 
-internal sealed class TrayWindows(string title, TrayLogin login, Func<Uri, Window> createViewer, bool allowApps, TrayLayoutFile layout) : IDisposable
+internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory createViewer, bool allowApps, TrayLayoutFile layout) : IDisposable
 {
     private readonly Dictionary<string, TrayDialog> notices = new(StringComparer.Ordinal);
     private readonly HashSet<Window> viewers = [];
@@ -167,10 +167,11 @@ internal sealed class TrayWindows(string title, TrayLogin login, Func<Uri, Windo
         return target;
     }
 
-    private void OpenViewer(Uri address)
+    private void OpenViewer(Uri address) => ShowViewer(createViewer(address, ShowViewer));
+
+    private void ShowViewer(Window window)
     {
         // Manage is a launcher. Its dismissal must not hang up a remote shell.
-        var window = createViewer(address);
         viewers.Add(window);
         window.Closed += (_, _) => viewers.Remove(window);
         try { window.Show(); }
