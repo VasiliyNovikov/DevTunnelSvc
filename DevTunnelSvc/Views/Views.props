@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <!-- Compact IL helper names contain control characters that cannot be encoded in Cobertura XML. -->
+    <AvaloniaXamlIlCompactHelperNames>false</AvaloniaXamlIlCompactHelperNames>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Fonts.Inter" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <Compile Include="$(MSBuildThisFileDirectory)*.cs" Link="Views\%(Filename)%(Extension)" />
+    <AvaloniaXaml Include="$(MSBuildThisFileDirectory)*.axaml" Link="Views\%(Filename)%(Extension)" />
+    <AvaloniaResource Include="$(MSBuildThisFileDirectory)..\Windows\Assets\devtunnelsvc.png" Link="Views\devtunnelsvc.png" />
+  </ItemGroup>
+</Project>

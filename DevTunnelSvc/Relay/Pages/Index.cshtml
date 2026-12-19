@@ -26,7 +26,7 @@
         </form>
     }
 </header>
-<main>
+<main class="@(User.Identity?.IsAuthenticated == true ? "dashboard" : "")">
 @if (User.Identity?.IsAuthenticated != true)
 {
     <section class="welcome">
@@ -38,6 +38,24 @@
 }
 else
 {
+    <div class="toolbar">
+        <button type="button" id="view-toggle">Text view &amp; CLI commands</button>
+        <span id="status" role="status">Loading tunnels...</span>
+    </div>
+    @if (ViewData.ModelState.ErrorCount > 0)
+    {
+        <div asp-validation-summary="All" role="alert"></div>
+    }
+    <div id="workspace"></div>
+    <dialog id="create">
+        <form method="post" asp-page-handler="Create">
+            <label for="name">Tunnel name</label>
+            <input id="name" name="name" placeholder="web" required maxlength="32" pattern="[a-z0-9][a-z0-9\-]{0,31}" />
+            <button class="primary">Create</button>
+        </form>
+        <form method="dialog"><button>Cancel</button></form>
+    </dialog>
+    <section id="text-view" hidden>
     <h1>My tunnels</h1>
     <p>Only your account can access these ports. Traffic includes bytes sent and received.</p>
     <details class="setup">
@@ -50,18 +68,7 @@ else
             <code>devtunnelsvc server add azure https://@Request.Host</code>
         </div>
     </details>
-    <section class="toolbar">
-        <form method="post" asp-page-handler="Create">
-            <label for="name">Tunnel name</label>
-            <input id="name" name="name" placeholder="web" required maxlength="32" pattern="[a-z0-9][a-z0-9\-]{0,31}" />
-            <button class="primary">Create</button>
-        </form>
-        <span id="status" role="status">Loading tunnels...</span>
-    </section>
-    @if (ViewData.ModelState.ErrorCount > 0)
-    {
-        <div asp-validation-summary="All" role="alert"></div>
-    }
+    <button id="add" type="button" class="primary">Create tunnel</button>
     <div id="tunnels" data-browser="@Model.Sites.Enabled.ToString().ToLowerInvariant()"></div>
     <template id="tunnel">
         <article>
@@ -87,6 +94,7 @@ else
             </details>
         </article>
     </template>
+    </section>
     <p>Offline tunnels expire after 14 days. Total traffic includes previously published ports.</p>
     <script src="/relay.js" defer></script>
 }

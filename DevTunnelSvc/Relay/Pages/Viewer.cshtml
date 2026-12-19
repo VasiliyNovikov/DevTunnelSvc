@@ -66,12 +66,16 @@
 </header>
 @if (Model.Terminal)
 {
-    <div id="terminal" aria-label="Remote terminal"></div>
+    <div id="terminal" aria-label="Remote terminal">
+        <div id="app"></div>
+        <textarea aria-label="Terminal input" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
+    </div>
     <script type="module" src="/viewer/terminal.js"></script>
 }
 else
 {
-    <div id="viewport"><canvas id="screen" tabindex="0" aria-label="Web preview"></canvas></div>
+    <div id="app"></div>
+    <div id="viewport" hidden><canvas id="screen" tabindex="0" aria-label="Web preview"></canvas></div>
     <script type="module" src="/viewer/browser.js"></script>
 }
 </body>

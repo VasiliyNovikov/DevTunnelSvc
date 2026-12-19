@@ -1,0 +1,49 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="using:DevTunnelSvc.Platform">
+    <Grid Name="Panels" RowDefinitions="*,12,*,Auto" Background="{DynamicResource Paper}">
+        <ContentControl Name="Catalog" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <GridSplitter Grid.Row="1" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" KeyboardIncrement="20"
+                      Background="Transparent" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                      AutomationProperties.Name="Resize tunnel panels" ToolTip.Tip="Drag or use the up and down arrows to resize the panels">
+            <GridSplitter.Template>
+                <ControlTemplate>
+                    <Border Background="Transparent">
+                        <Border Width="48" Height="4" CornerRadius="2" Background="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                    </Border>
+                </ControlTemplate>
+            </GridSplitter.Template>
+        </GridSplitter>
+        <Grid Grid.Row="2" Margin="22,4,22,0" RowDefinitions="Auto,*">
+            <TextBlock Name="LocalHeading" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8" />
+            <TextBlock Grid.Row="1" Name="LocalEmpty" TextWrapping="Wrap" Text="No local mappings. Choose a port to connect or + Host to publish one."
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <ItemsControl Name="Mappings" AutomationProperties.Name="Local hosts and connections">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="ui:MappingRow">
+                            <Border Background="{DynamicResource Panel}" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Edge}" Padding="14,9">
+                                <Grid ColumnDefinitions="5*,4*,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="3">
+                                        <TextBlock Text="{Binding Source}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding Role}" FontSize="12" Opacity="0.75" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="3">
+                                        <TextBlock Text="{Binding Endpoint}" TextWrapping="Wrap" />
+                                        <TextBlock Text="{Binding State}" FontSize="12" Opacity="0.75" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2" Name="Disconnect" Content="Disconnect" AutomationProperties.Name="{Binding Action}" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Grid>
+        <Grid Grid.Row="3" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="12" Margin="22,12">
+            <TextBlock Name="SignIn" VerticalAlignment="Center" FontSize="12" />
+            <SelectableTextBlock Grid.Column="1" Name="Activity" VerticalAlignment="Center" TextWrapping="Wrap" />
+            <Button Grid.Column="2" Name="CancelLogin" Content="Cancel sign-in" IsVisible="False" />
+            <Button Grid.Column="3" Name="Dismiss" Content="Close" MinWidth="84" IsCancel="True" />
+        </Grid>
+    </Grid>
+</Window>

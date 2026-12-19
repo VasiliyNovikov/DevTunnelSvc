@@ -49,6 +49,14 @@ header { padding: 10px 24px; border-bottom: 1px solid var(--stroke); }
 header strong, h1, h2 { font-weight: 600; }
 header span, h2, dd, code { overflow-wrap: anywhere; }
 main { max-width: 64rem; margin: auto; padding: 28px 24px 48px; }
+main.dashboard { max-width: 74rem; padding-block: 0 16px; }
+.dashboard .toolbar { margin-block: 14px; }
+.dashboard iframe { display: block; width: 100%; height: max(24rem, calc(100dvh - 188px)); border: 1px solid var(--stroke); border-radius: 12px; }
+.dashboard > p { font-size: .78rem; margin-top: 10px; }
+#create { border: 1px solid var(--stroke); border-radius: 10px; padding: 24px; background: var(--surface); color: var(--text); }
+#create::backdrop { background: rgb(0 0 0 / 40%); }
+#create form:last-child { justify-content: end; margin-top: 12px; }
+#tunnels { margin-top: 16px; }
 h1 { margin: 0; font: 600 1.75rem/1.28 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; }
 h2 { margin: 0; font-size: 1rem; }
 p, header span, dt, #status, .state { color: var(--secondary); }
@@ -155,7 +163,11 @@ a { color: var(--accent); text-underline-offset: 3px; }
 :root:not(:fullscreen) .collapse, :fullscreen .expand { display: none; }
 #zoom-reset { width: 3.5rem; font-size: .8125rem; font-variant-numeric: tabular-nums; }
 #terminal, #viewport { min-width: 0; min-height: 0; overflow: hidden; background: #111; }
-#terminal { padding: 6px; }
+.viewer > #app { min-width: 0; min-height: 0; position: relative; overflow: hidden; }
+#viewport { width: 100%; height: 100%; }
+#terminal { padding: 6px; position: relative; background: #000; }
+#terminal #app { width: 100%; height: 100%; position: relative; cursor: text; touch-action: none; }
+#terminal textarea { position: absolute; inset: 6px auto auto 6px; height: 1px; width: 1px; opacity: 0; pointer-events: none; }
 #address { flex: 1 1 12rem; }
 #screen { display: block; margin: auto; }
 @media (max-width: 36rem) {

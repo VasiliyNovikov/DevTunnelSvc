@@ -1,13 +1,13 @@
 using System.Globalization;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
 using DevTunnelSvc.Service;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
 
 namespace DevTunnelSvc.Platform;
 
 internal delegate Task<bool> TraySubmit(TrayOperation? operation, string pending, bool reload, CancellationToken ct);
 
-internal sealed class TrayRegistration(TrayLogin login, TextBlock activity, Button cancelLogin, TraySubmit apply)
+internal sealed class TrayRegistration(TrayLogin login, SelectableTextBlock activity, Button cancelLogin, TraySubmit apply)
 {
     internal Task ChangeAsync(Request request, LocalStatus local, CancellationToken closed) =>
         request.Command == "server-remove" ? apply((send, _) => send(request), "Removing server...", reload: true, closed) :
@@ -25,9 +25,9 @@ internal sealed class TrayRegistration(TrayLogin login, TextBlock activity, Butt
     private async Task AuthorizeAsync(string alias, string origin, CancellationToken closed)
     {
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(closed);
-        void Stop(object sender, RoutedEventArgs e) => cancel.Cancel();
+        void Stop(object? sender, RoutedEventArgs e) => cancel.Cancel();
         cancelLogin.Click += Stop;
-        cancelLogin.Visibility = Visibility.Visible;
+        cancelLogin.IsVisible = true;
         try
         {
             var signedIn = await apply((send, ct) => SignInAsync(send, alias, origin, ct),
@@ -38,7 +38,7 @@ internal sealed class TrayRegistration(TrayLogin login, TextBlock activity, Butt
         finally
         {
             cancelLogin.Click -= Stop;
-            cancelLogin.Visibility = Visibility.Collapsed;
+            cancelLogin.IsVisible = false;
         }
     }
 

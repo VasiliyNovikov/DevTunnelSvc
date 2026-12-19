@@ -1,4 +1,5 @@
 using DevTunnelSvc.Protocol;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -37,6 +38,8 @@ internal sealed class BrowserSites
     {
         var settings = builder.Configuration.GetSection("Browser");
         var sites = new BrowserSites(settings);
+        builder.Services.AddResponseCompression(options =>
+            options.MimeTypes = ["application/wasm", "application/javascript", "text/javascript"]);
         if (sites.Terminal is not null)
         {
             builder.Services.TryAddSingleton<ISshVault>(_ => AzureSshVault.Connect(settings["VaultUri"]));
@@ -71,12 +74,15 @@ internal sealed class BrowserSites
             _ = app.Services.GetRequiredService<ISshVault>();
         var types = new FileExtensionContentTypeProvider();
         types.Mappings[".zst"] = "application/octet-stream";
+        app.UseWhen(ctx => ctx.Request.Path.StartsWithSegments("/vendor/ui"), ui => ui.UseResponseCompression());
         app.UseStaticFiles(new StaticFileOptions
         {
             ContentTypeProvider = types,
+            HttpsCompression = HttpsCompressionMode.Compress,
             OnPrepareResponse = ctx =>
             {
                 var path = ctx.Context.Request.Path;
+                if (path.StartsWithSegments("/vendor/ui")) ApplyWorkspacePolicy(ctx.Context);
                 if (path.StartsWithSegments("/vendor/gecko-0.0.1") || path.StartsWithSegments("/vendor/ghostty-0.4.0"))
                     ctx.Context.Response.Headers.CacheControl = "public,max-age=31536000,immutable";
             }
@@ -92,14 +98,32 @@ internal sealed class BrowserSites
         return next(context);
     }
 
-    // Apply WASM permissions to the authorized viewer document only, never the
-    // dashboard. In particular, 'self' would also permit fetches to /keys.
+    // The dashboard keeps its original script policy. Its sandboxed, opaque-origin
+    // catalog can fetch only the public UI bundle, never cookies or relay endpoints.
+    private static void ApplyWorkspacePolicy(HttpContext context)
+    {
+        var headers = context.Response.Headers;
+        headers.AccessControlAllowOrigin = "*";
+        // .NET fingerprints the WASM assemblies. Reuse the runtime between the catalog
+        // and the separate viewer documents, but always reload the boot manifest.
+        if (context.Request.Path.StartsWithSegments("/vendor/ui/_framework") &&
+            context.Request.Path.Value!.EndsWith(".wasm", StringComparison.Ordinal))
+            headers.CacheControl = "public,max-age=31536000,immutable";
+        if (context.Request.Path != "/vendor/ui/workspace.html") return;
+        var assets = $"https://{context.Request.Host.ToUriComponent()}/vendor/ui/";
+        headers.ContentSecurityPolicy = $"default-src 'none'; script-src 'wasm-unsafe-eval' {assets}; connect-src {assets}; " +
+            "style-src 'unsafe-inline'; img-src data:; sandbox allow-scripts; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+    }
+
+    // Give the authorized viewer only its exact socket and runtime assets.
+    // In particular, 'self' would also permit fetches to /keys.
     internal void ApplyViewerPolicy(HttpContext context, ViewerGrant grant)
     {
         var origin = Origin(context.Request, Site(grant.Target.Protocol));
         var socket = $"wss:{origin["https:".Length..]}/view-socket/{grant.Id}";
         var terminal = grant.Target.Protocol == "ssh";
-        var assets = terminal ? $"{origin}/vendor/ghostty-0.4.0/ {origin}/vendor/ssh/" : $"{origin}/vendor/gecko-0.0.1/";
+        var engine = terminal ? "ghostty-0.4.0" : "gecko-0.0.1";
+        var assets = $"{origin}/vendor/{engine}/ {origin}/vendor/ui/";
         var glue = terminal ? "" : "blob: ";
         var decoder = terminal ? "" : "blob: data: ";
         var headers = context.Response.Headers;

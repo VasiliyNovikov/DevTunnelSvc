@@ -3,35 +3,28 @@
   <PropertyGroup>
     <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
     <ApplicationIcon>Assets\devtunnelsvc.ico</ApplicationIcon>
-    <UseWinUI>true</UseWinUI>
-    <DisableWinExeOutputInference>true</DisableWinExeOutputInference>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <WindowsPackageType>None</WindowsPackageType>
-    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
-    <EnableMsixTooling>true</EnableMsixTooling>
+    <!-- Keep late assembly loads independent of the image replaced during an update. -->
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
     <EnableCompressionInSingleFile Condition="'$(PublishSingleFile)' == 'true'">true</EnableCompressionInSingleFile>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkPortableRuntimeIdentifier)</RuntimeIdentifier>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ProjectPriFileName>resources.pri</ProjectPriFileName>
-    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
-    <!-- MSBuildWorkspace already includes XAML code-behind; do not add it a second time. -->
-    <EnableWinUIDesignTimeGeneratedXamlCompileItems>false</EnableWinUIDesignTimeGeneratedXamlCompileItems>
   </PropertyGroup>
 
+  <Import Project="..\Views\Views.props" />
   <ItemGroup>
     <ProjectReference Include="..\Core\DevTunnelSvc.Core.csproj" />
     <EmbeddedResource Include="ServiceRegistration.ps1" LogicalName="ServiceRegistration.ps1" />
-    <!-- The test runner launches our XAML host out of process. Keep its SDK targets private
-         but explicitly publish the runtime; PrivateAssets=all alone drops it from the bundle. -->
-    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" PrivateAssets="all" Publish="true" />
+    <PackageReference Include="Avalonia.Win32" />
+    <PackageReference Include="Avalonia.HarfBuzz" />
+    <PackageReference Include="Avalonia.Skia" />
+    <PackageReference Include="Avalonia.Controls.WebView" />
     <PackageReference Include="System.Drawing.Common" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" />
     <PackageReference Include="System.ServiceProcess.ServiceController" />
   </ItemGroup>
 
-  <!-- The unpackaged XAML application must own its manifest and PRI. Test and demo hosts
-       use the real project with an alternate entry point; neither is in the release build. -->
+  <!-- Test and demo hosts use the real project with an alternate entry point. -->
   <PropertyGroup Condition="'$(WindowsFixture)' != ''">
     <DefineConstants>$(DefineConstants);WINDOWS_FIXTURE</DefineConstants>
   </PropertyGroup>

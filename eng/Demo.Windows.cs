@@ -1,18 +1,22 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Automation.Peers;
+using Avalonia.Controls;
+using Avalonia.Platform;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
-using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation.Peers;
-using Microsoft.UI.Xaml.Automation.Provider;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
+using DevTunnelSvc.Views;
 using static DemoUI;
+using Control = Avalonia.Controls.Control;
 
 if (args is ["--update-demo", var version, var outcome])
     return await TrayApplication.RunAsync(() => DemoUpdate.ShowUpdate(version, outcome));
@@ -47,10 +51,10 @@ internal sealed class DemoState(string scenario)
             var queries = await MenuQueriesAsync(firstReply, local.Releases, lifetime.Token);
             using var tray = new DevTunnelSvc.Platform.TrayIcon(pipe, Console.WriteLine, queries, stopped.SetResult,
                 "DevTunnelSvc Demo", StartUpdate, ShellIconData.TryShowToast, (_, _) => Task.FromResult(new DevTunnelSvc.Auth.GitHubCredential("demo-only")),
-                LayoutDirectory(args), (icon, actions, windows) =>
+                (owner, link) => ShowViewer(owner, link, args), LayoutDirectory(args), (icon, actions, windows) =>
                 {
                     if (args is not ["--test"]) icon.Show();
-                    DispatcherQueue.GetForCurrentThread().TryEnqueue(async () =>
+                    Dispatcher.UIThread.Post(async () =>
                     {
                         try { await DemoUI.OpenAsync(args, actions, windows, icon, firstReply, lifetime.Token); }
                         catch (Exception ex)
@@ -219,47 +223,67 @@ internal static class DemoUpdate
 
 internal static class DemoUI
 {
+    internal static void ShowViewer(Window owner, Uri link, string[] args)
+    {
+        if (args is ["--test"])
+        {
+            Require(link.AbsoluteUri == "https://demo.invalid/connect?name=atlas-web&port=8080&desktop=1",
+                "The viewer must use the selected relay and published port, not the listener.");
+            owner.Tag = link;
+        }
+        else if (args is ["--viewers", var origin, ..])
+        {
+            var page = new Uri(new Uri(origin), link.PathAndQuery);
+            var profile = Path.Combine(AppContext.BaseDirectory, "demo-viewer", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            owner.Tag = TrayViewer.Show(owner, page, profile);
+        }
+        else new TrayDialog(new("DevTunnelSvc Demo", "Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.")).Window.Show(owner);
+    }
+
     internal static async Task OpenAsync(string[] args, TrayMenu menu, TrayWindows windows, NotificationArea icon, TaskCompletionSource? firstReply, CancellationToken ct)
     {
         if (firstReply is not null) await OpenFromTrayMenu(menu, windows, icon, firstReply);
         else await menu.SelectAsync(TrayMenu.Command.Manage, ct);
         var view = windows.Manage ?? throw new InvalidOperationException("No Manage window.");
-        view.Title = "DevTunnelSvc Demo - synthetic tunnels";
-        if (args is [] or ["--scenario", _]) return;
-        if (args is ["--capture", var path])
+        view.Window.Title = "DevTunnelSvc Demo - synthetic tunnels";
+        if (args is [] or ["--scenario", _] or ["--viewers", _]) return;
+        if (args is [.., "--capture", var path])
         {
-            await DemoCapture.SaveAsync(view, path);
-            await DemoCapture.SaveTrayAsync(icon, view, path);
+            await DemoCapture.SaveAsync(view.Window, path);
+            await DemoCapture.SaveTrayAsync(icon, view.Window, path);
+            if (args[0] == "--viewers") await new DemoManage(view, menu).CaptureViewersAsync(path);
         }
         else
         {
-            await DemoTheme.CheckAsync(view, icon);
+            await DemoTheme.CheckAsync(view.Window, icon);
             var manage = new DemoManage(view, menu);
             await manage.CheckMappingsAsync();
             await manage.CheckHostingAsync();
             await manage.CheckRemovalAsync();
             await CheckReopenAsync(view, menu, windows, icon);
             await CheckMenu(menu, icon, ct);
-            Console.WriteLine("Isolated WinUI tray passed.");
+            Console.WriteLine("Isolated Avalonia tray passed.");
         }
         await menu.SelectAsync(TrayMenu.Command.Exit, ct);
     }
 
     private static async Task CheckReopenAsync(TrayManageDialog view, TrayMenu menu, TrayWindows windows, NotificationArea icon)
     {
-        var app = view.AppWindow;
+        var app = view.Window;
         var position = app.Position;
-        var size = app.Size;
-        app.MoveAndResize(new(position.X + 12, position.Y + 12, size.Width - 24, size.Height - 24));
-        await WaitFor(() => app.Size.Width != size.Width, "Manage did not resize.");
-        var saved = (app.Position, app.Size);
-        view.Close();
+        var size = app.ClientSize;
+        app.Position = new(position.X + 12, position.Y + 12);
+        app.Width = size.Width - 24;
+        app.Height = size.Height - 24;
+        await WaitFor(() => app.ClientSize.Width != size.Width && app.ClientSize.Height != size.Height, "Manage did not resize.");
+        var saved = (app.Position, app.ClientSize);
+        app.Close();
         await WaitFor(() => windows.Manage is null, "Manage did not close.");
         DemoCapture.DoubleClick(icon);
         await WaitFor(() => windows.Manage is not null && menu.CanOpenManage, "Double-click did not open Manage.");
         var reopened = windows.Manage!;
-        Require(reopened.Title.Contains("Demo", StringComparison.Ordinal) && icon.Flyout.Current is null, "Double-click opened the wrong UI.");
-        Require(saved.Equals((reopened.AppWindow.Position, reopened.AppWindow.Size)), "Manage forgot its window bounds.");
+        Require(reopened.Window.Title!.Contains("Demo", StringComparison.Ordinal) && icon.Flyout.Current is null, "Double-click opened the wrong UI.");
+        Require(saved.Equals((reopened.Window.Position, reopened.Window.ClientSize)), "Manage forgot its window bounds.");
     }
 
     private static async Task OpenFromTrayMenu(TrayMenu menu, TrayWindows windows, NotificationArea icon, TaskCompletionSource firstReply)
@@ -267,12 +291,11 @@ internal static class DemoUI
         var flyout = icon.Flyout;
         await CheckDelayedMenuAsync(icon, firstReply);
         var popup = flyout.Current!;
-        Require(popup.ReadLocalValue(MenuFlyout.MenuFlyoutPresenterStyleProperty) == DependencyProperty.UnsetValue,
-            "The tray menu overrides WinUI's default presenter style.");
-        var commands = popup.Items.OfType<MenuFlyoutItem>().ToArray();
-        Require(commands.All(item => item.Icon is not null), "A tray command is missing its icon.");
-        var manage = commands.Single(item => item.Text == "Manage");
-        Invoke(new MenuFlyoutItemAutomationPeer(manage));
+        Require(popup.Theme is null, "The tray menu overrides the platform's default theme.");
+        var commands = popup.Items.OfType<MenuItem>().ToArray();
+        Require(commands.All(item => item.Icon is not null || item.ToggleType == MenuItemToggleType.CheckBox), "Missing tray icon or check mark.");
+        var manage = commands.Single(item => Equals(item.Header, "_Manage"));
+        new MenuItemAutomationPeer(manage).Invoke();
         await WaitFor(() => windows.Manage is not null && menu.PendingManage.IsCompleted && flyout.Current is null,
             "The tray menu did not open Manage and dismiss.");
     }
@@ -285,17 +308,17 @@ internal static class DemoUI
         await DemoCapture.PresenterAsync(flyout);
         Console.WriteLine($"First notification-area menu visible in {firstClick.ElapsedMilliseconds} ms.");
         var popup = flyout.Current!;
-        var commands = popup.Items.OfType<MenuFlyoutItem>().ToArray();
-        var automatic = popup.Items.OfType<ToggleMenuFlyoutItem>().Single();
-        var update = commands.Single(item => item.AccessKey == "U");
-        Require(commands.Where(item => item.Text is "Manage" or "About" or "Exit").All(item => item.IsEnabled) && !automatic.IsEnabled && !update.IsEnabled,
+        var commands = popup.Items.OfType<MenuItem>().ToArray();
+        var automatic = commands.Single(item => item.ToggleType == MenuItemToggleType.CheckBox);
+        var update = commands.Single(item => item.Name == "Update");
+        Require(commands.Count(item => item.Name is "Manage" or "About" or "Exit" && item.IsEnabled) == 3 && !automatic.IsEnabled && !update.IsEnabled,
             "The menu must allow local actions without guessing the service's auto-update setting.");
         flyout.Dismiss();
         await WaitFor(() => flyout.Current is null, "A pending refresh prevented dismissal.");
         DemoCapture.ActivateTray(icon, 100, 100, keyboard: true);
         await DemoCapture.PresenterAsync(flyout);
         firstReply.SetResult();
-        await WaitFor(() => automatic.IsEnabled && update.IsEnabled && update.Text == "Update to v99.0.0",
+        await WaitFor(() => automatic.IsEnabled && update.IsEnabled && Equals(update.Header, "_Update to v99.0.0"),
             "The open menu did not reflect the service reply.");
     }
 
@@ -304,15 +327,15 @@ internal static class DemoUI
         await menu.ConfigureAutoUpdateAsync(true, (question, _) => Task.FromResult(question == AutoUpdateConsent.Question), ct);
         DemoCapture.ActivateTray(icon, 100, 100, keyboard: true);
         await DemoCapture.PresenterAsync(icon.Flyout);
-        var automatic = icon.Flyout.Menu.Items.OfType<ToggleMenuFlyoutItem>().Single();
+        var automatic = icon.Flyout.Menu.GetControl<MenuItem>("Automatic");
         await WaitFor(() => automatic.IsEnabled && automatic.IsChecked, "Menu consent state missing on reopen.");
         icon.Flyout.Dismiss();
         await menu.ConfigureAutoUpdateAsync(false, (_, _) => throw new InvalidOperationException("Opt-out prompted."), ct);
         await menu.RefreshAsync(ct);
         await menu.SelectAsync(TrayMenu.Command.About, ct);
-        var dialog = new TrayDialog(new("Demo confirmation", "Keep current settings?"), "Enable");
-        var cancel = (Button)((FrameworkElement)dialog.Content).FindName("Dismiss");
-        Require((string)cancel.Content == "Cancel" && !menu.AutoUpdateEnabled, "Incorrect default dismissal.");
+        var dialog = new TrayDialog(new("Demo confirmation", "Keep current settings?"), "Enable").Window;
+        var cancel = dialog.GetControl<Button>("Dismiss");
+        Require(Equals(cancel.Content, "Cancel") && !menu.AutoUpdateEnabled, "Incorrect default dismissal.");
         dialog.Close();
         using var stop = new CancellationTokenSource();
         var consent = TrayDialog.PromptAsync(new("Demo Auto-update", AutoUpdateConsent.Question), "Enable", stop.Token);
@@ -320,7 +343,7 @@ internal static class DemoUI
         Require(!await consent, "Closing a consent prompt must not opt in.");
     }
 
-    internal static void Invoke(AutomationPeer peer) => ((IInvokeProvider)peer.GetPattern(PatternInterface.Invoke)).Invoke();
+    internal static void Invoke(Button button) => new ButtonAutomationPeer(button).Invoke();
 
     internal static async Task WaitFor(Func<bool> ready, string error)
     {
@@ -337,64 +360,79 @@ internal static class DemoUI
 
 internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
 {
-    private FrameworkElement Root => (FrameworkElement)view.Content;
-    private ListView Cloud => (ListView)Root.FindName("Tunnels");
-    private ListView Mappings => (ListView)Root.FindName("Mappings");
+    private ItemsControl Cloud => view.Catalog.Tunnels;
+    private ItemsControl Mappings => view.Mappings;
+    private LocalMappingStatus MappingAt(int index) => ((MappingRow)Mappings.Items[index]!).Mapping;
 
     internal async Task CheckMappingsAsync()
     {
-        Require(HasLabel(DemoCatalog.Web, "This PC") && HasLabel("demo/demo-api", "Remote") && HasLabel("demo/sandbox", "Offline"),
+        await WaitFor(() => HasLabel(DemoCatalog.Web, "This PC") && HasLabel("demo/demo-api", "Remote") && HasLabel("demo/sandbox", "Offline"),
             "Host ownership should distinguish a local host from a client and an offline allocation.");
         var dialog = await OpenEditorAsync(PortButton(DemoCatalog.Web, 8080));
         var listener = Field<TextBox>(dialog, "LocalPort");
         Require(listener.Text == "8080", "A connection should default to the published port.");
         listener.Text = "65536";
-        await WaitFor(() => !dialog.IsPrimaryButtonEnabled, "Invalid local listener accepted.");
+        await WaitFor(() => !Primary(dialog).IsEnabled, "Invalid local listener accepted.");
         listener.Text = "5000";
         await ChangeAsync(Primary(dialog));
-        Require(Mappings.Items.Count == 4 && ((ListViewItem)Mappings.Items[3]).Tag is LocalMappingStatus
+        Require(Mappings.Items.Count == 4 && MappingAt(3) is
             { Host: false, Tunnel: DemoCatalog.Web, TunnelPort: 8080, LocalPort: 5000 }, "Wrong client mapping.");
         Require(!PortButton(DemoCatalog.Web, 8080).IsEnabled, "A second client can map the same port.");
+        Invoke(PortButton(DemoCatalog.Web, 8080, "View"));
+        await WaitFor(() => view.Window.Tag is Uri, "The viewer was not available beside the local connection.");
         await ChangeAsync(DisconnectButton(0));
-        Require(Mappings.Items.Count == 3 && ((ListViewItem)Mappings.Items[2]).Tag is LocalMappingStatus
+        Require(Mappings.Items.Count == 3 && MappingAt(2) is
             { Host: false, Tunnel: DemoCatalog.Web, TunnelPort: 8080 }, "Removing the host must leave its client mapping alone.");
-        Require(FindTunnel(DemoCatalog.Web).Tag is TunnelSummary { TunnelPorts.Count: 0 }, "Unhost left the port published.");
+        Require(FindTunnel(DemoCatalog.Web).Ports.Length == 0, "Unhost left the port published.");
         await ChangeAsync(DisconnectButton(2));
         Require(Mappings.Items.Count == 2, "Disconnect did not refresh the table.");
     }
 
-    private ListViewItem FindTunnel(string name) => Cloud.Items.Cast<ListViewItem>().Single(row => ((TunnelSummary)row.Tag).Tunnel == name);
+    private TunnelRow FindTunnel(string name) => Cloud.Items.Cast<TunnelRow>().Single(row => row.Name == name);
 
-    private bool HasLabel(string name, string text) => ((Grid)FindTunnel(name).Content).Children.OfType<TextBlock>().Any(t => t.Text == text);
+    private bool HasLabel(string name, string text) => Elements(Cloud).OfType<TextBlock>()
+        .Any(t => t.DataContext is TunnelRow row && row.Name == name && t.Text == text);
 
-    private Button PortButton(string name, int? port) =>
-        ((Grid)FindTunnel(name).Content).Children.OfType<VariableSizedWrapGrid>().Single()
-            .Children.OfType<Button>().Single(button => Equals(button.Tag, port));
+    private Button PortButton(string name, int port, string action = "Port") => Elements(Cloud).OfType<Button>()
+        .Single(button => button.Name == action && button.DataContext is PortChoice p && p.Tunnel == name && p.Number == port);
 
-    private Button DisconnectButton(int index) =>
-        ((Grid)((ListViewItem)Mappings.Items[index]).Content).Children.OfType<Button>().SingleOrDefault()
-        ?? throw new InvalidOperationException("Missing inline disconnect action.");
+    private Button DisconnectButton(int index) => Elements(Mappings).OfType<Button>()
+        .Single(b => b.Name == "Disconnect" && b.DataContext == Mappings.Items[index]);
+
+    internal async Task CaptureViewersAsync(string path)
+    {
+        foreach (var (name, port, extension) in new[] { (DemoCatalog.Web, 8080, "gecko.png"), ("demo/lab-tools", 22, "terminal.png") })
+        {
+            var button = PortButton(name, port, "View");
+            button.BringIntoView();
+            Invoke(button);
+            await WaitFor(() => view.Window.Tag is Window, "Viewer did not open.");
+            var window = (Window)view.Window.Tag!;
+            try { await DemoCapture.SaveViewerAsync(window, Path.ChangeExtension(path, extension)); }
+            finally { window.Close(); view.Window.Tag = null; }
+        }
+    }
 
     internal async Task CheckHostingAsync()
     {
-        var add = await OpenEditorAsync((Button)Root.FindName("Servers"));
+        var add = await OpenEditorAsync(view.Catalog.Servers);
         Field<TextBox>(add, "Alias").Text = "lab";
         var address = Field<TextBox>(add, "Origin");
         address.Text = "http://example.invalid";
-        Invoke(new ButtonAutomationPeer(Primary(add)));
-        await WaitFor(() => Elements(add).OfType<InfoBar>().Any(e => e.IsOpen), "Accepted an insecure server.");
+        Invoke(Primary(add));
+        await WaitFor(() => Field<TextBlock>(add, "Error").IsVisible, "Accepted an insecure server.");
         address.Text = "https://example.invalid";
         await ChangeAsync(Primary(add));
-        var create = await OpenEditorAsync((Button)Root.FindName("CreateTunnel"));
+        var create = await OpenEditorAsync(view.Catalog.CreateTunnel);
         Field<ComboBox>(create, "Server").SelectedItem = "lab";
         Field<TextBox>(create, "TunnelName").Text = "work";
         await ChangeAsync(Primary(create));
         var reserved = FindTunnel("lab/work");
-        Require(reserved.Tag is TunnelSummary { HostConnections: 0, TunnelPorts.Count: 0 }, "Create published a port.");
+        Require(reserved is { Online: false, Ports.Length: 0 }, "Create published a port.");
         foreach (var mode in new[] { "Port", "App", "SSH" })
             await StartHostAsync(mode);
-        var updated = (TunnelSummary)FindTunnel("lab/work").Tag;
-        Require(updated.TunnelPorts.Order().ToArray() is [8022, 8080, 9022], "Adding a host lost another port.");
+        var updated = FindTunnel("lab/work");
+        Require(updated.Ports.Select(p => p.Number).ToArray() is [8022, 8080, 9022], "Adding a host lost another port.");
     }
 
     private async Task StartHostAsync(string mode)
@@ -403,22 +441,22 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
         await SelectModeAsync(host, mode);
         var port = Field<TextBox>(host, "TunnelPort");
         port.Text = "0";
-        await WaitFor(() => !host.IsPrimaryButtonEnabled, "Zero tunnel port permitted.");
+        await WaitFor(() => !Primary(host).IsEnabled, "Zero tunnel port permitted.");
         port.Text = mode switch { "Port" => "8080", "App" => "8022", _ => "9022" };
         if (mode == "Port") Field<TextBox>(host, "LocalPort").Text = "3000";
         if (mode == "App") await SpecifyProgramAsync(host);
         await ChangeAsync(Primary(host));
-        var result = (LocalMappingStatus)Mappings.Items.Cast<ListViewItem>().Last().Tag;
+        var result = MappingAt(Mappings.Items.Count - 1);
         Require(result.Host && result.Tunnel == "lab/work" && result.LocalPort == (mode == "Port" ? 3000 : result.TunnelPort),
             "Wrong host name or local port.");
         Require(result.Kind == (mode switch { "App" => "host-app", "SSH" => "host-ssh", _ => null }), "Wrong host kind.");
     }
 
-    private async Task<ContentDialog> HostEditorAsync()
+    private async Task<Window> HostEditorAsync()
     {
-        Cloud.ScrollIntoView(FindTunnel("lab/work"));
-        var plus = PortButton("lab/work", null);
-        await WaitFor(() => plus.IsLoaded, "Missing add-port action on this tunnel.");
+        var plus = Elements(Cloud).OfType<Button>().Single(b => b.Name == "Host" && Equals(b.DataContext, FindTunnel("lab/work")));
+        plus.BringIntoView();
+        await WaitFor(() => plus.IsEffectivelyVisible, "Missing add-port action on this tunnel.");
         var prefilled = await OpenEditorAsync(plus);
         Require(Equals(Field<ComboBox>(prefilled, "Server").SelectedItem, "lab") && Field<TextBox>(prefilled, "TunnelName").Text == "work",
             "The inline plus lost the selected server or tunnel.");
@@ -428,67 +466,59 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
     internal async Task CheckRemovalAsync()
     {
         while (Mappings.Items.Count > 2) await ChangeAsync(DisconnectButton(2));
-        var servers = await OpenEditorAsync((Button)Root.FindName("Servers"));
+        var servers = await OpenEditorAsync(view.Catalog.Servers);
         Button Remove(string alias) => Elements(servers).OfType<Button>().Single(b => Equals(b.Tag, alias));
         Require(!Remove("demo").IsEnabled, "A server with local mappings can be removed.");
         var remove = Remove("lab");
-        Invoke(new ButtonAutomationPeer(remove));
-        var flyout = (Flyout)remove.Flyout;
+        Invoke(remove);
+        var flyout = (Flyout)remove.Flyout!;
         await WaitFor(() => flyout.IsOpen, "Removing a server did not ask for confirmation.");
-        var confirm = ((StackPanel)flyout.Content).Children.OfType<Button>().Single();
+        var confirm = ((StackPanel)flyout.Content!).Children.OfType<Button>().Single();
         await ChangeAsync(confirm);
-        Require(Cloud.Items.Cast<ListViewItem>().All(row => ((TunnelSummary)row.Tag).Tunnel.StartsWith("demo/", StringComparison.Ordinal))
+        Require(Cloud.Items.Cast<TunnelRow>().All(row => row.Name.StartsWith("demo/", StringComparison.Ordinal))
             && Mappings.Items.Count == 2, "Removing a server left stale tunnels or affected another server.");
     }
 
-    private static async Task SelectModeAsync(ContentDialog host, string mode)
+    private static async Task SelectModeAsync(Window host, string mode)
     {
-        var selector = Field<SelectorBar>(host, "HostType");
-        void Select(string text) => selector.SelectedItem = selector.Items.Single(item => item.Text == text);
+        var selector = Field<ComboBox>(host, "HostType");
+        void Select(string text) => selector.SelectedItem = selector.Items.Cast<ComboBoxItem>().Single(item => Equals(item.Content, text));
         if (mode == "SSH") Select("App");
         Select(mode);
         var local = Field<TextBox>(host, "LocalPort");
         var expected = mode == "Port" ? "Local target port" : "Local SSH port";
-        await WaitFor(() => Equals(local.Header, expected), $"Wrong local port role for {mode}.");
+        await WaitFor(() => AutomationProperties.GetName(local) == expected, $"Wrong local port role for {mode}.");
         if (mode == "SSH")
         {
             var fields = Elements(host).OfType<TextBox>();
-            Require(!fields.Any(box => box.Name == "Executable" && box.Visibility == Visibility.Visible), "App fields stayed visible for SSH.");
-            Require(Elements(host).OfType<TextBlock>().Any(block => block.Text.Contains("full shell", StringComparison.Ordinal)),
+            Require(!fields.Any(box => box.Name == "Executable" && box.IsEffectivelyVisible), "App fields stayed visible for SSH.");
+            Require(Elements(host).OfType<TextBlock>().Any(block => block.Text?.Contains("full shell", StringComparison.Ordinal) == true),
                 "SSH access warning missing after switching from App.");
         }
     }
 
-    private static async Task SpecifyProgramAsync(ContentDialog host)
+    private static async Task SpecifyProgramAsync(Window host)
     {
         var program = Field<TextBox>(host, "Executable");
-        await WaitFor(() => program.Visibility == Visibility.Visible && !host.IsPrimaryButtonEnabled, "Missing app accepted.");
+        await WaitFor(() => program.IsEffectivelyVisible && !Primary(host).IsEnabled, "Missing app accepted.");
         program.Text = @"C:\Demo Tools\sample.exe";
         Field<TextBox>(host, "Arguments").Text = "--label \"two words\"";
     }
 
-    private async Task<ContentDialog> OpenEditorAsync(Button button)
+    private async Task<Window> OpenEditorAsync(Button button)
     {
         await WaitFor(() => button.IsEnabled && view.Editor is null, "Editor unavailable: " + button.Name);
-        Invoke(new ButtonAutomationPeer(button));
-        await WaitFor(() => view.Editor is { IsLoaded: true } dialog && Elements(dialog).OfType<Button>().Any(b => b.Name == "PrimaryButton"),
+        Invoke(button);
+        await WaitFor(() => view.Editor is { IsVisible: true } dialog && Elements(dialog).OfType<Button>().Any(b => b.Name == "PrimaryButton"),
             "Expected a connection or management dialog.");
         return view.Editor!;
     }
 
-    private static Button Primary(ContentDialog dialog) => Field<Button>(dialog, "PrimaryButton");
-    private static T Field<T>(ContentDialog dialog, string name) where T : FrameworkElement =>
+    private static Button Primary(Window dialog) => Field<Button>(dialog, "PrimaryButton");
+    private static T Field<T>(Window dialog, string name) where T : Control =>
         Elements(dialog).OfType<T>().Single(element => element.Name == name);
 
-    private static IEnumerable<DependencyObject> Elements(DependencyObject root)
-    {
-        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            yield return child;
-            foreach (var item in Elements(child)) yield return item;
-        }
-    }
+    private static IEnumerable<Visual> Elements(Visual root) => root.GetVisualDescendants();
 
     private async Task ChangeAsync(Button button)
     {
@@ -496,10 +526,11 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
         // against the previous operation, which the tray deliberately coalesces.
         await WaitFor(() => button.IsEnabled && menu.CanOpenManage, "Expected an enabled " + button.Content);
         var previous = menu.PendingChange;
-        Invoke(new ButtonAutomationPeer(button));
+        Invoke(button);
         await WaitFor(() => menu.PendingChange != previous, "The tray did not submit " + button.Name);
         Require(await menu.PendingChange.WaitAsync(TimeSpan.FromSeconds(10)), "Demo action failed.");
         await WaitFor(() => menu.CanOpenManage, "The updated catalog did not load.");
+        await Dispatcher.UIThread.InvokeAsync(() => view.Window.UpdateLayout(), DispatcherPriority.Loaded);
     }
 
 }
@@ -511,36 +542,35 @@ internal static partial class DemoTheme
 
     internal static async Task CheckAsync(Window window, NotificationArea icon)
     {
-        var root = (FrameworkElement)window.Content;
-        var contrast = Microsoft.UI.System.ThemeSettings.CreateForWindowId(window.AppWindow.Id).HighContrast;
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        var corner = window.AppWindow.Position;
+        var app = Application.Current!;
+        var contrast = app.PlatformSettings!.GetColorValues().ContrastPreference == ColorContrastPreference.High;
+        var hwnd = TrayWindowHost.Handle(window);
+        var corner = window.Position;
         var flyout = icon.Flyout;
         DemoCapture.ActivateTray(icon, corner.X + 100, corner.Y + 100, keyboard: true);
         var presenter = await DemoCapture.PresenterAsync(flyout);
-        var anchor = flyout.Current!.Target;
         try
         {
-            foreach (var theme in new[] { ElementTheme.Dark, ElementTheme.Light })
+            foreach (var theme in new[] { ThemeVariant.Dark, ThemeVariant.Light })
             {
-                root.RequestedTheme = anchor.RequestedTheme = theme;
-                await ExpectThemeAsync(hwnd, root, presenter, theme, contrast);
+                app.RequestedThemeVariant = theme;
+                await ExpectThemeAsync(hwnd, window, presenter, theme, contrast);
             }
         }
-        finally { root.RequestedTheme = anchor.RequestedTheme = ElementTheme.Default; flyout.Dismiss(); }
+        finally { app.RequestedThemeVariant = ThemeVariant.Default; flyout.Dismiss(); }
     }
 
-    private static async Task ExpectThemeAsync(nint hwnd, FrameworkElement root, MenuFlyoutPresenter presenter, ElementTheme theme, bool contrast)
+    private static async Task ExpectThemeAsync(nint hwnd, Window root, ContextMenu presenter, ThemeVariant theme, bool contrast)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         int dark;
         do
         {
             var supported = TrayWindowHost.CheckCaptionResult(DwmGetWindowAttribute(hwnd, 20, out dark, sizeof(int)));
-            if ((!supported || (dark != 0) == (!contrast && theme == ElementTheme.Dark)) &&
-                (contrast || (root.ActualTheme == theme && presenter.ActualTheme == theme))) return;
+            if ((!supported || (dark != 0) == (!contrast && theme == ThemeVariant.Dark)) &&
+                (contrast || (root.ActualThemeVariant == theme && presenter.ActualThemeVariant == theme))) return;
             await Task.Delay(20);
         } while (!limit.IsCancellationRequested);
-        throw new InvalidOperationException($"Expected {theme}: window={root.ActualTheme}, DWM dark={dark}, menu={presenter.ActualTheme}, high contrast={contrast}.");
+        throw new InvalidOperationException($"Expected {theme}: window={root.ActualThemeVariant}, DWM dark={dark}, menu={presenter.ActualThemeVariant}, high contrast={contrast}.");
     }
 }

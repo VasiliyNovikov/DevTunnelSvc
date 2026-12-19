@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Avalonia;
 using DevTunnelSvc.Service;
-using Windows.Graphics;
 
 namespace DevTunnelSvc.Platform;
 
@@ -10,9 +10,9 @@ internal sealed record TrayLayout(int X, int Y, int Width, int Height, bool Maxi
     internal static TrayLayout RequireValid(TrayLayout? layout) =>
         layout is { Width: > 0, Height: > 0, Split: > 0 and < 1 } ? layout : throw new InvalidDataException("Invalid window layout.");
 
-    internal RectInt32 Fit(RectInt32 display, RectInt32 area)
+    internal PixelRect Fit(PixelRect display, PixelRect area)
     {
-        // WorkArea is relative to the display. AppWindow.Position uses virtual screen coordinates.
+        // Persist the window in virtual screen coordinates, not monitor-relative coordinates.
         var left = display.X + area.X;
         var top = display.Y + area.Y;
         var width = Math.Clamp(Width, Math.Min(600, area.Width), area.Width);

@@ -45,8 +45,7 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '11.0.x'
-      - name: Build and exercise enabled browser viewers
-        if: env.RELAY_TERMINAL_HOST != '' || env.RELAY_PREVIEW_HOST != ''
+      - name: Build and exercise the dashboard and enabled browser viewers
         shell: bash
         run: |
           viewers=()
@@ -63,6 +62,7 @@ jobs:
             viewers+=(--preview)
             tests+=(FullyQualifiedName~GeckoLoadsApplication)
           fi
+          dotnet workload install wasm-tools
           dotnet eng/relay-assets.cs "${viewers[@]}"
           dotnet build DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true
           pwsh DevTunnelSvc.Tests/bin/Linux/Release/net11.0/playwright.ps1 install --with-deps chromium --only-shell

@@ -1,25 +1,28 @@
 using System.CommandLine.Parsing;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Layout;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Controls;
+using Control = Avalonia.Controls.Control;
 
 namespace DevTunnelSvc.Platform;
 
 internal sealed class TrayHostForm
 {
-    private readonly SelectorBarItem port = Mode("Port", "\uE839"), app = Mode("App", "\uE71D"), ssh = Mode("SSH", "\uE756");
-    private readonly SelectorBar selector;
+    private readonly ComboBoxItem port = new() { Content = "Port" }, app = new() { Content = "App" }, ssh = new() { Content = "SSH" };
+    private readonly ComboBox selector;
     private readonly TextBlock hint = TrayEditor.Hint("");
     private readonly ComboBox server;
-    private readonly TextBox tunnel = TrayEditor.TunnelName();
-    private readonly TextBox published = TrayEditor.Port("TunnelPort", "Tunnel port");
-    private readonly TextBox local = TrayEditor.Port("LocalPort", "Local target port");
-    private readonly TextBox executable = new() { Name = "Executable", Header = "Executable", PlaceholderText = @"C:\Tools\monitor.exe" };
-    private readonly TextBox arguments = new() { Name = "Arguments", Header = "Arguments (optional)", PlaceholderText = "Use double quotes around spaces" };
-    private readonly TextBox folder = new() { Name = "Folder", Header = "Working folder (optional)", PlaceholderText = "Folder containing the executable" };
+    private readonly TextBox tunnel = new() { Name = "TunnelName", PlaceholderText = "web" };
+    private readonly TextBox published = TrayEditor.Port("TunnelPort");
+    private readonly TextBox local = TrayEditor.Port("LocalPort");
+    private readonly TextBox executable = new() { Name = "Executable", PlaceholderText = @"C:\Tools\monitor.exe" };
+    private readonly TextBox arguments = new() { Name = "Arguments", PlaceholderText = "Use double quotes around spaces" };
+    private readonly TextBox folder = new() { Name = "Folder", PlaceholderText = "Folder containing the executable" };
+    private readonly StackPanel program = new() { Spacing = 12 };
+    private readonly TextBlock localLabel = new();
     internal TrayEditor Editor { get; }
 
     internal TrayHostForm(string[] servers, bool allowApps, TunnelKey existing)
@@ -28,29 +31,31 @@ internal sealed class TrayHostForm
         server.SelectedItem = existing.Server;
         tunnel.Text = existing.Id;
         app.IsEnabled = ssh.IsEnabled = allowApps;
-        selector = new() { Name = "HostType", Items = { port, app, ssh }, SelectedItem = port };
-        AutomationProperties.SetName(selector, "Host type");
+        selector = new() { Name = "HostType", Items = { port, app, ssh }, SelectedItem = port, HorizontalAlignment = HorizontalAlignment.Stretch };
         local.PlaceholderText = "Same as tunnel port";
-        Editor = new("New host", "Start host", HostRequest, selector, hint, Pair(server, tunnel), Pair(published, local), executable, arguments, folder);
+        program.Children.Add(TrayEditor.Field("Executable", executable));
+        program.Children.Add(TrayEditor.Field("Arguments (optional)", arguments));
+        program.Children.Add(TrayEditor.Field("Working folder (optional)", folder));
+        Editor = new("New host", "Start host", HostRequest, TrayEditor.Field("Host type", selector), hint,
+            Pair(TrayEditor.Field("Server", server), TrayEditor.Field("Tunnel name", tunnel)),
+            Pair(TrayEditor.Field("Tunnel port", published), new StackPanel { Spacing = 4, Children = { localLabel, local } }), program);
         selector.SelectionChanged += (_, _) => SelectMode();
         foreach (var box in new[] { tunnel, published, local, executable })
             box.TextChanging += (_, _) => CheckInput();
         SelectMode();
     }
 
-    private static SelectorBarItem Mode(string text, string glyph) => new() { Text = text, Icon = new FontIcon { Glyph = glyph } };
-
-    private static Grid Pair(FrameworkElement left, FrameworkElement right)
+    private static Grid Pair(Control left, Control right)
     {
         Grid.SetColumn(right, 1);
-        return new Grid { ColumnSpacing = 12, ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition() }, Children = { left, right } };
+        return new Grid { ColumnSpacing = 12, ColumnDefinitions = new("*,*"), Children = { left, right } };
     }
 
     private void SelectMode()
     {
-        // Individual IsSelected flags can still reflect the previous tab during SelectionChanged.
-        executable.Visibility = arguments.Visibility = folder.Visibility = selector.SelectedItem == app ? Visibility.Visible : Visibility.Collapsed;
-        local.Header = selector.SelectedItem == port ? "Local target port" : "Local SSH port";
+        program.IsVisible = selector.SelectedItem == app;
+        localLabel.Text = selector.SelectedItem == port ? "Local target port" : "Local SSH port";
+        AutomationProperties.SetName(local, localLabel.Text);
         hint.Text = HostHint();
         CheckInput();
     }
@@ -63,26 +68,26 @@ internal sealed class TrayHostForm
         return "Forward traffic to a local TCP port. Enter a new or existing tunnel name.";
     }
 
-    private void CheckInput() => Editor.Dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(tunnel.Text) &&
+    private void CheckInput() => Editor.Primary.IsEnabled = !string.IsNullOrWhiteSpace(tunnel.Text) &&
         ValidPorts() && (selector.SelectedItem != app || !string.IsNullOrWhiteSpace(executable.Text));
 
-    private bool ValidPorts() => TrayEditor.ValidPort(published) && (local.Text.Length == 0 || TrayEditor.ValidPort(local));
+    private bool ValidPorts() => TrayEditor.ValidPort(published) && (string.IsNullOrEmpty(local.Text) || TrayEditor.ValidPort(local));
 
     private Request HostRequest()
     {
-        var key = TunnelKey.Relay(TrayEditor.SelectedServer(server), tunnel.Text.Trim());
+        var key = TunnelKey.Relay(TrayEditor.SelectedServer(server), tunnel.Text?.Trim() ?? "");
         var tunnelPort = TrayEditor.ReadPort(published);
-        var localPort = local.Text.Length == 0 ? tunnelPort : TrayEditor.ReadPort(local);
+        var localPort = string.IsNullOrEmpty(local.Text) ? tunnelPort : TrayEditor.ReadPort(local);
         var map = Configure(new(Host: true, key, TunnelPort: tunnelPort, LocalPort: localPort));
         return Request.Open(map);
     }
 
     private Mapping Configure(Mapping map)
     {
-        if (selector.SelectedItem is not { IsEnabled: true } mode) throw new ArgumentException("Select an available host type.");
+        if (selector.SelectedItem is not ComboBoxItem { IsEnabled: true } mode) throw new ArgumentException("Select an available host type.");
         if (mode == port) return map;
         if (mode == ssh) return map.WithSshServer();
-        return map.WithApp(ResolveProgram(executable.Text.Trim(), arguments.Text, folder.Text.Trim()));
+        return map.WithApp(ResolveProgram(executable.Text?.Trim() ?? "", arguments.Text ?? "", folder.Text?.Trim() ?? ""));
     }
 
     internal static HostedApp ResolveProgram(string name, string args, string workingDirectory)

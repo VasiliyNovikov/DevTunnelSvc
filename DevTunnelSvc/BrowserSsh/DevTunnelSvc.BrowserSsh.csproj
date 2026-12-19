@@ -1,18 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk.WebAssembly">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0-browser</TargetFramework>
     <RootNamespace>DevTunnelSvc.BrowserSsh</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <!-- An installed wasm-tools workload would otherwise require native relinking for invariant globalization. -->
-    <WasmNativeWorkload>false</WasmNativeWorkload>
-    <WasmBuildNative>false</WasmBuildNative>
     <CompressionEnabled>false</CompressionEnabled>
     <!-- The SSH SDK activates messages, services and crypto implementations by reflection. -->
     <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
+  <Import Project="..\Views\Views.props" />
   <ItemGroup>
     <ProjectReference Include="..\RelayProtocol\DevTunnelSvc.RelayProtocol.csproj" />
+    <PackageReference Include="Avalonia.Browser" />
+    <AvaloniaResource Include="$(TerminalFont)" Link="Fonts\JetBrainsMonoNL-Regular.ttf" Condition="'$(TerminalFont)' != ''" />
     <PackageReference Include="Microsoft.DevTunnels.Ssh" />
     <PackageReference Include="BouncyCastle.Cryptography" GeneratePathProperty="true" />
     <Compile Include="..\Core\Apps\Ed25519ClientKey.cs" Link="Ed25519ClientKey.cs" />

@@ -1,19 +1,31 @@
 using System.Globalization;
+using Avalonia.Controls;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Controls;
+using DevTunnelSvc.Views;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed class TrayTables(ListView tunnels, ListView mappings, bool allowApps, Func<TrayEditor, Task> edit, Func<LocalMappingStatus, Task> disconnect)
+internal sealed record MappingRow(LocalMappingStatus Mapping)
 {
-    private readonly TrayTable cloudTable = new(tunnels, ("Tunnel", 4), ("Hosted by", 2), ("Clients", 1), ("Expires (UTC)", 3), ("Published ports", 4));
-    private readonly TrayTable localTable = new(mappings, ("Role", 2), ("Tunnel", 4), ("Tunnel port", 2), ("Local endpoint", 4), ("State", 3), ("", 0));
+    public string Source => $"{Mapping.Tunnel}:{Mapping.TunnelPort}";
+    public string State => Mapping.State;
+    public string Endpoint => $"{Mapping.LocalEndpoint} ({(Mapping.Host ? "target" : "listener")})";
+    public string Action => $"Disconnect {Role} {Source}";
+    public string Role => Mapping.Kind switch
+    {
+        "host-app" or "host-elevated-app" => "Host (app)",
+        "host-ssh" or "host-elevated-ssh" => "Host (SSH)",
+        _ => Mapping.Host ? "Host" : "Client"
+    };
+}
+
+internal sealed class TrayTables(Workspace workspace, ItemsControl mappings)
+{
     private IReadOnlyList<TunnelSummary> catalog = [];
     private Dictionary<(string Tunnel, int Port), int> listeners = [];
     private HashSet<(string Tunnel, int Port)> hosted = [];
+    private string? warning;
     internal LocalStatus Local { get; private set; } = new(SignedIn: false, []);
     internal string[] Servers { get; private set; } = [];
 
@@ -23,76 +35,46 @@ internal sealed class TrayTables(ListView tunnels, ListView mappings, bool allow
         Servers = [.. local.Servers.Where(s => s.SignedIn).Select(s => s.Name)];
         listeners = local.Mappings.Where(m => !m.Host).ToDictionary(m => (m.Tunnel, m.TunnelPort), m => m.LocalPort);
         hosted = [.. local.Mappings.Where(m => m is { Host: true, State: "Connected" }).Select(m => (m.Tunnel, m.TunnelPort))];
-        localTable.Fill(local.Mappings, MappingCells, DisconnectButton);
+        mappings.ItemsSource = local.Mappings.Select(m => new MappingRow(m)).ToArray();
     }
 
-    internal void SetTunnels(IReadOnlyList<TunnelSummary> rows)
+    internal void Loading()
+    {
+        catalog = [];
+        warning = null;
+        workspace.ShowRows([], Local.CanList ? "Loading tunnels..." : "Choose Servers to add a relay and get started.");
+    }
+
+    internal void SetTunnels(IReadOnlyList<TunnelSummary> rows, string? error)
     {
         catalog = rows;
+        warning = error;
         RefreshLinks();
     }
 
-    internal void RefreshLinks() => cloudTable.Fill(TunnelSummary.Ordered(catalog), TunnelCells, PortLinks);
+    internal void RefreshLinks() => workspace.ShowRows([.. TunnelSummary.Ordered(catalog).Select(Row)],
+        warning is null ? "Create a tunnel to host your first port." : "No tunnels available.", warning);
 
-    private string[] TunnelCells(TunnelSummary tunnel)
+    private TunnelRow Row(TunnelSummary tunnel)
     {
-        var cells = tunnel.Cells();
-        cells[1] = tunnel.HostConnections switch
-        {
-            null => "Unknown",
-            0 => "Offline",
-            _ => tunnel.TunnelPorts.Any(port => hosted.Contains((tunnel.Tunnel, port))) ? "This PC" : "Remote"
-        };
-        return cells;
+        var clients = tunnel.ClientConnections?.ToString(CultureInfo.CurrentCulture) ?? "-";
+        var expires = tunnel.Expiration?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm' UTC'", CultureInfo.InvariantCulture);
+        var info = expires is null ? $"Clients: {clients}" : $"Clients: {clients}   /   Expires {expires}";
+        return new(tunnel.Tunnel, Owner(tunnel), info, Online: tunnel.HostConnections > 0, CanHost: Servers.Length > 0, CanDelete: false,
+            [.. tunnel.TunnelPorts.Order().Select(port => Choice(tunnel, port))]);
     }
 
-    private FrameworkElement PortLinks(TunnelSummary tunnel)
+    private string Owner(TunnelSummary tunnel) => tunnel.HostConnections switch
     {
-        var ports = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = 68, ItemHeight = 36 };
-        foreach (var port in tunnel.TunnelPorts.Order())
-            ports.Children.Add(PortLink(tunnel, port));
-        var add = TrayTable.IconButton("\uE710", $"Host a port on {tunnel.Tunnel}");
-        add.IsEnabled = Servers.Length != 0;
-        add.Click += async (_, _) => await edit(new TrayHostForm(Servers, allowApps, TunnelKey.Parse(tunnel.Tunnel)).Editor);
-        ports.Children.Add(add);
-        return ports;
-    }
-
-    private Button PortLink(TunnelSummary tunnel, int port)
-    {
-        var mapped = listeners.TryGetValue((tunnel.Tunnel, port), out var listener);
-        var link = new Button
-        {
-            Content = port.ToString(CultureInfo.InvariantCulture),
-            Tag = port,
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(10, 3, 10, 3),
-            IsEnabled = !mapped && tunnel.HostConnections > 0
-        };
-        var label = mapped ? $"Already listening on localhost:{listener}" : $"Connect to {tunnel.Tunnel}:{port}";
-        AutomationProperties.SetName(link, label);
-        ToolTipService.SetToolTip(link, label);
-        link.Click += async (_, _) => await edit(TrayEditor.Connect(tunnel.Tunnel, port));
-        return link;
-    }
-
-    private static string Role(LocalMappingStatus m) => m.Kind switch
-    {
-        "host-app" or "host-elevated-app" => "Host (app)",
-        "host-ssh" or "host-elevated-ssh" => "Host (SSH)",
-        _ => m.Host ? "Host" : "Client"
+        null => "Unknown",
+        0 => "Offline",
+        _ => tunnel.TunnelPorts.Any(port => hosted.Contains((tunnel.Tunnel, port))) ? "This PC" : "Remote"
     };
 
-    private static string[] MappingCells(LocalMappingStatus m)
+    private PortChoice Choice(TunnelSummary tunnel, int port)
     {
-        var endpoint = $"{m.LocalEndpoint} ({(m.Host ? "target" : "listener")})";
-        return [Role(m), m.Tunnel, m.TunnelPort.ToString(CultureInfo.InvariantCulture), endpoint, m.State];
-    }
-
-    private Button DisconnectButton(LocalMappingStatus mapping)
-    {
-        var button = TrayTable.IconButton("\uE711", $"Disconnect {Role(mapping)} {mapping.Tunnel}:{mapping.TunnelPort}");
-        button.Click += async (_, _) => await disconnect(mapping);
-        return button;
+        var mapped = listeners.TryGetValue((tunnel.Tunnel, port), out var listener);
+        var label = mapped ? $"Already listening on localhost:{listener}" : $"Connect to {tunnel.Tunnel}:{port}";
+        return new(tunnel.Tunnel, port, label, Enabled: !mapped && tunnel.HostConnections > 0, ShowViewer: tunnel.HostConnections > 0);
     }
 }

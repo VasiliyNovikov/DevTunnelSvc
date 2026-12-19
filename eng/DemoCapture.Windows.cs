@@ -2,13 +2,11 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using Avalonia.Controls;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using DevTunnelSvc.Platform;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.Graphics.Imaging;
-using Windows.Storage.Streams;
+using Bitmap = System.Drawing.Bitmap;
 
 internal static partial class DemoCapture
 {
@@ -28,7 +26,7 @@ internal static partial class DemoCapture
     {
         // Include this window's real DWM caption; never copy pixels from the desktop.
         await SettleAsync();
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        var hwnd = TrayWindowHost.Handle(window);
         if (GetWindowRect(hwnd, out var rect) == 0) throw new Win32Exception();
         using var bitmap = new Bitmap(rect.Right - rect.Left, rect.Bottom - rect.Top, PixelFormat.Format32bppRgb);
         using (var graphics = Graphics.FromImage(bitmap))
@@ -43,17 +41,36 @@ internal static partial class DemoCapture
 
     internal static async Task SaveTrayAsync(NotificationArea tray, Window window, string output)
     {
-        var corner = window.AppWindow.Position;
+        var corner = window.Position;
         ActivateTray(tray, corner.X + 280, corner.Y + 350, keyboard: false);
         try
         {
             var presenter = await PresenterAsync(tray.Flyout);
             await SettleAsync();
             var target = Path.ChangeExtension(Path.GetFullPath(output), "tray.png");
-            await SaveVisualAsync(presenter, target);
+            using var bitmap = new RenderTargetBitmap(Avalonia.PixelSize.FromSize(presenter.Bounds.Size, 1));
+            bitmap.Render(presenter);
+            bitmap.Save(target, PngBitmapEncoderOptions.Default);
             Console.WriteLine($"Captured notification-area menu: {target}");
         }
         finally { tray.Flyout.Dismiss(); }
+    }
+
+    internal static async Task SaveViewerAsync(Window window, string output)
+    {
+        var page = (NativeWebView)window.GetControl<ContentControl>("Page").Content!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        while (!timeout.IsCancellationRequested)
+        {
+            if (page.TryGetPlatformHandle() is not null &&
+                await page.InvokeScript("document.body?.hasAttribute('data-ready') === true").WaitAsync(timeout.Token) == "true")
+            {
+                await SaveAsync(window, output);
+                return;
+            }
+            await Task.Delay(100, timeout.Token);
+        }
+        throw new TimeoutException("The loopback viewer did not render.");
     }
 
     internal static void ActivateTray(NotificationArea tray, int x, int y, bool keyboard)
@@ -77,14 +94,12 @@ internal static partial class DemoCapture
             throw new Win32Exception();
     }
 
-    internal static async Task<MenuFlyoutPresenter> PresenterAsync(TrayFlyout flyout)
+    internal static async Task<ContextMenu> PresenterAsync(TrayFlyout flyout)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (!limit.IsCancellationRequested)
         {
-            if (flyout.Current is { IsOpen: true } menu)
-                for (DependencyObject? node = menu.Items[0]; node is not null; node = VisualTreeHelper.GetParent(node))
-                    if (node is MenuFlyoutPresenter { IsLoaded: true, ActualWidth: > 1, ActualHeight: > 1 } presenter) return presenter;
+            if (flyout.Current is { IsOpen: true, Bounds.Width: > 1, Bounds.Height: > 1 } menu) return menu;
             await Task.Delay(20);
         }
         throw new TimeoutException($"The tray menu had no visible presenter (open: {flyout.Current?.IsOpen}, items: {flyout.Current?.Items.Count}).");
@@ -92,22 +107,7 @@ internal static partial class DemoCapture
 
     private static async Task SettleAsync()
     {
-        await CompositionTarget.GetCompositorForCurrentThread().RequestCommitAsync();
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         await Task.Delay(500); // Capture the final frame, not list or popup entrance animations.
-    }
-
-    private static async Task SaveVisualAsync(UIElement visual, string path)
-    {
-        var bitmap = new RenderTargetBitmap();
-        await bitmap.RenderAsync(visual);
-        var buffer = await bitmap.GetPixelsAsync();
-        using var reader = DataReader.FromBuffer(buffer);
-        var pixels = new byte[reader.UnconsumedBufferLength];
-        reader.ReadBytes(pixels);
-        using var file = File.Create(path);
-        using var stream = file.AsRandomAccessStream();
-        var png = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
-        png.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, pixels);
-        await png.FlushAsync();
     }
 }

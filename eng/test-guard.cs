@@ -56,5 +56,7 @@ if (QualityPolicy.Risk("test.cs", "// [Ignore] is not permitted") != null ||
     QualityPolicy.Risk("build.props", "<AnalysisMode>Recommended</AnalysisMode>") != null ||
     QualityPolicy.Risk("example.cs", "var example = \"// Stryker disable once all\";") != null ||
     !QualityPolicy.AffectsViewers("DevTunnelSvc/Core/Apps/AppAccess.cs") ||
-    !QualityPolicy.AffectsViewers("DevTunnelSvc/BrowserSsh/Terminal.cs") || QualityPolicy.AffectsViewers("README.md"))
+    !QualityPolicy.AffectsViewers("DevTunnelSvc/BrowserSsh/Terminal.cs") ||
+    !QualityPolicy.AffectsViewers("DevTunnelSvc/Views/Workspace.axaml") ||
+    !QualityPolicy.AffectsViewers("eng/BrowserFixture.cs") || QualityPolicy.AffectsViewers("README.md"))
     throw new InvalidDataException("Unexpected suppression or browser test scope.");

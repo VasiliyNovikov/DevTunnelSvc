@@ -49,10 +49,7 @@ internal static class WindowsDesktopClient
         var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var exit = new DesktopExit(instance.Name, () => stopped.TrySetResult(null));
         var remote = new DesktopQueries(instance.Pipe);
-        using var icon = new TrayIcon(instance.Pipe, log.Write, remote.Queries, ex => stopped.TrySetResult(ex), "DevTunnelSvc",
-            tag => TrayMenu.StartWorker(registration.Worker, remote.ServicePid, tag, Process.Start, Environment.ProcessId),
-            (area, title, _) => ShellIconData.TryShowToast(area, title, "The tunnel service is already up to date."),
-            WindowsPlatform.SignInFromTrayAsync, directory, (area, _, _) => area.Show());
+        using var icon = CreateTray(registration, remote, log, ex => stopped.TrySetResult(ex), directory);
         ready.Set();
         using var monitor = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var refresh = WatchVersionAsync(registration, log, monitor.Token);
@@ -67,6 +64,12 @@ internal static class WindowsDesktopClient
         await refresh;
         if (await stopped.Task.WaitAsync(ct) is { } failure) throw new InvalidOperationException("The desktop tray stopped unexpectedly.", failure);
     }
+
+    private static TrayIcon CreateTray(WindowsServiceRegistration registration, DesktopQueries remote, AppLog log, Action<Exception?> stopped, string directory) =>
+        new(registration.Instance!.Pipe, log.Write, remote.Queries, stopped, "DevTunnelSvc",
+            tag => TrayMenu.StartWorker(registration.Worker, remote.ServicePid, tag, Process.Start, Environment.ProcessId),
+            (area, title, _) => ShellIconData.TryShowToast(area, title, "The tunnel service is already up to date."),
+            WindowsPlatform.SignInFromTrayAsync, TrayViewer.Open, directory, (area, _, _) => area.Show());
 
     private static async Task<bool> WatchVersionAsync(WindowsServiceRegistration registration, AppLog log, CancellationToken ct)
     {

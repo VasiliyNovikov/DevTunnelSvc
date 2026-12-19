@@ -1,0 +1,84 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:DevTunnelSvc.Views" FontFamily="avares://Avalonia.Fonts.Inter/Assets#Inter">
+    <UserControl.Styles>
+        <Style Selector="Button"><Setter Property="CornerRadius" Value="6" /></Style>
+        <Style Selector="TextBlock.meta"><Setter Property="Opacity" Value="0.72" /><Setter Property="FontSize" Value="12" /></Style>
+        <Style Selector="Button.port">
+            <Setter Property="Background" Value="{DynamicResource Tint}" />
+            <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Button.viewer"><Setter Property="Padding" Value="8,4" /></Style>
+        <Style Selector="Button#CreateTunnel"><Setter Property="Content" Value="+  _Create tunnel" /></Style>
+        <Style Selector="UserControl.compact Image.brand"><Setter Property="IsVisible" Value="False" /></Style>
+        <Style Selector="UserControl.compact Border.sheet"><Setter Property="Padding" Value="10,10,10,0" /></Style>
+        <Style Selector="UserControl.compact Button#CreateTunnel"><Setter Property="Content" Value="+ Create" /></Style>
+    </UserControl.Styles>
+    <Border Classes="sheet" Background="{DynamicResource Paper}" Padding="22,16,22,0">
+        <Grid RowDefinitions="Auto,Auto,*">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12" Margin="0,0,0,14">
+                <Image Classes="brand" Source="devtunnelsvc.png" Width="40" Height="40" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="Tunnels" FontSize="23" FontWeight="SemiBold" />
+                    <TextBlock Classes="meta" x:Name="Summary" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="Servers" Content="_Servers" IsVisible="False" />
+                    <Button x:Name="Reload" ToolTip.Tip="Refresh tunnels" AutomationProperties.Name="Refresh tunnels">
+                        <PathIcon Width="15" Height="15" Data="M15 3 L15 0 L21 6 L15 12 L15 8 A7 7 0 1 0 17 16 L20 17 A10 10 0 1 1 15 3 Z" />
+                    </Button>
+                    <Button Classes="accent" x:Name="CreateTunnel" AutomationProperties.Name="Create tunnel" />
+                </StackPanel>
+            </Grid>
+            <SelectableTextBlock Grid.Row="1" x:Name="Warning" IsVisible="False" Margin="0,0,0,10" TextWrapping="Wrap" />
+            <TextBlock Grid.Row="2" x:Name="Empty" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                <ItemsControl x:Name="Tunnels" AutomationProperties.Name="Available tunnels and ports">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="ui:TunnelRow">
+                            <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Edge}" BorderThickness="1"
+                                    Padding="16,12" CornerRadius="10" Margin="0,0,0,8">
+                                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12">
+                                    <StackPanel Spacing="5">
+                                        <WrapPanel>
+                                            <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" Margin="0,0,14,0"
+                                                       VerticalAlignment="Center" TextWrapping="Wrap" />
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
+                                                <Ellipse Width="8" Height="8" Fill="{DynamicResource Live}" IsVisible="{Binding Online}" />
+                                                <TextBlock Text="{Binding Status}" FontSize="12" />
+                                            </StackPanel>
+                                        </WrapPanel>
+                                        <TextBlock Classes="meta" Text="{Binding Details}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <Button Grid.Column="1" IsVisible="{Binding CanHost}" Name="Host" Content="+  Host"
+                                            AutomationProperties.Name="{Binding HostLabel}" />
+                                    <Button Grid.Column="1" IsVisible="{Binding CanDelete}" Name="Delete" Content="Delete" />
+                                    <ItemsControl Grid.Row="1" Grid.ColumnSpan="2" ItemsSource="{Binding Ports}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="ui:PortChoice">
+                                                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,9,16,0">
+                                                    <Button Classes="port" Content="{Binding Number}" IsEnabled="{Binding Enabled}"
+                                                            ToolTip.Tip="{Binding Label}" AutomationProperties.Name="{Binding Label}"
+                                                            Name="Port" />
+                                                    <Button Classes="viewer" IsVisible="{Binding ShowViewer}" Content="View"
+                                                            ToolTip.Tip="Open SSH or web preview" Name="View"
+                                                            AutomationProperties.Name="{Binding ViewerLabel}" />
+                                                    <TextBlock Classes="meta" Text="{Binding Traffic}" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Grid>
+    </Border>
+</UserControl>

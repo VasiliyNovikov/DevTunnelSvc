@@ -1,0 +1,14 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Width="500" MaxHeight="720" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        CanResize="False" CanMinimize="False" CanMaximize="False" ShowInTaskbar="False">
+    <Grid Margin="24" RowDefinitions="*,Auto,Auto" RowSpacing="14">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Name="Fields" Spacing="12" />
+        </ScrollViewer>
+        <TextBlock Grid.Row="1" Name="Error" IsVisible="False" TextWrapping="Wrap" />
+        <StackPanel Grid.Row="2" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="8">
+            <Button Name="PrimaryButton" Classes="accent" MinWidth="92" />
+            <Button Name="Cancel" Content="Cancel" IsCancel="True" MinWidth="92" />
+        </StackPanel>
+    </Grid>
+</Window>

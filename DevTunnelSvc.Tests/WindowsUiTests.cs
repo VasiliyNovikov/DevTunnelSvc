@@ -5,6 +5,7 @@ using DevTunnelSvc.Apps;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
+using DevTunnelSvc.Views;
 
 namespace DevTunnelSvc.Tests;
 
@@ -380,13 +381,29 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    public void ViewerUsesTheSelectedRelayAndRejectsDowngradesAndExternalProtocols()
+    {
+        var local = new LocalStatus(SignedIn: true, [])
+        {
+            Servers = [new("first", true, "https://other.invalid/"), new("lab", true, "https://lab.invalid:8443/")]
+        };
+        var port = new PortChoice("lab/web", 2222, "Already listening on localhost:5000", Enabled: false, ShowViewer: true);
+        var uri = TrayViewer.Address(local, port);
+        Assert.AreEqual("https://lab.invalid:8443/connect?name=web&port=2222&desktop=1", uri.AbsoluteUri);
+        Assert.IsTrue(TrayViewer.CanNavigate(uri, new Uri("https://github.com/login")));
+        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri("http://lab.invalid")));
+        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri("https://name@lab.invalid/")));
+        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri("mailto:test@example.invalid")));
+        Assert.ThrowsExactly<InvalidOperationException>(() => TrayViewer.Address(local, port with { Tunnel = "gone/web" }));
+    }
+
+    [TestMethod]
     public async Task IsolatedTrayExercisesRealWindowsAndNeverControlsTheInstalledService()
     {
-        // WinUI has one Application per process and needs the executable's activation manifest,
-        // not vstest's. The same fixture is interactive when started without --test.
+        // Avalonia has a single UI dispatcher per process. The same fixture is interactive without --test.
         var result = await RunDotnetAsync(Path.Combine("eng", "demo.cs"), "--test");
         Assert.AreEqual(0, result.ExitStatus.ExitCode, result.StandardOutput + result.StandardError);
-        Assert.Contains("Isolated WinUI tray passed.", result.StandardOutput);
+        Assert.Contains("Isolated Avalonia tray passed.", result.StandardOutput);
     }
 
     [TestMethod]

@@ -134,8 +134,10 @@ public sealed partial class RelayTests
     });
 
     private static readonly string[] ViewerFiles = ["/vendor/gecko-0.0.1/gecko.wasm.zst", "/vendor/ghostty-0.4.0/ghostty-web.js",
-        "/relay.css", "/devtunnelsvc.png", "/viewer/browser.js"];
+        "/relay.css", "/devtunnelsvc.png", "/viewer/browser.js", "/vendor/ui/workspace.html", "/vendor/ui/client.js",
+        "/vendor/ui/_framework/dotnet.js", "/vendor/ui/_framework/dotnet.native.012345abcd.wasm"];
     private static readonly string[] NonDashboardHosts = ["terminal.localhost", "unconfigured.localhost"];
+    private static readonly string[] InvalidDesktopTargets = ["name=UPPER&port=22", "name=web&port=0", "name=web&port=65536"];
 
     [TestMethod]
     public async Task ViewerHostsServeOnlyIsolatedPagesAndCacheOnlyVersionedDependencies()
@@ -152,9 +154,13 @@ public sealed partial class RelayTests
                     await File.WriteAllTextAsync(asset, "fixture");
                     using var get = new HttpRequestMessage(HttpMethod.Get, path);
                     get.Headers.Host = "preview.localhost:" + relay.Origin.Port;
+                    get.Headers.AcceptEncoding.ParseAdd("gzip");
                     using var response = await relay.Transport.SendAsync(get, relay.Token);
                     Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, path);
-                    if (path.StartsWith("/vendor/", StringComparison.Ordinal))
+                    if (path.StartsWith("/vendor/ui/", StringComparison.Ordinal))
+                        AssertPublicWorkspaceAsset(response, path, relay.Origin.Port);
+                    if (path.EndsWith(".wasm", StringComparison.Ordinal) ||
+                        path.StartsWith("/vendor/gecko-", StringComparison.Ordinal) || path.StartsWith("/vendor/ghostty-", StringComparison.Ordinal))
                     {
                         Assert.IsTrue(response.Headers.CacheControl!.Public);
                         Assert.Contains("immutable", response.Headers.CacheControl.ToString());
@@ -175,6 +181,23 @@ public sealed partial class RelayTests
         finally { files.Delete(true); }
     }
 
+    private static void AssertPublicWorkspaceAsset(HttpResponseMessage response, string path, int port)
+    {
+        if (path.EndsWith(".wasm", StringComparison.Ordinal))
+            Assert.Contains("gzip", response.Content.Headers.ContentEncoding);
+        Assert.AreEqual("*", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        Assert.IsFalse(response.Headers.Contains("Access-Control-Allow-Credentials"));
+        var policy = response.Headers.GetValues("Content-Security-Policy").Single();
+        if (path.EndsWith("workspace.html", StringComparison.Ordinal))
+        {
+            Assert.Contains("sandbox allow-scripts;", policy);
+            Assert.Contains("frame-ancestors 'self'", policy);
+            Assert.Contains($"connect-src https://preview.localhost:{port}/vendor/ui/;", policy);
+            Assert.DoesNotContain("'unsafe-eval'", policy);
+        }
+        else Assert.DoesNotContain("wasm-unsafe-eval", policy);
+    }
+
     [TestMethod]
     public async Task BothFeaturesAreOptIn()
     {
@@ -188,6 +211,9 @@ public sealed partial class RelayTests
         var dashboard = await relay.Http.GetStringAsync("/", relay.Token);
         Assert.DoesNotContain("SSH keys", dashboard);
         Assert.Contains("data-browser=\"false\"", dashboard);
+        using var desktop = await relay.Http.GetAsync("/connect?desktop=1&name=web&port=443", relay.Token);
+        Assert.AreEqual(HttpStatusCode.NotFound, desktop.StatusCode);
+        Assert.Contains("not enabled", await desktop.Content.ReadAsStringAsync(relay.Token));
     }
 
     [TestMethod]
@@ -291,7 +317,9 @@ public sealed partial class RelayTests
         Assert.AreEqual(web, csp.Contains("script-src 'wasm-unsafe-eval' blob:", StringComparison.Ordinal));
         Assert.AreEqual(web, csp.Contains("connect-src blob: data:", StringComparison.Ordinal));
         Assert.AreEqual(web, csp.Contains("/vendor/gecko-", StringComparison.Ordinal));
-        Assert.AreNotEqual(web, csp.Contains("/vendor/ssh/", StringComparison.Ordinal));
+        Assert.AreNotEqual(web, csp.Contains("/vendor/ghostty-", StringComparison.Ordinal));
+        Assert.Contains($"https://{host}/vendor/ui/", csp);
+        Assert.DoesNotContain("/vendor/ssh/", csp);
         Assert.Contains(web ? "/viewer/browser.js" : "/viewer/terminal.js", html);
         Assert.Contains(web ? $"{protocol}://localhost:{port}/" : $"tester@web:{port}", html);
         Assert.Contains($"{dashboard}connect?name=web&port={port}&protocol={protocol}", WebUtility.HtmlDecode(html));
@@ -376,6 +404,27 @@ public sealed partial class RelayTests
         foreach (var username in new[] { "", "abc\nxyz", new string('x', 129) })
             Assert.Contains("SSH username", await Invalid("ssh", "username", username));
         await Invalid("ssh", "username", "user", HttpStatusCode.NotFound);
+    });
+
+    [TestMethod]
+    public Task DesktopViewerSignsInSeparatelyAndReturnsToTheValidatedLivePort() => WithBrowserAsync(async (relay, _) =>
+    {
+        foreach (var query in InvalidDesktopTargets)
+        {
+            using var denied = await relay.Http.GetAsync("/connect?desktop=1&" + query, relay.Token);
+            Assert.AreEqual(HttpStatusCode.NotFound, denied.StatusCode);
+        }
+        const string page = "/connect?name=web&port=8022";
+        using var unsigned = await relay.Http.GetAsync(page, relay.Token);
+        Assert.AreEqual(HttpStatusCode.Unauthorized, unsigned.StatusCode);
+        using var signedIn = await AuthorizeBrowserAsync(relay, page + "&desktop=1&returnUrl=https://example.invalid/");
+        Assert.AreEqual(HttpStatusCode.Redirect, signedIn.StatusCode);
+        Assert.AreEqual(new Uri(relay.Origin, page), new Uri(relay.Origin, signedIn.Headers.Location!));
+        using var offline = await relay.Http.GetAsync(page + "&desktop=1", relay.Token);
+        Assert.AreEqual(HttpStatusCode.NotFound, offline.StatusCode);
+        var host = PublishPort(relay, "web", 8022);
+        try { await CheckProtocolAsync(relay, "port=8022&desktop=1", "ssh"); }
+        finally { relay.Registry.Release(host); }
     });
 
     [TestMethod]

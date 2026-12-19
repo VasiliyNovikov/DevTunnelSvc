@@ -11,9 +11,7 @@ using DevTunnelSvc.Relay;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
 using Microsoft.Playwright;
 
 namespace DevTunnelSvc.Tests;
@@ -27,10 +25,7 @@ public sealed partial class RelayTests
     {
         var cookie = await SignInBrowserAsync(relay);
         using var playwright = await Playwright.CreateAsync();
-        await using var browser = await playwright.Chromium.LaunchAsync(new()
-        {
-            Channel = OperatingSystem.IsWindows() ? "msedge" : null
-        });
+        await using var browser = await BrowserFixture.LaunchAsync(playwright);
         await using var context = await browser.NewContextAsync(new() { IgnoreHTTPSErrors = true, Locale = "en-US" });
         await context.AddCookiesAsync([new()
         {
@@ -68,6 +63,7 @@ public sealed partial class RelayTests
         }
         await WithPageAsync(relay, async page =>
         {
+            await CheckWorkspaceAsync(page);
             string[] expected = ["0 bytes", "1 byte", "999 bytes", "1 KB", "1 MB", "9.86 MB", "1 GB"];
             await Assertions.Expect(page.Locator(".traffic")).ToHaveTextAsync(expected);
             await Assertions.Expect(page.Locator(".port-traffic")).ToHaveTextAsync(expected);
@@ -82,6 +78,7 @@ public sealed partial class RelayTests
                 await Assertions.Expect(link).ToHaveTextAsync("8080", new() { Timeout = 15000 });
                 await Assertions.Expect(card.Locator(".commands code"))
                     .ToHaveTextAsync(["devtunnelsvc host azure/web-0:8080", "devtunnelsvc connect azure/web-0:8080"]);
+                await OpenPublishedPortAsync(page);
                 var pair = relay.Registry.Begin(42, "web-0", 8080);
                 pair.CountToClient(2000);
                 relay.Registry.End(pair);
@@ -94,13 +91,42 @@ public sealed partial class RelayTests
         });
     });
 
+    private static async Task CheckWorkspaceAsync(IPage page)
+    {
+        var frame = page.FrameLocator("#workspace iframe");
+        var canvas = frame.Locator("#app canvas");
+        await Assertions.Expect(canvas).ToBeVisibleAsync(new() { Timeout = 45000 });
+        Assert.IsTrue(await canvas.EvaluateAsync<bool>("() => self.origin === 'null'"));
+        Assert.IsTrue(await canvas.EvaluateAsync<bool>("() => fetch('/?handler=Catalog').then(() => false, () => true)"));
+        // The canvas has no HTML buttons. Click the center of the right-aligned Create action.
+        var bounds = await canvas.BoundingBoxAsync();
+        Assert.IsNotNull(bounds);
+        await frame.Locator("#app").ClickAsync(new() { Position = new() { X = bounds.Width - 82, Y = 37 } });
+        await Assertions.Expect(page.Locator("#create")).ToBeVisibleAsync();
+        await page.Keyboard.PressAsync("Escape");
+        await page.GetByRole(AriaRole.Button, new() { Name = "Text view & CLI commands" }).ClickAsync();
+        await Assertions.Expect(page.Locator("#text-view")).ToBeVisibleAsync();
+    }
+
+    private static async Task OpenPublishedPortAsync(IPage page)
+    {
+        await page.Locator("#view-toggle").ClickAsync();
+        var view = page.FrameLocator("#workspace iframe").Locator("#app");
+        var connection = await page.Context.RunAndWaitForPageAsync(() =>
+            view.ClickAsync(new() { Position = new() { X = 61, Y = 150 } }));
+        try
+        {
+            await Assertions.Expect(connection.Locator("#Port")).ToHaveValueAsync("8080");
+            await Assertions.Expect(connection.Locator("#Name")).ToHaveValueAsync("web-0");
+        }
+        finally { await connection.CloseAsync(); }
+        await page.Locator("#view-toggle").ClickAsync();
+    }
+
     [TestMethod]
     public Task GeckoLoadsApplicationScriptsAndWebSocketsInsideTheTunnel() => WithViewerAssetsAsync(async (relay, _) =>
     {
-        var builder = WebApplication.CreateBuilder();
-        builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
-        await using var app = builder.Build();
+        await using var app = BrowserFixture.Loopback(WebApplication.CreateBuilder());
         var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         app.UseWebSockets();
         app.MapGet("/", () => Results.Content("""
@@ -126,7 +152,8 @@ public sealed partial class RelayTests
             await OpenViewerAsync(page, relay.Origin);
             await Task.WhenAny(connected.Task, page.Locator(".viewer-status.error").WaitForAsync(new() { Timeout = 50000 }));
             Assert.IsTrue(connected.Task.IsCompletedSuccessfully, "The embedded app did not reach its WebSocket.");
-            await Assertions.Expect(page.Locator("#screen")).ToBeVisibleAsync();
+            await Assertions.Expect(page.Locator("#app .avalonia-native-host #screen")).ToBeVisibleAsync();
+            await Assertions.Expect(page.Locator("iframe")).ToHaveCountAsync(0);
             await CheckPreviewScrollbarAsync(page);
             await CheckZoomAsync(page, """
                 () => {
@@ -212,6 +239,8 @@ public sealed partial class RelayTests
                 await OpenSshAsync(page, relay.Origin, map.TunnelPort, "app",
                     message => message.Contains(fingerprint, StringComparison.Ordinal));
                 await Assertions.Expect(page.Locator(".viewer-status")).ToHaveTextAsync("Connected", new() { Timeout = 15000 });
+                await Assertions.Expect(page.Locator("#terminal canvas.avalonia-canvas")).ToBeVisibleAsync();
+                await Assertions.Expect(page.Locator("#terminal canvas, iframe")).ToHaveCountAsync(1);
                 if (OperatingSystem.IsWindows())
                     await page.WaitForFunctionAsync("() => window.received.includes('Hosted app')");
                 else

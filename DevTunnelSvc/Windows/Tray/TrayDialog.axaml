@@ -1,0 +1,12 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Margin="24" ColumnSpacing="16" RowSpacing="16" ColumnDefinitions="Auto,*" RowDefinitions="*,Auto">
+        <Image x:Name="Artwork" Width="44" Height="44" VerticalAlignment="Top" />
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+            <SelectableTextBlock x:Name="Body" TextWrapping="Wrap" />
+        </ScrollViewer>
+        <StackPanel Grid.Row="1" Grid.ColumnSpan="2" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="8">
+            <Button x:Name="Accept" MinWidth="84" IsVisible="False" Classes="accent" />
+            <Button x:Name="Dismiss" MinWidth="84" Content="OK" IsCancel="True" />
+        </StackPanel>
+    </Grid>
+</Window>

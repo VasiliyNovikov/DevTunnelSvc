@@ -1,86 +1,91 @@
+using Avalonia.Controls;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
-using Windows.System;
+using DevTunnelSvc.Views;
 
 namespace DevTunnelSvc.Platform;
 
-public sealed partial class TrayManageDialog : Window
+internal sealed class TrayManageDialog
 {
+    internal Window Window { get; } = Ui.Load<Window>("Tray/TrayManageDialog");
+    internal Workspace Catalog { get; } = new();
+    internal ItemsControl Mappings => Window.GetControl<ItemsControl>("Mappings");
+    private SelectableTextBlock Activity => Window.GetControl<SelectableTextBlock>("Activity");
     private readonly CancellationToken closed;
     private readonly TrayTables tables;
     private readonly TrayChange change;
     private readonly TrayRegistration registration;
-    internal ContentDialog? Editor { get; private set; }
+    internal Window? Editor { get; private set; }
+    private bool busy;
 
-    internal TrayManageDialog(TrayChange change, TrayLogin login, bool allowApps, TrayLayoutFile layout)
+    internal TrayManageDialog(TrayChange change, TrayLogin login, Action<Window, Uri> view, bool allowApps, TrayLayoutFile layout)
     {
         this.change = change;
-        InitializeComponent();
-        TrayWindowHost.Prepare(this, 960, 720, resizable: true);
-        new TrayPlacement(layout, CloudRow, LocalRow).Attach(this, Splitter);
-        registration = new(login, Activity, CancelLogin, ApplyAsync);
-        tables = new(Tunnels, Mappings, allowApps, EditAsync, mapping =>
-            SendAsync(Request.RemoveMapping(mapping.Host, mapping.Name), "Disconnecting...", reload: mapping.Host));
+        Window.GetControl<ContentControl>("Catalog").Content = Catalog.Root;
+        TrayWindowHost.Prepare(Window, 960, 790, resizable: true);
+        new TrayPlacement(layout, Window).Attach();
+        registration = new(login, Activity, Window.GetControl<Button>("CancelLogin"), ApplyAsync);
+        tables = new(Catalog, Mappings);
         var lifetime = new CancellationTokenSource();
         closed = lifetime.Token;
-        Closed += (_, _) => { lifetime.Cancel(); Editor?.Hide(); lifetime.Dispose(); };
-        BindActions();
+        Window.Closed += (_, _) => { lifetime.Cancel(); lifetime.Dispose(); };
+        BindActions(view, allowApps);
     }
 
-    private void BindActions()
+    private void BindActions(Action<Window, Uri> view, bool allowApps)
     {
-        Servers.Click += async (_, _) => await EditAsync(TrayServers.Manage(tables.Local));
-        CreateTunnel.Click += async (_, _) => await EditAsync(TrayEditor.Create(tables.Servers));
-        Reload.Click += async (_, _) => await ApplyAsync(null, "Refreshing...", reload: true, closed);
-        Dismiss.Click += (_, _) => Close();
-        var key = new KeyboardAccelerator { Key = VirtualKey.Escape };
-        key.Invoked += (_, e) => { e.Handled = true; if (Editor is not null) Editor.Hide(); else Close(); };
-        ((FrameworkElement)Content).KeyboardAccelerators.Add(key);
+        Catalog.Servers.IsVisible = true;
+        Catalog.Servers.Click += async (_, _) => await EditAsync(TrayServers.Manage(tables.Local));
+        Catalog.CreateTunnel.Click += async (_, _) => await EditAsync(TrayEditor.Create(tables.Servers));
+        Catalog.Reload.Click += async (_, _) => await ApplyAsync(null, "Refreshing...", reload: true, closed);
+        Catalog.Connect += async port => await EditAsync(TrayEditor.Connect(port.Tunnel, port.Number));
+        Catalog.View += port => OpenViewer(view, port);
+        Catalog.Host += async name => await EditAsync(new TrayHostForm(tables.Servers, allowApps, TunnelKey.Parse(name)).Editor);
+        Mappings.AddHandler(Button.ClickEvent, async (_, e) =>
+        {
+            if (e.Source is Button { DataContext: MappingRow { Mapping: var mapping } })
+                await SendAsync(Request.RemoveMapping(mapping.Host, mapping.Name), "Disconnecting...", reload: mapping.Host);
+        });
+        Window.GetControl<Button>("Dismiss").Click += (_, _) => Window.Close();
+    }
+
+    private void OpenViewer(Action<Window, Uri> view, PortChoice port)
+    {
+        try { view(Window, TrayViewer.Address(tables.Local, port)); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            Activity.Text = $"Could not open the viewer. Refresh the relay list and check WebView2. ({AppLog.ErrorCode(ex)})";
+        }
     }
 
     internal TrayStatusTarget Refresh(LocalStatus local)
     {
         SetLocal(local);
-        SetTunnels([], null);
-        CloudEmpty.Text = local.CanList ? "Loading tunnels..." : "Choose Servers to add a relay and get started.";
+        tables.Loading();
         Activity.Text = "";
-        return new(SetTunnels, closed);
+        return new(tables.SetTunnels, closed);
     }
 
     private void SetLocal(LocalStatus local)
     {
         tables.SetLocal(local);
-        SignIn.Text = local.SignedIn ? "Signed in" : "Signed out";
-        LocalHeading.Text = $"Local hosts and connections ({local.Mappings.Length})";
-        LocalEmpty.Visibility = local.Mappings.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        UpdateActions();
-    }
-
-    private void SetTunnels(IReadOnlyList<TunnelSummary> rows, string? error)
-    {
-        CloudHeading.Text = $"Available tunnels ({rows.Count})";
-        Warning.Text = error ?? "";
-        Warning.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
-        CloudEmpty.Text = error is null ? "Create a tunnel to host your first port." : "No tunnels available.";
-        CloudEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        tables.SetTunnels(rows);
+        Window.GetControl<TextBlock>("SignIn").Text = local.SignedIn ? "Signed in" : "Signed out";
+        Window.GetControl<TextBlock>("LocalHeading").Text = $"Local hosts and connections ({local.Mappings.Length})";
+        Window.GetControl<TextBlock>("LocalEmpty").IsVisible = local.Mappings.Length == 0;
     }
 
     private void UpdateActions()
     {
-        Tunnels.IsEnabled = Mappings.IsEnabled = Reload.IsEnabled = Servers.IsEnabled = !Progress.IsActive;
-        CreateTunnel.IsEnabled = !Progress.IsActive && tables.Servers.Length != 0;
+        Catalog.Root.IsEnabled = Mappings.IsEnabled = !busy;
+        Catalog.CreateTunnel.IsEnabled = tables.Servers.Length != 0;
     }
 
     private async Task EditAsync(TrayEditor form)
     {
-        if (Editor is not null || Progress.IsActive) return;
+        if (Editor is not null || busy) return;
         Editor = form.Dialog;
         Request? request;
-        try { request = await form.PromptAsync(((FrameworkElement)Content).XamlRoot, closed); }
+        try { request = await form.PromptAsync(Window, closed); }
         finally { Editor = null; }
         if (request is not null) await SubmitAsync(request);
     }
@@ -105,8 +110,8 @@ public sealed partial class TrayManageDialog : Window
 
     private async Task<bool> ApplyAsync(TrayOperation? operation, string pending, bool reload, CancellationToken ct)
     {
-        if (Progress.IsActive) return false;
-        Progress.IsActive = true;
+        if (busy) return false;
+        busy = true;
         Activity.Text = pending;
         UpdateActions();
         try { return await change(operation, local => AfterChange(local, reload), ct); }
@@ -114,7 +119,7 @@ public sealed partial class TrayManageDialog : Window
         {
             if (!closed.IsCancellationRequested)
             {
-                Progress.IsActive = false;
+                busy = false;
                 Activity.Text = "";
                 UpdateActions();
             }

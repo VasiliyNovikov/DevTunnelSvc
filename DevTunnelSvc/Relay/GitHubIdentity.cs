@@ -59,7 +59,7 @@ internal sealed class GitHubAllowlist
 
 internal sealed class BrowserLogin(GitHubIdentity identity, GitHubAllowlist allowed)
 {
-    private const string Provider = "GitHub";
+    internal const string Provider = "GitHub";
 
     internal void Configure(IServiceCollection services, HttpClient github, string secret)
     {

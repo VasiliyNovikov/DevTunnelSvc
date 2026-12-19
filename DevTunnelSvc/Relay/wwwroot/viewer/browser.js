@@ -49,10 +49,19 @@ async function run() {
         return;
     }
     report('Loading browser...');
-    const { Gecko } = await import('/vendor/gecko-0.0.1/gecko.js');
+    const [{ Gecko }, client] = await Promise.all([
+        import('/vendor/gecko-0.0.1/gecko.js'), import('/vendor/ui/client.js')
+    ]);
+    await client.run('preview', {});
     const address = document.querySelector('#address');
     const canvas = document.querySelector('#screen');
     const viewport = document.querySelector('#viewport');
+    // Avalonia Browser places the single NativeControlHost's HTML child here.
+    // Move the real input canvas once, without copying Gecko frames through .NET.
+    const host = document.querySelector('#app .avalonia-native-host > div:only-child');
+    if (!host) throw new Error('Missing Avalonia preview host.');
+    host.append(viewport);
+    viewport.hidden = false;
     let zoom = 1;
     const width = () => Math.min(2560, Math.max(1, Math.floor(viewport.clientWidth / zoom)));
     const height = () => Math.min(1600, Math.max(1, Math.floor(viewport.clientHeight / zoom)));

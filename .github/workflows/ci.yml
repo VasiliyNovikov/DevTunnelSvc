@@ -148,6 +148,7 @@ jobs:
         run: |
           if [ ! -x /usr/sbin/sshd ]; then sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends openssh-server; fi
           sudo install -d -m 0755 /run/sshd
+          dotnet workload install wasm-tools
           dotnet eng/relay-assets.cs --terminal --preview
           dotnet build DevTunnelSvc.slnx -c Release -p:RelayBrowserTests=true
           pwsh DevTunnelSvc.Tests/bin/Linux/Release/net11.0/playwright.ps1 install --with-deps chromium --only-shell

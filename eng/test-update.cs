@@ -272,7 +272,7 @@ internal sealed class FixtureCli(string image, string state, string bundles)
         try
         {
             Run(["stop"]);
-            // The shutdown reply precedes WinUI teardown. Allow the same grace period as UpdateHandoff.
+            // The shutdown reply precedes tray teardown. Allow the same grace period as UpdateHandoff.
             if (!service.WaitForExit(30_000))
                 throw new TimeoutException($"Isolated service PID {pid} did not stop.\nApplication log:\n{File.ReadAllText(Path.Combine(state, "app.log"))}");
         }

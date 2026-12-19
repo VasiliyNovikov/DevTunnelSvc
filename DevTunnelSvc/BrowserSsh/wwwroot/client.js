@@ -1,16 +1,12 @@
 import { dotnet } from './_framework/dotnet.js';
 
-export async function run(ui) {
-    const { runMain, getConfig, setModuleImports } = await dotnet.create();
-    setModuleImports('terminal', {
-        verify: ui.verify.bind(ui),
-        failed: ui.failed,
-        write: ui.write,
-        ready: ui.ready,
-        rows: () => ui.rows,
-        cols: () => ui.cols
-    });
-    const exit = await runMain(getConfig().mainAssemblyName, [ui.url]);
-    if (exit === 0) ui.closed();
-    else ui.failed('The SSH client stopped unexpectedly.');
+export async function run(surface, bindings, ...args) {
+    const { runMain, getConfig, setModuleImports, getAssemblyExports } = await dotnet.create();
+    setModuleImports(surface, bindings);
+    const exit = await runMain(getConfig().mainAssemblyName, [surface, ...args]);
+    if (exit !== 0) throw new Error('Browser UI stopped unexpectedly.');
+    if (surface === 'terminal') {
+        const api = await getAssemblyExports(getConfig().mainAssemblyName);
+        return api.DevTunnelSvc.BrowserSsh.BrowserSession.RunAsync;
+    }
 }

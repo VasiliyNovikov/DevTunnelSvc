@@ -34,6 +34,7 @@
     <PackageReference Include="MSTest" />
     <PackageReference Include="Tmds.Ssh" />
     <PackageReference Include="Microsoft.Playwright" Condition="'$(RelayBrowserTests)' == 'true'" />
+    <Compile Include="..\eng\BrowserFixture.cs" Condition="'$(RelayBrowserTests)' == 'true'" />
     <Compile Remove="RelayBrowserTests.cs" Condition="'$(RelayBrowserTests)' != 'true'" />
   </ItemGroup>
 

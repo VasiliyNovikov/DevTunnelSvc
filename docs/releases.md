@@ -28,7 +28,7 @@ On Windows use `wslc build` with `--output type=tar,dest=artifacts/linux-release
 
 Omit the version for a `0.0.0-dev` package. The script runs `--version` and `--help` on the actual deliverable (after extraction on Windows). Keep [asset names](../README.md#manual-download) stable for installers and self-update. Windows ZIPs contain only `devtunnelsvc.exe`; Linux ships `devtunnelsvc` under a RID-suffixed asset name. Both go to `artifacts/packages/<rid>/`.
 
-The Windows console executable bundles the Windows App SDK with full-content extraction. WinUI 3 dialogs and tray UI must stay Windows-only. Load icons at display size from `ApplicationIcon`, not loose images. Use theme resources and retain system colors in high contrast.
+The Windows console executable bundles Avalonia with full-content extraction. Retain extraction for late assembly loads during replacement; exercise `eng/test-update.cs` after packaging changes. The Win32 tray and WebView2 adapter must stay Windows-only. Load icons at display size from `ApplicationIcon`, not loose images. Use theme resources and retain system colors in high contrast.
 
 ## Update lifetime
 

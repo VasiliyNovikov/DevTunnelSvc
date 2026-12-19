@@ -1,0 +1,10 @@
+<Window xmlns="https://github.com/avaloniaui" Title="DevTunnelSvc Viewer">
+    <Grid RowDefinitions="Auto,*">
+        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12" Margin="12,8">
+            <Button Name="Back" Content="Back" />
+            <TextBlock Grid.Column="1" Name="Origin" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <Button Grid.Column="2" Name="Connect" Content="Open connection" />
+        </Grid>
+        <ContentControl Grid.Row="1" Name="Page" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+    </Grid>
+</Window>

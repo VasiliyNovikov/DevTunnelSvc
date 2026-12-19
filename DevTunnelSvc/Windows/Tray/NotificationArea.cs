@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using DevTunnelSvc.Updates;
-using Microsoft.UI.Dispatching;
+using Avalonia.Threading;
 
 namespace DevTunnelSvc.Platform;
 
@@ -16,7 +16,7 @@ internal sealed partial class NotificationArea : IDisposable
     private readonly SynchronizationContext thread;
     private readonly Func<ShellIconData, string, string, bool> tryShowToast;
     private readonly CancellationToken shutdown;
-    private readonly DispatcherQueueTimer clickTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
+    private readonly DispatcherTimer clickTimer = new();
     private Point? pendingMenu;
     private readonly uint taskbarCreated = RegisterMessage("TaskbarCreated");
     private bool shown, disposed;
@@ -50,7 +50,6 @@ internal sealed partial class NotificationArea : IDisposable
         shutdown = ct;
         thread = SynchronizationContext.Current ?? throw new InvalidOperationException("The tray requires a UI dispatcher.");
         clickTimer.Interval = TimeSpan.FromMilliseconds(GetDoubleClickTime());
-        clickTimer.IsRepeating = false;
         clickTimer.Tick += OnClickTimeout;
         procedure = ReceiveMessage;
         artwork = TrayWindowHost.LoadIcon(GetSystemMetrics(49)); // SM_CXSMICON
@@ -100,7 +99,7 @@ internal sealed partial class NotificationArea : IDisposable
     {
         if (defer)
         {
-            if (clickTimer.IsRunning) return;
+            if (clickTimer.IsEnabled) return;
             pendingMenu = point;
             clickTimer.Start();
             return;
@@ -118,8 +117,9 @@ internal sealed partial class NotificationArea : IDisposable
         ManageRequested?.Invoke();
     }
 
-    private void OnClickTimeout(DispatcherQueueTimer sender, object args)
+    private void OnClickTimeout(object? sender, EventArgs args)
     {
+        clickTimer.Stop();
         if (IsActive && pendingMenu is { } point) MenuRequested?.Invoke(point);
         pendingMenu = null;
     }

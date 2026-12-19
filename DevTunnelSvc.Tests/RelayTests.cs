@@ -661,9 +661,9 @@ public sealed partial class RelayTests
         await AssertDashboardSignedOutAsync(relay);
     }
 
-    private static async Task<HttpResponseMessage> AuthorizeBrowserAsync(LoopbackRelay relay)
+    private static async Task<HttpResponseMessage> AuthorizeBrowserAsync(LoopbackRelay relay, string loginPath = "/login")
     {
-        using var login = await relay.Http.GetAsync("/login", relay.Token);
+        using var login = await relay.Http.GetAsync(loginPath, relay.Token);
         var query = System.Web.HttpUtility.ParseQueryString(login.Headers.Location!.Query);
         Assert.AreEqual(RelayApi.ClientId, query["client_id"]);
         Assert.AreEqual("S256", query["code_challenge_method"]);

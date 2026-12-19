@@ -196,7 +196,9 @@ The dashboard stays signed in for seven days from sign-in, including across brow
 
 #### Connect from the dashboard
 
-If the operator [enables browser access](#enable-browser-access), click a published port under **My tunnels**. **Open with** suggests SSH for ports ending in `22` (like `2222`), HTTPS for ports ending in `443` (like `8443`), and HTTP for all others, including `80` and `8080`. You can change the protocol before connecting. These are **tunnel ports**, not necessarily the application's local ports. Only the host needs DevTunnelSvc installed.
+The dashboard and Windows **Manage** share the same Avalonia XAML tunnel list. Choose **Text view & CLI commands** for accessible HTML links, machine setup and copyable commands, including when WebAssembly is unavailable.
+
+If the operator [enables browser access](#enable-browser-access), click a published port. **Open with** suggests SSH for ports ending in `22` (like `2222`), HTTPS for ports ending in `443` (like `8443`), and HTTP for all others, including `80` and `8080`. You can change the protocol before connecting. These are **tunnel ports**, not necessarily the application's local ports. Only the host needs DevTunnelSvc installed.
 
 In either viewer, use **-** and **+** to zoom out or in. Click the percentage to reset to 100% without reconnecting.
 
@@ -304,7 +306,7 @@ Set these optional GitHub `relay` environment variables, then run **Deploy relay
 
 With browser access enabled, protected profiles under `/home/data/devtunnelsvc-browser` store revocable login IDs, public keys, pinned vault references and trusted host fingerprints, not private keys or terminal traffic. Existing dashboard users sign in once when first enabling this feature. Keep this directory and the Data Protection key ring private and persistent. Removing a key assignment or changing its owner/version takes effect on redeploy. Use a new version to reassign a revoked key.
 
-For a non-workflow build run `dotnet eng/relay-assets.cs --preview --terminal` **before publishing**, omitting disabled viewers. The driver verifies pinned archives and uses the .NET 11 SDK to publish the SSH client for `--terminal`. All assets are served locally; no Node.js or runtime CDN is used. Set `Browser__DashboardHost`, `Browser__PreviewHost` and/or `Browser__TerminalHost`, `Browser__DataDirectory` (absolute, outside `wwwroot`) and, for SSH, `Browser__VaultUri`. Use the same HTTPS port for all origins. The browser builds and license/source links are listed in [notices](DevTunnelSvc/Relay/wwwroot/viewer/notices.txt). Review upstream Gecko updates before replacing the pinned experimental build.
+For a non-workflow build install the .NET 11 `wasm-tools` workload, then run `dotnet eng/relay-assets.cs --preview --terminal` **before publishing**, omitting disabled viewers. With no flags the driver builds only the dashboard assets. All assets are served locally; no runtime CDN is used. Set `Browser__DashboardHost`, `Browser__PreviewHost` and/or `Browser__TerminalHost`, `Browser__DataDirectory` (absolute, outside `wwwroot`) and, for SSH, `Browser__VaultUri`. Use the same HTTPS port for all origins. The browser builds and license/source links are listed in [notices](DevTunnelSvc/Relay/wwwroot/viewer/notices.txt). Review upstream Gecko updates before replacing the pinned experimental build.
 
 **SSH compatibility:** the browser client uses Microsoft Dev Tunnels SSH and Bouncy Castle. The server must support P-256 ECDH, AES-256-CTR and an Ed25519, RSA SHA-2 or ECDSA P-256 host key. For login the client prefers `rsa-sha2-512` and uses `rsa-sha2-256` when the server advertises only that RSA SHA-2 option.
 
@@ -349,15 +351,25 @@ For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` pr
 
 - **Servers** lists registered relays. Add a trusted HTTPS address and sign in with GitHub. The first server name is optional. If you cancel sign-in, enter the same name and address to retry. Disconnect the server's local mappings before removing it. Removal forgets the registration and sign-in on this PC, not the tunnels on the relay.
 - **Create tunnel** reserves a name on a signed-in server. Leave the name blank to generate one.
-- Use **+** beside a tunnel to host a **Port**, a fixed **App** or an **SSH** server. The **+** stays available for additional ports. The local port defaults to the tunnel port. For an app, enter a full executable path or a name on `PATH`. Its working folder defaults to the executable's folder. [App](#forward-an-interactive-cli-app-over-ssh) and [SSH](#host-an-ssh-server-for-remote-commands) require the per-user service. Check `authorized_keys` first: SSH grants full shell and file access. Verify the fingerprint with `devtunnelsvc status`.
-- **Available tunnels** shows who is hosting each tunnel: **This PC**, **Remote** or **Offline**. Click a published port, keep or change the **Local listen port** and choose **Connect**. Already mapped ports are disabled.
-- Use the **×** on a local row to disconnect and forget just that host or client mapping, even if the relay list is unavailable. Closing **Manage** leaves mappings running.
+- Use **+ Host** to publish a **Port**, a fixed **App** or an **SSH** server. The local port defaults to the tunnel port. For an app, enter a full executable path or a name on `PATH`. Its working folder defaults to the executable's folder. [App](#forward-an-interactive-cli-app-over-ssh) and [SSH](#host-an-ssh-server-for-remote-commands) require the per-user service. Check `authorized_keys` first: SSH grants full shell and file access. Verify the fingerprint with `devtunnelsvc status`.
+- **Tunnels** shows who is hosting each tunnel: **This PC**, **Remote** or **Offline**. Click the port number, keep or change the **Local listen port** and choose **Connect**. Already mapped ports are disabled.
+- Choose **View** beside a live port for an SSH terminal or Gecko web preview, even if a listener already exists. This opens the selected relay's [browser connection flow](#connect-from-the-dashboard) in a private WebView2 window, not a new local mapping. Check the displayed origin and sign in separately. The operator must enable the viewer. **Open connection** returns to the selected port, for example after setting up an SSH key.
+- **Disconnect** forgets just that local mapping, even if the relay list is unavailable. Closing **Manage** closes its viewers but leaves mappings running.
 
 **About** shows the version. **Exit** stops the default sign-in service; in [Windows Service mode](#optional-windows-service), it closes only the tray.
 
-**Try the Windows UI without a service.** From a checkout with the .NET 11 SDK, run `dotnet eng\demo.cs`. It opens the real WinUI Manage window and adds a separate **DevTunnelSvc Demo** notification-area icon (look in the overflow if hidden). Try `8080` on `demo/atlas-web` with local port `5000`, disconnect either row, or host another port with **+**. You can also add a sample server such as `https://relay.example.net` and create a tunnel. **Exit** removes only the demo icon. All server and tunnel data stays in memory; only window layout is saved in `demo-layout` beside the standalone demo. No real sign-in, app launches, listeners, tunnels, downloads or service restarts occur.
+**Try Windows without a service.** From a checkout with the .NET 11 SDK, run `dotnet eng\demo.cs`. It opens the native Avalonia Manage window and adds a separate **DevTunnelSvc Demo** notification-area icon (look in the overflow if hidden). Try `8080` on `demo/atlas-web` with local port `5000`, disconnect either row, or host another port with **+ Host**. You can also add a sample server such as `https://relay.example.net` and create a tunnel. **Exit** removes only the demo icon. All server and tunnel data stays in memory; only window layout is saved in `demo-layout` beside the standalone demo. No real sign-in, app launches, listeners, tunnels, downloads or service restarts occur.
 
-Use `--scenario signed-out`, `offline`, `current`, or `update-error` to explore those states. `dotnet eng\demo.cs --capture manage.png` saves the sample window and its real tray menu (`manage.tray.png`) without capturing the desktop. The standalone demo is written separately under `artifacts\winui-demo\<rid>\standalone`.
+Use `--scenario signed-out`, `offline`, `current`, or `update-error` to explore those states. `dotnet eng\demo.cs --capture manage.png` saves the sample window and tray menu (`manage.tray.png`) without capturing the desktop. The standalone demo is written under `artifacts\avalonia-demo\<rid>\standalone`.
+
+**Try both UIs and viewers.** With the .NET 11 `wasm-tools` workload and a current WebView2 runtime:
+
+```powershell
+dotnet eng\relay-assets.cs --terminal --preview
+dotnet eng\demo-browser.cs --windows
+```
+
+Open the printed loopback URL. Choose `22` for the simulated shell (`help`, `size`, `status`, `clear`) or `8080` for an interactive local page rendered by Gecko. On Windows use the adjacent **View** buttons. No GitHub login, keys, real shell or tunnel is used. Exit the demo tray to stop both. Omit `--windows` to run the browser demo alone, or add `--capture artifacts\showcase` to save screenshots and exit.
 
 ### Updates
 
@@ -406,7 +418,7 @@ Report the version and sign-in state from devtunnelsvc --version and devtunnelsv
 
 ### Manual download
 
-Choose a [release asset](https://github.com/VasiliyNovikov/DevTunnelSvc/releases). These self-contained, single-file ReadyToRun binaries include .NET. Windows also bundles WinUI and extracts the full runtime to a per-user cache on first launch; a separate Windows App Runtime installation is not needed. Linux does not include WinUI.
+Choose a [release asset](https://github.com/VasiliyNovikov/DevTunnelSvc/releases). These self-contained, single-file ReadyToRun binaries include .NET. Windows bundles Avalonia and extracts the full runtime to a per-user cache on first launch. Only the optional Windows **View** action requires the Microsoft Edge WebView2 runtime. Linux does not include the UI.
 
 | OS | x64 | Arm64 |
 | --- | --- | --- |

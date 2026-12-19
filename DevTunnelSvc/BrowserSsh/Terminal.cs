@@ -88,7 +88,7 @@ internal static partial class Terminal
     }
 }
 
-internal sealed class BrowserSession() : SshClientSession(BrowserAlgorithms.Create(), new TraceSource("BrowserSsh", SourceLevels.Off))
+internal sealed partial class BrowserSession() : SshClientSession(BrowserAlgorithms.Create(), new TraceSource("BrowserSsh", SourceLevels.Off))
 {
     private readonly TaskCompletionSource authenticationReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -99,9 +99,10 @@ internal sealed class BrowserSession() : SshClientSession(BrowserAlgorithms.Crea
         if (message is ServiceAcceptMessage { ServiceName: "ssh-userauth" }) authenticationReady.TrySetResult();
     }
 
-    internal static async Task Main(string[] args)
+    [JSExport]
+    internal static async Task RunAsync(string socket)
     {
-        try { await ConnectAsync(new Uri(args[0])); }
+        try { await ConnectAsync(new Uri(socket)); }
         catch (SshConnectionException ex) { Terminal.Failed($"SSH connection failed ({ex.DisconnectReason})."); }
         catch (Exception ex) when (ex is CryptographicException or JsonException or InvalidDataException)
         {

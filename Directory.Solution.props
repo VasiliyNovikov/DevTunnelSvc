@@ -1,5 +1,5 @@
 <Project InitialTargets="RequireNativeSolutionPlatform">
-  <!-- WinUI's XAML compiler and systemd packaging run on their native platforms. -->
+  <!-- The desktop and systemd hosts are built and exercised on their native platforms. -->
   <PropertyGroup Condition="'$(Platform)' == ''">
     <Platform Condition="'$(OS)' == 'Windows_NT'">Windows</Platform>
     <Platform Condition="'$(OS)' != 'Windows_NT'">Linux</Platform>

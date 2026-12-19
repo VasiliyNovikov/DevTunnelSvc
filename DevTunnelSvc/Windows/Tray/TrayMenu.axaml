@@ -1,0 +1,16 @@
+<ContextMenu xmlns="https://github.com/avaloniaui" Placement="Bottom">
+    <MenuItem Name="Manage" Header="_Manage">
+        <MenuItem.Icon><PathIcon Data="M1 2H19V16H1Z M3 4V14H17V4Z M6 18H14V20H6Z" /></MenuItem.Icon>
+    </MenuItem>
+    <MenuItem Name="Update" Header="Check for _updates">
+        <MenuItem.Icon><PathIcon Data="M15 3L15 0L21 6L15 12L15 8A7 7 0 1 0 17 16L20 17A10 10 0 1 1 15 3Z" /></MenuItem.Icon>
+    </MenuItem>
+    <MenuItem Name="Automatic" Header="Auto-up_date" ToggleType="CheckBox" />
+    <MenuItem Name="About" Header="_About">
+        <MenuItem.Icon><PathIcon Data="M0 10A10 10 0 1 1 20 10A10 10 0 1 1 0 10 M9 8V16H11V8Z M9 4V6H11V4Z" /></MenuItem.Icon>
+    </MenuItem>
+    <Separator />
+    <MenuItem Name="Exit" Header="E_xit">
+        <MenuItem.Icon><PathIcon Data="M2 3L3 2L10 9L17 2L18 3L11 10L18 17L17 18L10 11L3 18L2 17L9 10Z" /></MenuItem.Icon>
+    </MenuItem>
+</ContextMenu>

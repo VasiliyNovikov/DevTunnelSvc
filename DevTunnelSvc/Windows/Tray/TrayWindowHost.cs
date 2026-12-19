@@ -1,70 +1,83 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
-using Microsoft.UI;
-using Microsoft.UI.System;
-using Microsoft.UI.Windowing;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Media.Imaging;
-using Windows.Graphics;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Platform;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using Bitmap = Avalonia.Media.Imaging.Bitmap;
 
 namespace DevTunnelSvc.Platform;
 
 internal static partial class TrayWindowHost
 {
-    [LibraryImport("user32.dll")]
-    private static partial uint GetDpiForWindow(nint hwnd);
-
     [LibraryImport("dwmapi.dll")]
     private static partial int DwmSetWindowAttribute(nint hwnd, int attribute, in int value, int size);
+
+    internal static nint Handle(Window window) => window.TryGetPlatformHandle()?.Handle
+        ?? throw new InvalidOperationException("The desktop window is not available.");
 
     internal static Icon LoadIcon(int pixels) => Icon.ExtractIcon(ServiceLifetime.ApplicationExecutable(), 0, pixels)
         ?? throw new InvalidOperationException("Could not load the embedded DevTunnelSvc icon.");
 
     internal static void Prepare(Window window, int width, int height, bool resizable)
     {
-        var scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(window)) / 96d;
-        var app = window.AppWindow;
-        var display = DisplayArea.GetFromWindowId(app.Id, DisplayAreaFallback.Primary);
-        var area = display.WorkArea;
-        var w = Math.Min(area.Width, (int)Math.Round(width * scale));
-        var h = Math.Min(area.Height, (int)Math.Round(height * scale));
-        app.MoveAndResize(new RectInt32(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h), display);
-        var presenter = (OverlappedPresenter)app.Presenter;
-        presenter.IsResizable = presenter.IsMaximizable = resizable;
-        presenter.IsMinimizable = false;
+        var area = window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary;
+        var max = area?.WorkingArea.Size.ToSize(area.Scaling) ?? new Avalonia.Size(width, height);
+        window.Width = Math.Min(width, max.Width);
+        window.Height = Math.Min(height, max.Height);
+        window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        window.CanResize = window.CanMaximize = resizable;
+        window.CanMinimize = window.ShowInTaskbar = false;
         if (resizable)
         {
-            presenter.PreferredMinimumWidth = Math.Min(area.Width, (int)(600 * scale));
-            presenter.PreferredMinimumHeight = Math.Min(area.Height, (int)(440 * scale));
+            window.MinWidth = Math.Min(600, max.Width);
+            window.MinHeight = Math.Min(440, max.Height);
         }
-        app.IsShownInSwitchers = false;
+        using var icon = LoadIcon((int)Math.Round(16 * window.RenderScaling));
+        using var bytes = new MemoryStream();
+        icon.Save(bytes);
+        bytes.Position = 0;
+        window.Icon = new WindowIcon(bytes);
         FollowCaptionTheme(window);
-        var icon = LoadIcon((int)Math.Round(16 * scale));
-        window.Closed += (_, _) => icon.Dispose();
-        app.SetIcon(Win32Interop.GetIconIdFromIcon(icon.Handle));
     }
 
     private static void FollowCaptionTheme(Window window)
     {
-        var root = (FrameworkElement)window.Content;
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        var settings = ThemeSettings.CreateForWindowId(window.AppWindow.Id);
-        var queue = window.DispatcherQueue;
+        var settings = Application.Current!.PlatformSettings!;
         var closed = false;
-        void Apply()
+        void Apply(object? sender, EventArgs args)
         {
             if (closed) return;
-            var dark = !settings.HighContrast && root.ActualTheme == ElementTheme.Dark ? 1 : 0;
+            var contrast = settings.GetColorValues().ContrastPreference == ColorContrastPreference.High;
+            SetContrast(window, contrast);
+            var dark = !contrast && window.ActualThemeVariant == ThemeVariant.Dark ? 1 : 0;
             const int immersiveDarkMode = 20;
-            _ = CheckCaptionResult(DwmSetWindowAttribute(hwnd, immersiveDarkMode, in dark, sizeof(int)));
+            _ = CheckCaptionResult(DwmSetWindowAttribute(Handle(window), immersiveDarkMode, in dark, sizeof(int)));
         }
-        void OnTheme(FrameworkElement sender, object args) => Apply();
-        void OnContrast(ThemeSettings sender, object args) => queue.TryEnqueue(Apply);
-        root.ActualThemeChanged += OnTheme;
-        settings.Changed += OnContrast;
-        window.Closed += (_, _) => { closed = true; settings.Changed -= OnContrast; root.ActualThemeChanged -= OnTheme; };
-        Apply();
+        void ContrastChanged(object? sender, PlatformColorValues args) => Dispatcher.UIThread.Post(() => Apply(window, EventArgs.Empty));
+        window.Opened += Apply;
+        window.ActualThemeVariantChanged += Apply;
+        settings.ColorValuesChanged += ContrastChanged;
+        window.Closed += (_, _) => { closed = true; settings.ColorValuesChanged -= ContrastChanged; };
+    }
+
+    private static void SetContrast(Window window, bool contrast)
+    {
+        void Set(string name, Color color)
+        {
+            if (contrast) window.Resources[name] = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromUInt32((uint)color.ToArgb()));
+            else window.Resources.Remove(name);
+        }
+        Set("Paper", SystemColors.Window);
+        Set("Panel", SystemColors.Window);
+        Set("Edge", SystemColors.WindowText);
+        Set("Live", SystemColors.HotTrack);
+        Set("Accent", SystemColors.HighlightText);
+        Set("Tint", SystemColors.Highlight);
+        if (contrast) window.Foreground = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromUInt32((uint)SystemColors.WindowText.ToArgb()));
+        else window.ClearValue(Avalonia.Controls.Primitives.TemplatedControl.ForegroundProperty);
     }
 
     internal static bool CheckCaptionResult(int hr)
@@ -77,23 +90,18 @@ internal static partial class TrayWindowHost
 
     internal static void Present(Window window)
     {
-        if (window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } minimized)
-            minimized.Restore();
+        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+        if (!window.IsVisible) window.Show();
         window.Activate();
     }
 
-    internal static void SetArtwork(Microsoft.UI.Xaml.Controls.Image image)
+    internal static Bitmap Artwork(int pixels)
     {
-        var pixels = (int)Math.Round(image.Width * image.XamlRoot.RasterizationScale);
-        if (image.Source is BitmapImage current && current.PixelWidth == pixels) return;
         using var icon = LoadIcon(pixels);
         using var bitmap = icon.ToBitmap();
         using var png = new MemoryStream();
         bitmap.Save(png, ImageFormat.Png);
         png.Position = 0;
-        using var stream = png.AsRandomAccessStream();
-        var source = new BitmapImage();
-        source.SetSource(stream);
-        image.Source = source;
+        return new Bitmap(png);
     }
 }

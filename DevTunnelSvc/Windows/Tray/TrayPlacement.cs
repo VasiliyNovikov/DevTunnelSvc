@@ -1,71 +1,61 @@
-using Microsoft.UI.Windowing;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Input;
-using Windows.System;
+using Avalonia;
+using Avalonia.Controls;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed class TrayPlacement(TrayLayoutFile file, RowDefinition cloud, RowDefinition local)
+internal sealed class TrayPlacement(TrayLayoutFile file, Window window)
 {
-    private double fraction = 0.5;
+    private const double InitialSplit = 0.68;
+    private TrayLayout? normal;
 
-    internal void Attach(Window window, Thumb splitter)
+    internal void Attach()
     {
-        var app = window.AppWindow;
-        var presenter = (OverlappedPresenter)app.Presenter;
+        var rows = window.GetControl<Grid>("Panels").RowDefinitions;
+        var cloud = rows[0];
+        var local = rows[2];
+        cloud.MinHeight = local.MinHeight = 128;
         var previous = file.Read();
-        if (previous is not null) Restore(app, previous);
-        var normal = Bounds(app);
-        if (previous?.Maximized == true) presenter.Maximize();
-        var maximized = previous?.Maximized == true;
-        void Changed(AppWindow sender, AppWindowChangedEventArgs args)
+        var fraction = previous?.Split ?? InitialSplit;
+        cloud.Height = new(fraction, GridUnitType.Star);
+        local.Height = new(1 - fraction, GridUnitType.Star);
+        if (previous is not null) Restore(previous);
+        normal = previous;
+        void Save(object? sender, EventArgs e)
         {
-            if (presenter.State == OverlappedPresenterState.Restored) normal = Bounds(sender);
-            maximized = presenter.State == OverlappedPresenterState.Maximized;
-        }
-        void Save()
-        {
-            var current = normal with { Maximized = maximized, Split = fraction };
+            if (normal is null) return;
+            var total = cloud.ActualHeight + local.ActualHeight;
+            if (total > 0) fraction = cloud.ActualHeight / total;
+            var current = normal with { Maximized = window.WindowState == WindowState.Maximized, Split = fraction };
             if (current == previous) return;
             file.Save(current);
             previous = current;
         }
-        app.Changed += Changed;
-        window.Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) Save(); };
-        window.Closed += (_, _) => { app.Changed -= Changed; Save(); };
-        splitter.DragDelta += (_, e) => Resize(e.VerticalChange);
-        splitter.KeyDown += OnKey;
+        window.Opened += RememberBounds;
+        window.PositionChanged += RememberBounds;
+        window.Resized += RememberBounds;
+        window.Deactivated += Save;
+        window.Closing += Save;
     }
 
-    private TrayLayout Bounds(AppWindow app) => new(app.Position.X, app.Position.Y, app.Size.Width, app.Size.Height, Maximized: false, fraction);
-
-    private void Restore(AppWindow app, TrayLayout saved)
+    private void RememberBounds(object? sender, EventArgs e)
     {
-        var display = DisplayArea.GetFromRect(new(saved.X, saved.Y, saved.Width, saved.Height), DisplayAreaFallback.Nearest);
-        app.MoveAndResize(saved.Fit(display.OuterBounds, display.WorkArea));
-        SetSplit(saved.Split);
+        if (window.WindowState != WindowState.Normal || !window.IsVisible) return;
+        var size = PixelSize.FromSize(window.ClientSize, window.RenderScaling);
+        if (size.Width > 0 && size.Height > 0)
+            normal = new(window.Position.X, window.Position.Y, size.Width, size.Height, Maximized: false, Split: InitialSplit);
     }
 
-    private void OnKey(object sender, KeyRoutedEventArgs e)
+    private void Restore(TrayLayout saved)
     {
-        if (e.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
-        Resize(e.Key == VirtualKey.Up ? -20 : 20);
-        e.Handled = true;
-    }
-
-    private void Resize(double delta)
-    {
-        var height = cloud.ActualHeight + local.ActualHeight;
-        if (height <= cloud.MinHeight + local.MinHeight) return;
-        SetSplit(Math.Clamp(cloud.ActualHeight + delta, cloud.MinHeight, height - local.MinHeight) / height);
-    }
-
-    private void SetSplit(double value)
-    {
-        fraction = value;
-        cloud.Height = new GridLength(value, GridUnitType.Star);
-        local.Height = new GridLength(1 - value, GridUnitType.Star);
+        var screen = window.Screens.ScreenFromBounds(new(saved.X, saved.Y, saved.Width, saved.Height)) ?? window.Screens.Primary;
+        if (screen is null) return;
+        var area = screen.WorkingArea;
+        var display = screen.Bounds;
+        var fitted = saved.Fit(display, new(area.X - display.X, area.Y - display.Y, area.Width, area.Height));
+        window.WindowStartupLocation = WindowStartupLocation.Manual;
+        window.Position = fitted.Position;
+        window.Width = fitted.Width / screen.Scaling;
+        window.Height = fitted.Height / screen.Scaling;
+        if (saved.Maximized) window.WindowState = WindowState.Maximized;
     }
 }

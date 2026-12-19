@@ -6,7 +6,7 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Security.Cryptography;
 
-if (args.Length == 0 || args.Any(arg => arg is not ("--terminal" or "--preview")))
+if (args.Any(arg => arg is not ("--terminal" or "--preview")))
 {
     Console.Error.WriteLine("Usage: dotnet eng/relay-assets.cs [--terminal] [--preview]");
     return 2;
@@ -26,17 +26,23 @@ if (args.Contains("--preview"))
         "3F3D9E0024B1921B067D6F7F88DEB4A60CBE7A78E76C64E3F1D7FC3B779B9D04");
     File.Copy(license, Path.Combine(gecko, "LICENSE.txt"), true);
 }
+string? font = null;
 if (args.Contains("--terminal"))
 {
+    const string fonts = "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/cd5227bd1f61dff3bbd6c814ceaf7ffd95e947d9/";
+    font = await VerifiedAsync(fonts + "fonts/ttf/JetBrainsMonoNL-Regular.ttf",
+        "FB3B2575D7B0657359707993288F12A7360344D39387BB26050E276D61F6BD2A");
+    var notice = await VerifiedAsync(fonts + "OFL.txt", "30F0C136E3C88E422D0791ACD97238870F9054A9729BC34CF2FF0D4ED8CAC4AD");
+    File.Copy(notice, Path.Combine(output, "JetBrainsMono-OFL.txt"), overwrite: true);
     var ghostty = Directory.CreateDirectory(Path.Combine(output, "ghostty-0.4.0")).FullName;
     var npm = Environment.GetEnvironmentVariable("NPM_CONFIG_REGISTRY") ?? "https://registry.npmjs.org";
     var archive = await VerifiedAsync(npm.TrimEnd('/') + "/ghostty-web/-/ghostty-web-0.4.0.tgz",
         "90BF473B6C7F43AB5E52EE98D8295E04FB1C6B07B928E9795489DF1E8CB8802E");
     Extract(archive, ghostty, "package/dist/ghostty-web.js", "package/dist/ghostty-vt.wasm",
         "package/dist/__vite-browser-external-2447137e.js", "package/LICENSE");
-    var exitCode = BuildTerminal();
-    if (exitCode != 0) return exitCode;
 }
+var exitCode = BuildWorkspace();
+if (exitCode != 0) return exitCode;
 Console.WriteLine($"Prepared browser assets in {output}.");
 return 0;
 
@@ -65,18 +71,19 @@ static void Extract(string path, string directory, params string[] required)
     if (names.Count > 0) throw new InvalidDataException($"Missing browser assets: {string.Join(", ", names)}");
 }
 
-int BuildTerminal()
+int BuildWorkspace()
 {
-    var staging = Directory.CreateDirectory(Path.Combine(cache, $"terminal-{Guid.NewGuid():N}"));
+    var staging = Directory.CreateDirectory(Path.Combine(cache, $"workspace-{Guid.NewGuid():N}"));
     try
     {
         var publish = Process.Run(new ProcessStartInfo("dotnet",
-            ["publish", Repository.Project("BrowserSsh"), "-c", "Release", "-o", staging.FullName]));
+            ["publish", Repository.Project("BrowserSsh"), "-c", "Release", "-p:WasmBuildNative=true",
+                $"-p:TerminalFont={font}", "-o", staging.FullName]));
         if (publish.ExitCode != 0) return publish.ExitCode;
 
         // Replace the whole bundle after publishing so stale framework files cannot ship.
         var assets = Path.Combine(staging.FullName, "wwwroot");
-        var destination = Path.Combine(output, "ssh");
+        var destination = Path.Combine(output, "ui");
         var previous = Path.Combine(staging.FullName, "previous");
         if (Directory.Exists(destination)) Directory.Move(destination, previous);
         try { Directory.Move(assets, destination); }

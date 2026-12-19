@@ -1,9 +1,9 @@
 using System.Diagnostics;
-using System.Drawing;
+using Avalonia.Controls;
+using Avalonia.Threading;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
-using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml.Controls;
+using Point = System.Drawing.Point;
 
 namespace DevTunnelSvc.Platform;
 
@@ -20,17 +20,17 @@ internal sealed class TrayIcon : IDisposable
         {
             requirePublished();
             return TrayMenu.StartWorker(ServiceLifetime.ApplicationExecutable(), Environment.ProcessId, tag, Process.Start);
-        }, ShellIconData.TryShowToast, WindowsPlatform.SignInFromTrayAsync, InstanceLease.DefaultDirectory, (icon, _, _) => icon.Show())
+        }, ShellIconData.TryShowToast, WindowsPlatform.SignInFromTrayAsync, TrayViewer.Open, InstanceLease.DefaultDirectory, (icon, _, _) => icon.Show())
     { }
 
     internal TrayIcon(ControlPipe pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
         string title, Func<string, Process> launchUpdate, Func<ShellIconData, string, string, bool> tryShowToast,
-        TrayLogin login, string? layoutDirectory, Action<NotificationArea, TrayMenu, TrayWindows> initialize)
+        TrayLogin login, Action<Window, Uri> view, string? layoutDirectory, Action<NotificationArea, TrayMenu, TrayWindows> initialize)
     {
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pump = TrayApplication.RunAsync(async () =>
         {
-            using var windows = new TrayWindows(title, login, allowApps: pipe is not ManagedPipe, new TrayLayoutFile(layoutDirectory, log));
+            using var windows = new TrayWindows(title, login, view, allowApps: pipe is not ManagedPipe, new TrayLayoutFile(layoutDirectory, log));
             using var flyout = new TrayFlyout();
             using var icon = new NotificationArea(flyout, title, tryShowToast, shutdown.Token);
             using var actions = new TrayMenu(pipe, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, icon.NotifyUpToDate, log);
@@ -39,8 +39,7 @@ internal sealed class TrayIcon : IDisposable
             icon.ManageRequested += popup.OpenManage;
             initialize(icon, actions, windows);
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var queue = DispatcherQueue.GetForCurrentThread();
-            using var stop = shutdown.Token.Register(() => queue.TryEnqueue(() => { flyout.Dismiss(); finished.TrySetResult(); }));
+            using var stop = shutdown.Token.Register(() => Dispatcher.UIThread.Post(() => { flyout.Dismiss(); finished.TrySetResult(); }));
             ready.SetResult();
             await finished.Task;
             await Task.WhenAll(actions.PendingManage, actions.PendingChange, actions.PendingConfiguration, actions.PendingUpdate, actions.PendingRefresh);
@@ -74,9 +73,7 @@ internal sealed class TrayPopup
     private readonly TrayWindows windows;
     private readonly TrayMenu actions;
     private readonly CancellationToken token;
-    private readonly MenuFlyoutItem manage, update;
-    private readonly ToggleMenuFlyoutItem automatic;
-    private readonly SymbolIcon updateIcon = new(Symbol.Refresh);
+    private readonly MenuItem manage, update, automatic;
     private string? selectedTag;
     private bool autoEnabled;
     private long opening;
@@ -87,24 +84,18 @@ internal sealed class TrayPopup
         this.windows = windows;
         this.actions = actions;
         this.token = token;
-        manage = Item("Manage", "M", new SymbolIcon(Symbol.Setting), () => actions.SelectAsync(TrayMenu.Command.Manage, token));
-        update = Item("Check for updates", "U", updateIcon, () => actions.SelectUpdateAsync(selectedTag, token));
-        automatic = new() { Text = "Auto-update", AccessKey = "D", Icon = new SymbolIcon(Symbol.Sync) };
-        automatic.Click += async (_, _) => await actions.ConfigureAutoUpdateAsync(!autoEnabled,
-            (text, ct) => TrayDialog.PromptAsync(new("DevTunnelSvc Auto-update", text), "Enable", ct), token);
-        var items = flyout.Menu.Items;
-        items.Add(manage);
-        items.Add(update);
-        items.Add(automatic);
-        items.Add(Item("About", "A", new FontIcon { Glyph = "\uE946" }, () => actions.SelectAsync(TrayMenu.Command.About, token)));
-        items.Add(new MenuFlyoutSeparator());
-        items.Add(Item("Exit", "X", new SymbolIcon(Symbol.Cancel), () => actions.SelectAsync(TrayMenu.Command.Exit, token)));
+        manage = Item("Manage", () => actions.SelectAsync(TrayMenu.Command.Manage, token));
+        update = Item("Update", () => actions.SelectUpdateAsync(selectedTag, token));
+        automatic = Item("Automatic", () => actions.ConfigureAutoUpdateAsync(!autoEnabled,
+            (text, ct) => TrayDialog.PromptAsync(new("DevTunnelSvc Auto-update", text), "Enable", ct), token));
+        Item("About", () => actions.SelectAsync(TrayMenu.Command.About, token));
+        Item("Exit", () => actions.SelectAsync(TrayMenu.Command.Exit, token));
         if (actions.NeedsRefresh) flyout.Menu.Opened += async (_, _) => await RefreshOpenMenuAsync();
     }
 
-    private static MenuFlyoutItem Item(string text, string key, IconElement icon, Func<Task> click)
+    private MenuItem Item(string name, Func<Task> click)
     {
-        var item = new MenuFlyoutItem { Text = text, AccessKey = key, Icon = icon };
+        var item = flyout.Menu.GetControl<MenuItem>(name);
         item.Click += async (_, _) => await click();
         return item;
     }
@@ -112,7 +103,7 @@ internal sealed class TrayPopup
     internal async void OpenManage()
     {
         flyout.Dismiss();
-        if (windows.Manage is { } active) TrayWindowHost.Present(active);
+        if (windows.Manage is { } active) TrayWindowHost.Present(active.Window);
         else await actions.SelectAsync(TrayMenu.Command.Manage, token);
     }
 
@@ -140,14 +131,14 @@ internal sealed class TrayPopup
 
     private void DisableUpdates(string reason)
     {
-        update.Text = reason;
+        update.Header = reason;
         update.IsEnabled = automatic.IsEnabled = false;
     }
 
     private void ApplyUpdateState()
     {
         selectedTag = actions.AvailableTag;
-        (update.Text, updateIcon.Symbol) = selectedTag is null ? ("Check for updates", Symbol.Refresh) : ($"Update to {selectedTag}", Symbol.Download);
+        update.Header = selectedTag is null ? "Check for _updates" : $"_Update to {selectedTag}";
         update.IsEnabled = !actions.Updating && actions.PendingUpdate.IsCompleted;
         autoEnabled = actions.AutoUpdateEnabled;
         automatic.IsChecked = autoEnabled;
@@ -155,7 +146,7 @@ internal sealed class TrayPopup
     }
 }
 
-internal sealed class TrayWindows(string title, TrayLogin login, bool allowApps, TrayLayoutFile layout) : IDisposable
+internal sealed class TrayWindows(string title, TrayLogin login, Action<Window, Uri> view, bool allowApps, TrayLayoutFile layout) : IDisposable
 {
     private readonly Dictionary<string, TrayDialog> notices = new(StringComparer.Ordinal);
     private TrayManageDialog? manage;
@@ -165,11 +156,12 @@ internal sealed class TrayWindows(string title, TrayLogin login, bool allowApps,
     {
         if (manage is null)
         {
-            manage = new(change, login, allowApps, layout) { Title = $"{title} Manage" };
-            manage.Closed += (_, _) => manage = null;
+            manage = new(change, login, view, allowApps, layout);
+            manage.Window.Title = $"{title} Manage";
+            manage.Window.Closed += (_, _) => manage = null;
         }
         var target = manage.Refresh(local);
-        TrayWindowHost.Present(manage);
+        TrayWindowHost.Present(manage.Window);
         return target;
     }
 
@@ -178,15 +170,15 @@ internal sealed class TrayWindows(string title, TrayLogin login, bool allowApps,
         if (!notices.TryGetValue(content.Title, out var dialog))
         {
             notices.Add(content.Title, dialog = new(content));
-            dialog.Closed += (_, _) => notices.Remove(content.Title);
+            dialog.Window.Closed += (_, _) => notices.Remove(content.Title);
         }
         else dialog.UpdateText(content.Text);
-        TrayWindowHost.Present(dialog);
+        TrayWindowHost.Present(dialog.Window);
     }
 
     public void Dispose()
     {
-        foreach (var dialog in notices.Values.ToArray()) dialog.Close();
-        manage?.Close();
+        foreach (var dialog in notices.Values.ToArray()) dialog.Window.Close();
+        manage?.Window.Close();
     }
 }

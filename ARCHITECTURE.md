@@ -15,14 +15,18 @@ The last column names files in `DevTunnelSvc.Tests` without the `.cs` suffix. So
 | Hosted SSH sessions | `AppTunnel`, `AppEndpoint`, `AppSession`, `SshPrograms`, `SshCommand`, `AppElevation` | `AppHostingTests`, `SshHostingTests`, `AppElevationTests` |
 | Sign-in and rotation | `DeviceLogin`, `SessionCredential`, `GitHubOAuth`, `CredentialFile` | `CredentialTests`, `HttpTests` |
 | Native lifetime, startup, tray | `IHostPlatform`, `ServiceLifetime`, `WindowsPlatform`, `LinuxPlatform`, `TrayMenu` | `PlatformTests`, `WindowsUiTests`, `LinuxPlatformTests`, `TrayMenuTests` |
+| Shared tunnel UI and viewer windows | `Views/Workspace.axaml`, `TrayManageDialog`, `TrayViewer`, `BrowserApp`, `TerminalDisplay` | `WindowsUiTests`, `BrowserAccessTests`, [browser fixtures](docs/testing.md#browser-viewers) |
 | [Update handoff](docs/releases.md#update-lifetime) | `ReleaseUpdate`, `UpdateHandoff`, `UpdateWorker`, `AutoUpdates` | `UpdateWorkerTests`, `AutoUpdateTests`, `eng/test-update.cs` |
 
 ## Dependency direction
 
 `DevTunnelSvc/Directory.Build.targets` checks direct project references before the SDK adds transitive ones. Native hosts may reference **Core**. Core, **Relay** and **BrowserSsh** may reference **RelayProtocol**, which has no project dependencies. A linked source file or image is not a project reference: BrowserSsh shares `Ed25519ClientKey.cs` and Relay uses a Windows icon asset.
 
-- **Core** is platform-neutral: CLI, service, relay connections, update flow and UI-independent tray commands. Each native host passes `IHostPlatform` to `CliApplication`. Both publish as `devtunnelsvc`. Keep systemd in Linux and WinUI, DPAPI and SCM in Windows. Only Windows registers the tray and its private updater command.
-- **Relay** is the independently deployed ASP.NET Core server. `Core/Relay` is its client. Keep shared wire definitions in **RelayProtocol** rather than making the client depend on the server. **BrowserSsh** is the standalone .NET WebAssembly SSH client for the relay's optional Ghostty terminal.
+- **Core** is platform-neutral: CLI, service, relay connections, update flow and UI-independent tray commands. Each native host passes `IHostPlatform` to `CliApplication`. Both publish as `devtunnelsvc`. Keep systemd in Linux and the Win32 dispatcher, DPAPI and SCM in Windows. Only Windows registers the tray and its private updater command.
+- **Relay** is the independently deployed ASP.NET Core server. `Core/Relay` is its client. Keep shared wire definitions in **RelayProtocol** rather than making the client depend on the server.
+- **Views** links the same compiled Avalonia XAML and presentation code into **Windows** and **BrowserSsh**, the standalone browser application. Compose the compiled views with controllers, not platform-specific subclasses. Windows maps actions to the local control pipe. The browser's sandboxed catalog receives display rows on a `MessageChannel`; only its parent has the login, live links and antiforgery forms. The text view keeps native links and copyable CLI commands available without a canvas.
+
+The catalog sandbox is not a viewer. Each viewer remains a top-level isolated document with its own single-use grant and exact socket policy. Windows opens `/connect` at the selected registration's HTTPS origin using a separate WebView2 profile. It exposes neither service credentials nor a native command bridge. Ghostty supplies VT state and input encoding; Avalonia draws styled runs in the same .NET runtime as the SSH client. Gecko owns its own canvas in the preview's single `NativeControlHost`. Browser-native login, SSH key forms, clipboard and fullscreen controls stay outside the shared catalog.
 
 ## Identity and lifetime
 

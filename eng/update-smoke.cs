@@ -109,7 +109,8 @@ internal static class SmokeTray
             {
                 File.AppendAllText(Path.Combine(state, "toasts"), $"{Environment.ProcessId}|{title}|{text}\n");
                 return true;
-            }, (_, _) => throw new InvalidOperationException("Unexpected sign-in."), state, (_, _, _) => { });
+            }, (_, _) => throw new InvalidOperationException("Unexpected sign-in."),
+            (_, _) => throw new InvalidOperationException("Unexpected viewer."), state, (_, _, _) => { });
 
     internal static Command Command(HttpClient http, Func<UpdateInstallation> installation, string state) =>
         TrayUpdateUI.Command((pid, selected, worker, trayPid, ct) => TrayApplication.RunAsync(() =>
@@ -117,8 +118,8 @@ internal static class SmokeTray
 
     private static Task<bool> Inspect(string state, TrayDialogContent content, string? action)
     {
-        var dialog = new TrayDialog(content, action);
-        _ = WinRT.Interop.WindowNative.GetWindowHandle(dialog);
+        var dialog = new TrayDialog(content, action).Window;
+        _ = TrayWindowHost.Handle(dialog);
         var copy = new FileInfo(Environment.ProcessPath!).Directory!.Name.StartsWith(".devtunnelsvc-update-", StringComparison.Ordinal);
         File.AppendAllText(Path.Combine(state, "dialogs"), $"{(copy ? "copy" : "installed")}|{action ?? "OK"}|{dialog.Title}|{content.Text.ReplaceLineEndings(" ")}\n");
         dialog.Close();

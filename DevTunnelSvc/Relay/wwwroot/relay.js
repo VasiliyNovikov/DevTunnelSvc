@@ -2,6 +2,54 @@ const list = document.querySelector('#tunnels');
 const statusLine = document.querySelector('#status');
 const cards = new Map();
 const trafficNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const workspace = document.querySelector('#workspace');
+const textView = document.querySelector('#text-view');
+const toggle = document.querySelector('#view-toggle');
+const create = document.querySelector('#create');
+const frame = document.createElement('iframe');
+let catalog, snapshot, timer, refreshing = false;
+
+function changeView(text) {
+    textView.hidden = !text;
+    workspace.hidden = text;
+    toggle.textContent = text ? 'Tunnel workspace' : 'Text view & CLI commands';
+}
+
+function handleAction({ data: { action, name, number } }) {
+    if (workspace.hidden) return;
+    if (action === 'create') return create.showModal();
+    if (action === 'refresh') return refresh();
+    const card = cards.get(name);
+    if (!card) return;
+    // Only use links and forms from the current authenticated catalog. The
+    // sandbox cannot supply a destination, antiforgery token or arbitrary POST.
+    if (action === 'connect') {
+        const link = [...card.querySelectorAll('.ports a')].find(a => a.textContent === String(number));
+        if (link) link.click();
+    } else if (action === 'delete' && !card.querySelector('form').hidden && confirm(`Delete ${name} and its history?`)) {
+        card.querySelector('form').requestSubmit();
+    }
+}
+
+window.addEventListener('message', event => {
+    if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+    if (event.data === 'catalog-failed') {
+        changeView(true);
+        toggle.disabled = true;
+        toggle.textContent = 'Workspace unavailable — using text view';
+    } else if (event.data === 'catalog-ready' && event.ports.length === 1) {
+        catalog?.close();
+        catalog = event.ports[0];
+        catalog.onmessage = handleAction;
+        if (snapshot) catalog.postMessage(snapshot);
+    }
+});
+toggle.addEventListener('click', () => changeView(textView.hidden));
+document.querySelector('#add').addEventListener('click', () => create.showModal());
+frame.title = 'Tunnel workspace';
+frame.sandbox = 'allow-scripts';
+frame.src = '/vendor/ui/workspace.html';
+workspace.append(frame);
 
 function formatTraffic(bytes) {
     let amount = bytes;
@@ -49,17 +97,16 @@ function portRow(name, port, live) {
     return row;
 }
 
-function showPorts(container, { name, hosted, ports, portTraffic }) {
-    const display = portTraffic ?? ports.map(port => ({ port }));
-    const key = `${hosted}:${display.map(item => item.port).join(',')}`;
+function showPorts(container, { name, hosted, ports }, display) {
+    const key = `${hosted}:${ports.join(',')}:${display.map(item => item.number).join(',')}`;
     const changed = container.dataset.published !== key;
     if (changed) {
         container.dataset.published = key;
-        container.replaceChildren(...display.map(({ port }) => portRow(name, port, hosted && ports.includes(port))));
+        container.replaceChildren(...display.map(({ number, enabled }) => portRow(name, number, enabled)));
         if (!display.length) container.textContent = 'None';
     }
-    display.forEach(({ bytes }, index) => {
-        container.children[index].querySelector('.port-traffic').textContent = bytes == null ? '' : formatTraffic(bytes);
+    display.forEach(({ traffic }, index) => {
+        container.children[index].querySelector('.port-traffic').textContent = traffic;
     });
     return changed;
 }
@@ -74,19 +121,33 @@ function render(tunnel) {
         list.append(card);
     }
     const card = cards.get(name);
-    card.querySelector('.state').textContent = hosted ? 'Online' : 'Offline';
-    card.querySelector('.port-label').textContent = hosted ? 'Published ports' : 'Last known ports';
+    const status = hosted ? 'Online' : 'Offline';
+    const label = hosted ? 'Published ports' : 'Last known ports';
+    const traffic = formatTraffic(bytes);
+    const display = (tunnel.portTraffic ?? ports.map(port => ({ port }))).map(item => ({
+        tunnel: name, number: item.port, label: `${name}:${item.port}`,
+        traffic: item.bytes == null ? '' : formatTraffic(item.bytes),
+        enabled: hosted && ports.includes(item.port) && list.dataset.browser === 'true', showViewer: false
+    }));
+    card.querySelector('.state').textContent = status;
+    card.querySelector('.port-label').textContent = label;
     card.classList.toggle('active', hosted);
     card.querySelector('form').hidden = hosted;
     card.querySelector('.connections').textContent = connections.toLocaleString();
-    card.querySelector('.traffic').textContent = formatTraffic(bytes);
-    if (!showPorts(card.querySelector('.ports'), tunnel)) return;
-    const commands = card.querySelector('.commands');
-    commands.replaceChildren(command(`devtunnelsvc host azure/${name}:${ports[0] ?? 8080}`));
-    for (const port of ports) commands.append(command(`devtunnelsvc connect azure/${name}:${port}`));
+    card.querySelector('.traffic').textContent = traffic;
+    if (showPorts(card.querySelector('.ports'), tunnel, display)) {
+        const commands = card.querySelector('.commands');
+        commands.replaceChildren(command(`devtunnelsvc host azure/${name}:${ports[0] ?? 8080}`));
+        for (const port of ports) commands.append(command(`devtunnelsvc connect azure/${name}:${port}`));
+    }
+    const details = `TCP connections: ${connections.toLocaleString()}   /   ${traffic}   /   ${label}: ${display.length}`;
+    return { name, status, details, online: hosted, canHost: false, canDelete: !hosted, ports: display };
 }
 
 async function refresh() {
+    if (refreshing) return;
+    clearTimeout(timer);
+    refreshing = true;
     try {
         const response = await fetch('/?handler=Catalog', { cache: 'no-store' });
         if (response.status === 401) {
@@ -101,12 +162,14 @@ async function refresh() {
                 card.remove();
             }
         }
-        tunnels.forEach(render);
+        const next = JSON.stringify(tunnels.map(render));
+        if (next !== snapshot) catalog?.postMessage(next);
+        snapshot = next;
         statusLine.textContent = tunnels.length ? `Live | ${tunnels.length} total` : 'No tunnels yet';
     } catch {
         statusLine.textContent = 'Could not refresh. Retrying...';
-    }
-    setTimeout(refresh, 5000);
+    } finally { refreshing = false; }
+    timer = setTimeout(refresh, 5000);
 }
 
 refresh();

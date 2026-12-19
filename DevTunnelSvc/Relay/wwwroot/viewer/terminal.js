@@ -2,74 +2,55 @@ import { enableZoom, report, socketUrl } from './shared.js';
 
 async function run() {
     report('Loading terminal...');
-    const { Terminal, FitAddon, Ghostty } = await import('/vendor/ghostty-0.4.0/ghostty-web.js');
-    const [ghostty, client] = await Promise.all([
-        Ghostty.load('/vendor/ghostty-0.4.0/ghostty-vt.wasm'),
-        import('/vendor/ssh/client.js')
+    const [{ createScreen }, client] = await Promise.all([
+        import('./screen.js'), import('/vendor/ui/client.js')
     ]);
-    const container = document.querySelector('#terminal');
-    const fontSize = 15;
-    const terminal = new Terminal({ ghostty, cursorBlink: true, fontSize, scrollback: 5000 });
-    const fit = new FitAddon();
-    terminal.loadAddon(fit);
-    terminal.open(container);
-    function fitTerminal() {
-        // FitAddon.fit() drops rapid changes, including a reset immediately after zooming.
-        const size = fit.proposeDimensions();
-        if (size) terminal.resize(size.cols, size.rows);
-    }
-    enableZoom(scale => {
-        terminal.options.fontSize = Math.round(fontSize * scale);
-        fitTerminal();
-        terminal.focus();
-    });
-    new ResizeObserver(fitTerminal).observe(container);
-    // Treat remote terminal output as text, not as browser navigation.
-    container.addEventListener('click', event => {
-        if (event.ctrlKey || event.metaKey) event.stopImmediatePropagation();
-    }, true);
-    document.querySelector('#copy').addEventListener('click', async () => {
-        const text = terminal.getSelection();
+    const screen = await createScreen();
+    window.addEventListener('pagehide', () => screen.dispose(), { once: true });
+    const copy = document.querySelector('#copy');
+    const paste = document.querySelector('#paste');
+    copy.addEventListener('click', async () => {
+        const text = screen.selection();
         if (!text) return report('Select text to copy.');
         try { await navigator.clipboard.writeText(text); report('Copied.'); }
         catch { report('Clipboard unavailable.', true); }
     });
-    document.querySelector('#paste').addEventListener('click', async () => {
-        try { terminal.paste(await navigator.clipboard.readText()); terminal.focus(); }
+    paste.addEventListener('click', async () => {
+        try { screen.paste(await navigator.clipboard.readText()); }
         catch { report('Use the keyboard to paste.', true); }
     });
-    const events = [];
     let failed = false;
-    globalThis.relayTerminal = {
-        url: socketUrl,
-        get cols() { return terminal.cols; },
-        get rows() { return terminal.rows; },
-        verify(expected, actual) {
-            if (expected && expected !== actual) {
-                this.failed('SSH host key changed. Check the fingerprint with the administrator.');
+    function failure(message) {
+        if (!failed) report(message, true);
+        failed = true;
+    }
+    globalThis.relayTerminal = screen;
+    try {
+        const connect = await client.run('terminal', {
+            verify(expected, actual) {
+                if (expected === actual) return true;
+                if (expected) failure('SSH host key changed. Check the fingerprint with the administrator.');
+                else if (confirm(`First connection. Verify the SSH host fingerprint with the administrator:\n\n${actual}\n\nTrust this host?`))
+                    return true;
+                else failure('Host not trusted.');
                 return false;
-            }
-            if (expected) return true;
-            const trusted = confirm(`First connection. Verify the SSH host fingerprint with the administrator:\n\n${actual}\n\nTrust this host?`);
-            if (!trusted) this.failed('Host not trusted.');
-            return trusted;
-        },
-        ready(write, resize) {
-            events.push(terminal.onData(write), terminal.onResize(({ rows, cols }) => resize(rows, cols)));
-            terminal.focus();
-            report('Connected');
-        },
-        write(bytes) { terminal.write(bytes); },
-        detach() { for (const listener of events.splice(0)) listener.dispose(); },
-        failed(message) { if (!failed) report(message, true); failed = true; },
-        closed() { if (!failed) report('Disconnected'); }
-    };
-    report('Connecting...');
-    try { await client.run(globalThis.relayTerminal); }
-    finally {
-        globalThis.relayTerminal.detach();
+            },
+            failed: failure,
+            ready(write, resize) { screen.ready(write, resize); report('Connected'); },
+            write: screen.write,
+            attach: screen.attach,
+            fit: screen.fit,
+            rows: () => screen.rows,
+            cols: () => screen.cols
+        });
+        enableZoom(screen.zoom);
+        report('Connecting...');
+        await connect(socketUrl);
+        if (!failed) report('Disconnected');
+    } finally {
+        screen.detach();
         delete globalThis.relayTerminal;
-        document.querySelector('#paste').disabled = true;
+        paste.disabled = true;
     }
 }
 

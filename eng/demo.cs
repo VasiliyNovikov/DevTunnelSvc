@@ -13,7 +13,7 @@ if (!OperatingSystem.IsWindows() || !DemoOptions.Valid(args))
 
 var project = Repository.Project("Windows");
 var rid = RuntimeInformation.RuntimeIdentifier;
-var output = Path.Combine(Repository.Root, "artifacts", "winui-demo", rid);
+var output = Path.Combine(Repository.Root, "artifacts", "avalonia-demo", rid);
 var test = args is ["--test"];
 var directory = Path.Combine(output, test ? "test" : "publish");
 string[] buildArgs = test ? ["build"] : ["publish", "-r", rid, "--self-contained", "true"];
@@ -28,7 +28,7 @@ if (!test)
     executable = demoFile;
 }
 Console.WriteLine("DevTunnelSvc Demo: synthetic data only. Right-click its tray icon for all actions; Exit closes only the demo.");
-var automated = test || args is ["--capture", _];
+var automated = test || args is [.., "--capture", _];
 if (!automated) return RunDemo();
 
 // Activating another tray window dismisses the open flyout. Only the UI phase needs the desktop.
@@ -44,10 +44,10 @@ finally { focus.ReleaseMutex(); }
 int RunDemo()
 {
     using var demo = Process.Start(new ProcessStartInfo(executable, args))!;
-    if (automated && !demo.WaitForExit(60_000))
+    if (automated && !demo.WaitForExit(args is ["--viewers", ..] ? 150_000 : 60_000))
     {
         demo.Kill(entireProcessTree: true);
-        throw new TimeoutException("The isolated WinUI demo did not finish.");
+        throw new TimeoutException("The isolated Avalonia demo did not finish.");
     }
     demo.WaitForExit();
     return demo.ExitCode;

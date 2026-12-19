@@ -1,4 +1,5 @@
 using DevTunnelSvc.Protocol;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 
 namespace DevTunnelSvc.Relay.Pages;
@@ -17,6 +18,11 @@ public sealed class ConnectModel : DashboardModel
 
     public IActionResult OnGet()
     {
+        if (Request.Query["desktop"] == "1")
+        {
+            if (!Sites.Enabled) return NotFound("Browser access is not enabled on this relay.");
+            if (Account is null) return SignInViewer();
+        }
         var user = RequireOwner();
         HttpContext.RequestServices.GetRequiredService<TunnelRegistry>().Capture(user, Name, Port);
         Protocol ??= Sites switch
@@ -28,6 +34,14 @@ public sealed class ConnectModel : DashboardModel
         };
         Keys = Profiles.Read(user).Keys;
         return Page();
+    }
+
+    private ChallengeResult SignInViewer()
+    {
+        Sites.RequireDashboard(Request);
+        if (!RelayApi.IsName(Name) || Port is < 1 or > 65535) throw RelayError.Missing();
+        var path = FormattableString.Invariant($"/connect?name={Name}&port={Port}");
+        return Challenge(new AuthenticationProperties { RedirectUri = path }, BrowserLogin.Provider);
     }
 
     public IActionResult OnPost()

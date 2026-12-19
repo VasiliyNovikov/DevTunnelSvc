@@ -67,10 +67,11 @@ internal static class QualityPolicy
     // Browser fixtures use the real hosted-app server, core relay client and helpers across partial test classes.
     internal static bool AffectsViewers(string path) => path.StartsWith("DevTunnelSvc/Relay", StringComparison.Ordinal)
         || path.StartsWith("DevTunnelSvc/BrowserSsh/", StringComparison.Ordinal)
+        || path.StartsWith("DevTunnelSvc/Views/", StringComparison.Ordinal)
         || path.StartsWith("DevTunnelSvc/Core/", StringComparison.Ordinal)
         || path.StartsWith("DevTunnelSvc.Tests/", StringComparison.Ordinal)
         || path is "DevTunnelSvc.slnx" or "DevTunnelSvc/.globalconfig" or ".editorconfig" or Repository.BaselineFile
             or "Directory.Packages.props" or "Directory.Build.props" or "Directory.Solution.props"
-            or "DevTunnelSvc/Directory.Build.props" or "DevTunnelSvc/Directory.Build.targets" or "eng/relay-assets.cs" or "eng/Repository.cs"
+            or "DevTunnelSvc/Directory.Build.props" or "DevTunnelSvc/Directory.Build.targets" or "eng/relay-assets.cs" or "eng/BrowserFixture.cs" or "eng/Repository.cs"
             or ".github/workflows/ci.yml" or ".github/workflows/relay.yml";
 }
