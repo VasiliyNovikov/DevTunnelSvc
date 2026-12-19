@@ -281,6 +281,7 @@ internal static class DemoUI
             await manage.CheckHostingAsync();
             await manage.CheckRemovalAsync();
             await CheckReopenAsync(view, menu, windows, icon);
+            DemoPlacement.CheckConstrainedWindow();
             await CheckMenu(menu, icon, ct);
             Console.WriteLine("Isolated Avalonia tray passed.");
         }
@@ -307,7 +308,8 @@ internal static class DemoUI
         await WaitFor(() => windows.Manage is not null && menu.CanOpenManage, "Double-click did not open Manage.");
         var reopened = windows.Manage!;
         Require(reopened.Window.Title!.Contains("Demo", StringComparison.Ordinal) && icon.Flyout.Current is null, "Double-click opened the wrong UI.");
-        Require(saved.Equals((reopened.Window.Position, reopened.Window.ClientSize)), "Manage forgot its window bounds.");
+        var restored = (reopened.Window.Position, reopened.Window.ClientSize);
+        Require(saved.Equals(restored), $"Manage forgot its window bounds: {saved} became {restored}.");
     }
 
     private static async Task OpenFromTrayMenu(TrayMenu menu, TrayWindows windows, NotificationArea icon, TaskCompletionSource firstReply)
@@ -379,6 +381,35 @@ internal static class DemoUI
     internal static void Require(bool value, string message)
     {
         if (!value) throw new InvalidOperationException(message);
+    }
+}
+
+internal static class DemoPlacement
+{
+    internal static void CheckConstrainedWindow()
+    {
+        var layout = new TrayLayoutFile(null, Console.WriteLine);
+        CheckFrame(layout, restore: false);
+        CheckFrame(layout, restore: true);
+    }
+
+    private static void CheckFrame(TrayLayoutFile layout, bool restore)
+    {
+        var window = Ui.Load<Window>("Tray/TrayManageDialog");
+        try
+        {
+            var screen = window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary!;
+            var area = screen.WorkingArea;
+            // Exercise the small-display case without changing the user's desktop resolution.
+            TrayWindowHost.Prepare(window, area.Width * 2, area.Height * 2, resizable: true);
+            if (restore) layout.Save(new(area.X, area.Y, area.Width, area.Height, Maximized: false, Split: 0.5));
+            new TrayPlacement(layout, window).Attach();
+            window.Show();
+            var size = PixelSize.FromSize(window.FrameSize!.Value, window.RenderScaling);
+            var frame = new PixelRect(window.Position, size);
+            Require(area.Contains(frame), $"Manage frame {frame} exceeds {area} (restored: {restore}).");
+        }
+        finally { window.Close(); }
     }
 }
 
