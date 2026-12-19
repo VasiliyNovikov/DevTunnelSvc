@@ -1,6 +1,5 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
 using Avalonia.Themes.Fluent;
 
@@ -43,8 +42,8 @@ internal sealed class Workspace
 
     internal Workspace()
     {
+        Root.DataContext = this;
         Root.SizeChanged += (_, e) => Root.Classes.Set("compact", e.NewSize.Width < 460);
-        Tunnels.AddHandler(Button.ClickEvent, OnClick);
     }
 
     internal void ShowRows(TunnelRow[] rows, string empty, string? error = null)
@@ -59,14 +58,8 @@ internal sealed class Workspace
         Root.GetControl<TextBlock>("Summary").Text = $"{rows.Count(row => row.Online)} online   /   {rows.Length} total";
     }
 
-    private void OnClick(object? sender, RoutedEventArgs e)
-    {
-        switch (e.Source)
-        {
-            case Button { Name: "Port", DataContext: PortChoice port }: Connect?.Invoke(port); break;
-            case Button { Name: "View", DataContext: PortChoice port }: View?.Invoke(port); break;
-            case Button { Name: "Host", DataContext: TunnelRow row }: Host?.Invoke(row.Name); break;
-            case Button { Name: "Delete", DataContext: TunnelRow row }: Delete?.Invoke(row.Name); break;
-        }
-    }
+    public void ConnectPort(PortChoice port) => Connect?.Invoke(port);
+    public void OpenViewer(PortChoice port) => View?.Invoke(port);
+    public void HostTunnel(TunnelRow row) => Host?.Invoke(row.Name);
+    public void DeleteTunnel(TunnelRow row) => Delete?.Invoke(row.Name);
 }

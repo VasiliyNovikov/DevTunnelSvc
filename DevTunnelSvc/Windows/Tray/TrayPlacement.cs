@@ -41,7 +41,7 @@ internal sealed class TrayPlacement(TrayLayoutFile file, Window window)
     {
         if (window.WindowState != WindowState.Normal || !window.IsVisible) return;
         var size = PixelSize.FromSize(window.ClientSize, window.RenderScaling);
-        if (size.Width > 0 && size.Height > 0)
+        if (size is { Width: > 0, Height: > 0 })
             normal = new(window.Position.X, window.Position.Y, size.Width, size.Height, Maximized: false, Split: InitialSplit);
     }
 

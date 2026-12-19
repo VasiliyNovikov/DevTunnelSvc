@@ -71,12 +71,15 @@ internal static class TrayViewer
             back.IsEnabled = browser.CanGoBack;
             if (!e.IsSuccess) status.Text = "Could not load the viewer. Check the relay and WebView2 runtime.";
         };
-        browser.NewWindowRequested += (_, e) =>
-        {
-            e.Handled = true;
-            if (e.Request is { IsAbsoluteUri: true } next && CanNavigate(address, next)) browser.Navigate(next);
-        };
+        browser.NewWindowRequested += (_, e) => OpenInCurrentProfile(browser, address, e);
         browser.ProcessTerminated += (_, _) => status.Text = "The viewer stopped. Close this window and reconnect.";
+    }
+
+    private static void OpenInCurrentProfile(NativeWebView browser, Uri address, WebViewNewWindowRequestedEventArgs args)
+    {
+        // Dashboard links normally open a new tab. Keep them inside this relay's private profile.
+        args.Handled = true;
+        if (args.Request is { IsAbsoluteUri: true } target && CanNavigate(address, target)) browser.Navigate(target);
     }
 
     internal static bool CanNavigate(Uri origin, Uri next) =>

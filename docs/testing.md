@@ -38,7 +38,7 @@ In the disposable environment provide `ssh`, `ssh-keygen` and `tmux` for hosted 
 
 ## Browser viewers
 
-Normal solution tests omit `RelayBrowserTests.cs`. Follow the [CI policy job](../.github/workflows/ci.yml) for the actual filters and [viewer prerequisites](../README.md#enable-browser-access). Use disposable Linux with the SSH fixture and PowerShell. The shared Avalonia browser app needs native Skia and HarfBuzz linking. Build matching assets before the tests and set `-p:RelayBrowserTests=true` on both build and test:
+Normal solution tests omit `RelayBrowserTests.cs`. Follow the [CI policy job](../.github/workflows/ci.yml) for the actual filters and [viewer prerequisites](../README.md#enable-browser-access). Use disposable Linux with the SSH fixture, PowerShell and Python 3 (`python-is-python3` on Ubuntu). Emscripten needs Python to link Skia and HarfBuzz. Build matching assets before the tests and set `-p:RelayBrowserTests=true` on both build and test:
 
 ```bash
 (

@@ -49,7 +49,10 @@ internal sealed partial class TerminalDisplay
     }
 }
 
-internal sealed record TerminalRun(int X, int Y, int Cells, string Text, int Ink, int Paper, int Style);
+[Flags]
+internal enum TerminalStyle { Bold = 1, Italic = 2, Underline = 4, Strike = 8 }
+
+internal sealed record TerminalRun(int X, int Y, int Cells, string Text, int Ink, int Paper, TerminalStyle Style);
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web, RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(TerminalRun[]))]
@@ -65,13 +68,18 @@ internal sealed class TerminalFont
     internal TerminalFont(double zoom)
     {
         size = 15 * zoom;
-        var sample = Format("M", Brushes.White);
+        var sample = Format("M", Brushes.White, default);
         Width = sample.Width;
         Height = Math.Ceiling(sample.Height);
     }
 
-    internal FormattedText Format(string text, IBrush color) =>
-        new(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face, size, color);
+    internal FormattedText Format(string text, IBrush color, TerminalStyle style)
+    {
+        var result = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face, size, color);
+        if (style.HasFlag(TerminalStyle.Bold)) result.SetFontWeight(FontWeight.Bold);
+        if (style.HasFlag(TerminalStyle.Italic)) result.SetFontStyle(FontStyle.Italic);
+        return result;
+    }
 }
 
 internal sealed class TerminalImage(Size size, TerminalFont font, TerminalRun[] runs) : IImage
@@ -86,13 +94,20 @@ internal sealed class TerminalImage(Size size, TerminalFont font, TerminalRun[] 
             var at = new Point(run.X * font.Width, run.Y * font.Height);
             context.FillRectangle(Brush(run.Paper), new(at, new Size(run.Cells * font.Width, font.Height)));
             if (run.Text.Length == 0) continue;
-            var text = font.Format(run.Text, Brush(run.Ink));
-            if ((run.Style & 1) != 0) text.SetFontWeight(FontWeight.Bold);
-            if ((run.Style & 2) != 0) text.SetFontStyle(FontStyle.Italic);
-            if ((run.Style & 4) != 0) text.SetTextDecorations(TextDecorations.Underline);
-            if ((run.Style & 8) != 0) text.SetTextDecorations(TextDecorations.Strikethrough);
+            var text = font.Format(run.Text, Brush(run.Ink), run.Style);
+            Decorate(text, run.Style);
             context.DrawText(text, at);
         }
+    }
+
+    private static void Decorate(FormattedText text, TerminalStyle style)
+    {
+        var lines = style & (TerminalStyle.Underline | TerminalStyle.Strike);
+        if (lines == 0) return;
+        var decorations = new TextDecorationCollection();
+        if (lines.HasFlag(TerminalStyle.Underline)) decorations.AddRange(TextDecorations.Underline);
+        if (lines.HasFlag(TerminalStyle.Strike)) decorations.AddRange(TextDecorations.Strikethrough);
+        text.SetTextDecorations(decorations);
     }
 
     private static SolidColorBrush Brush(int rgb) => new(Color.FromUInt32(0xff000000 | (uint)rgb));

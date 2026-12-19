@@ -14,26 +14,32 @@ internal static class BrowserApp
     private static async Task Main(string[] args)
     {
         await Ui.Build().StartBrowserAppAsync("app");
-        if (Application.Current?.ApplicationLifetime is not ISingleViewApplicationLifetime lifetime)
-            throw new InvalidOperationException("Missing browser UI lifetime.");
-        if (args is ["catalog"])
+        var lifetime = Application.Current?.ApplicationLifetime as ISingleViewApplicationLifetime
+            ?? throw new InvalidOperationException("Missing browser UI lifetime.");
+        switch (args.Single())
         {
-            lifetime.MainView = BrowserCatalog.Create().Root;
-            return;
+            case "catalog":
+                lifetime.MainView = BrowserCatalog.Create().Root;
+                break;
+            case "preview":
+                await ShowPreviewAsync(lifetime);
+                break;
+            case "terminal":
+                var terminal = new TerminalDisplay();
+                lifetime.MainView = terminal.Root;
+                await terminal.Ready;
+                break;
+            default: throw new ArgumentException("Unknown browser surface.");
         }
-        if (args is ["preview"])
-        {
-            var host = Ui.Load<NativeControlHost>("PreviewView");
-            var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            host.Loaded += (_, _) => loaded.TrySetResult();
-            lifetime.MainView = host;
-            await loaded.Task;
-            return;
-        }
-        if (args is not ["terminal"]) throw new ArgumentException("Unknown browser surface.");
-        var terminal = new TerminalDisplay();
-        lifetime.MainView = terminal.Root;
-        await terminal.Ready;
+    }
+
+    private static Task ShowPreviewAsync(ISingleViewApplicationLifetime lifetime)
+    {
+        var host = Ui.Load<NativeControlHost>("PreviewView");
+        var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Loaded += (_, _) => loaded.TrySetResult();
+        lifetime.MainView = host;
+        return loaded.Task;
     }
 }
 
