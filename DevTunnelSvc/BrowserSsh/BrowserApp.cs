@@ -34,7 +34,7 @@ internal static class BrowserApp
 
     private static async Task<ISingleViewApplicationLifetime> StartAsync(string surface)
     {
-        var builder = Ui.Build();
+        var builder = Ui.Build().WithInterFont();
         if (surface == "terminal") builder.With(TerminalFallbacks.Options);
         await builder.StartBrowserAppAsync("app");
         return Application.Current?.ApplicationLifetime as ISingleViewApplicationLifetime
@@ -61,7 +61,7 @@ internal static partial class BrowserCatalog
 
     internal static Workspace Create()
     {
-        var view = new Workspace();
+        var view = new Workspace(desktop: false);
         view.ShowRows([], "Loading tunnels...");
         view.CreateTunnel.Click += (_, _) => Request("create", "", 0);
         view.Reload.Click += (_, _) => Request("refresh", "", 0);

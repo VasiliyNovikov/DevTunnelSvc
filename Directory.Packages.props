@@ -8,7 +8,7 @@
     <PackageVersion Include="Avalonia.Fonts.Inter" Version="12.2.1" />
     <PackageVersion Include="Avalonia.HarfBuzz" Version="12.2.1" />
     <PackageVersion Include="Avalonia.Skia" Version="12.2.1" />
-    <PackageVersion Include="Avalonia.Themes.Fluent" Version="12.2.1" />
+    <PackageVersion Include="Avalonia.Themes.Fluent2" Version="12.2.1" />
     <PackageVersion Include="Avalonia.Win32" Version="12.2.1" />
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
     <PackageVersion Include="Azure.Monitor.OpenTelemetry.Exporter" Version="1.10.0" />

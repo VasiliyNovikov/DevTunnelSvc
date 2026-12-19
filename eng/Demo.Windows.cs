@@ -422,6 +422,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
     {
         await WaitFor(() => HasLabel(DemoCatalog.Web, "This PC") && HasLabel("demo/demo-api", "Remote") && HasLabel("demo/sandbox", "Offline"),
             "Host ownership should distinguish a local host from a client and an offline allocation.");
+        CheckIcon(DisconnectButton(0), "Disconnect Host demo/atlas-web:8080");
         var dialog = await OpenEditorAsync(PortButton(DemoCatalog.Web, 8080));
         var listener = Field<TextBox>(dialog, "LocalPort");
         Require(listener.Text == "8080", "A connection should default to the published port.");
@@ -440,6 +441,12 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
         Require(FindTunnel(DemoCatalog.Web).Ports.Length == 0, "Unhost left the port published.");
         await ChangeAsync(DisconnectButton(2));
         Require(Mappings.Items.Count == 2, "Disconnect did not refresh the table.");
+    }
+
+    private static void CheckIcon(Button button, string label)
+    {
+        Require(button.Content is PathIcon { Data: not null } && AutomationProperties.GetName(button) == label && Equals(ToolTip.GetTip(button), label),
+            $"Expected a labeled icon and tooltip for {label}.");
     }
 
     private TunnelRow FindTunnel(string name) => Cloud.Items.Cast<TunnelRow>().Single(row => row.Name == name);
@@ -476,7 +483,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
 
     internal async Task CheckHostingAsync()
     {
-        var add = await OpenEditorAsync(view.Catalog.Servers);
+        var add = await OpenEditorAsync(view.Servers);
         Field<TextBox>(add, "Alias").Text = "lab";
         var address = Field<TextBox>(add, "Origin");
         address.Text = "http://example.invalid";
@@ -516,6 +523,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
     private async Task<Window> HostEditorAsync()
     {
         var plus = Elements(Cloud).OfType<Button>().Single(b => b.Name == "Host" && Equals(b.DataContext, FindTunnel("lab/work")));
+        CheckIcon(plus, "Host a port on lab/work");
         plus.BringIntoView();
         await WaitFor(() => plus.IsEffectivelyVisible, "Missing add-port action on this tunnel.");
         var prefilled = await OpenEditorAsync(plus);
@@ -527,10 +535,11 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
     internal async Task CheckRemovalAsync()
     {
         while (Mappings.Items.Count > 2) await ChangeAsync(DisconnectButton(2));
-        var servers = await OpenEditorAsync(view.Catalog.Servers);
+        var servers = await OpenEditorAsync(view.Servers);
         Button Remove(string alias) => Elements(servers).OfType<Button>().Single(b => Equals(b.Tag, alias));
         Require(!Remove("demo").IsEnabled, "A server with local mappings can be removed.");
         var remove = Remove("lab");
+        CheckIcon(remove, "Remove server lab");
         Invoke(remove);
         var flyout = (Flyout)remove.Flyout!;
         await WaitFor(() => flyout.IsOpen, "Removing a server did not ask for confirmation.");

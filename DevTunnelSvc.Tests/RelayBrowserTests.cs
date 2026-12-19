@@ -21,12 +21,12 @@ public sealed partial class RelayTests
     private static Task WithViewerAssetsAsync(Func<LoopbackRelay, TestVault, Task> run) =>
         WithBrowserAsync(run, LoopbackRelay.WebRoot(), sharedHost: true);
 
-    private static async Task WithPageAsync(LoopbackRelay relay, Func<IPage, Task> test)
+    private static async Task WithPageAsync(LoopbackRelay relay, Func<IPage, Task> test, int displayScale = 1)
     {
         var cookie = await SignInBrowserAsync(relay);
         using var playwright = await Playwright.CreateAsync();
-        await using var browser = await BrowserFixture.LaunchAsync(playwright);
-        await using var context = await browser.NewContextAsync(new() { IgnoreHTTPSErrors = true, Locale = "en-US" });
+        await using var browser = await BrowserFixture.LaunchAsync(playwright, displayScale);
+        await using var context = await browser.NewContextAsync(new() { IgnoreHTTPSErrors = true, Locale = "en-US", DeviceScaleFactor = displayScale });
         await context.AddCookiesAsync([new()
         {
             Name = cookie.Name.ToString(), Value = cookie.Value.ToString(), Url = relay.Origin.AbsoluteUri, Secure = true, HttpOnly = true
@@ -88,7 +88,7 @@ public sealed partial class RelayTests
             await Assertions.Expect(card.Locator(".ports a")).ToHaveCountAsync(0, new() { Timeout = 15000 });
             await Assertions.Expect(card.Locator(".ports")).ToContainTextAsync("8080");
             await Assertions.Expect(card.Locator(".commands")).Not.ToContainTextAsync("devtunnelsvc connect");
-        });
+        }, displayScale: 2);
     });
 
     private static async Task CheckWorkspaceAsync(IPage page)
@@ -96,16 +96,57 @@ public sealed partial class RelayTests
         var frame = page.FrameLocator("#workspace iframe");
         var canvas = frame.Locator("#app canvas");
         await Assertions.Expect(canvas).ToBeVisibleAsync(new() { Timeout = 45000 });
+        Assert.IsTrue(await canvas.EvaluateAsync<bool>("c => c.width === c.clientWidth * devicePixelRatio"));
         Assert.IsTrue(await canvas.EvaluateAsync<bool>("() => self.origin === 'null'"));
         Assert.IsTrue(await canvas.EvaluateAsync<bool>("() => fetch('/?handler=Catalog').then(() => false, () => true)"));
+        await CheckCatalogTextAsync(page, canvas, ColorScheme.Dark);
+        await CheckCatalogTextAsync(page, canvas, ColorScheme.Light);
         // The canvas has no HTML buttons. Click the center of the right-aligned Create action.
         var bounds = await canvas.BoundingBoxAsync();
         Assert.IsNotNull(bounds);
-        await frame.Locator("#app").ClickAsync(new() { Position = new() { X = bounds.Width - 82, Y = 37 } });
+        await frame.Locator("#app").ClickAsync(new() { Position = new() { X = bounds.Width - 96, Y = 45 } });
         await Assertions.Expect(page.Locator("#create")).ToBeVisibleAsync();
         await page.Keyboard.PressAsync("Escape");
         await page.GetByRole(AriaRole.Button, new() { Name = "Text view & CLI commands" }).ClickAsync();
         await Assertions.Expect(page.Locator("#text-view")).ToBeVisibleAsync();
+    }
+
+    private static async Task WaitForPixelsAsync(ILocator canvas, Func<string, Task<bool>> check, string failure)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        while (!deadline.IsCancellationRequested)
+        {
+            var frame = await canvas.ScreenshotAsync();
+            if (await check(Convert.ToBase64String(frame))) return;
+        }
+        Assert.Fail(failure);
+    }
+
+    private static async Task CheckCatalogTextAsync(IPage page, ILocator canvas, ColorScheme scheme)
+    {
+        await page.EmulateMediaAsync(new() { ColorScheme = scheme });
+        await WaitForPixelsAsync(canvas, png => page.EvaluateAsync<bool>("""
+                async ({ png, dark }) => {
+                    const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+                    const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+                    const ctx = document.createElement('canvas').getContext('2d');
+                    ctx.drawImage(image, 0, 0, image.width / devicePixelRatio, image.height / devicePixelRatio);
+                    image.close();
+                    // Sample heading, tunnel name and secondary text separately, away from icons and buttons.
+                    function hasInk(x, y, w, h) {
+                        const pixels = ctx.getImageData(x, y, w, h).data;
+                        let foreground = 0, background = 0;
+                        for (let i = 0; i < pixels.length; i += 4) {
+                            const value = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
+                            if (dark ? value > 165 : value < 105) foreground++;
+                            if (dark ? value < 70 : value > 215) background++;
+                        }
+                        return foreground > 25 && background > w * h * .6;
+                    }
+                    return hasInk(84, 12, 96, 50) && hasInk(36, 74, 84, 24) && hasInk(36, 100, 116, 20);
+                }
+                """, new { png, dark = scheme == ColorScheme.Dark }),
+            $"The {scheme} catalog did not render contrasting headings and row labels.");
     }
 
     private static async Task OpenPublishedPortAsync(IPage page)
@@ -113,7 +154,7 @@ public sealed partial class RelayTests
         await page.Locator("#view-toggle").ClickAsync();
         var view = page.FrameLocator("#workspace iframe").Locator("#app");
         var connection = await page.Context.RunAndWaitForPageAsync(() =>
-            view.ClickAsync(new() { Position = new() { X = 61, Y = 150 } }));
+            view.ClickAsync(new() { Position = new() { X = 65, Y = 138 } }));
         try
         {
             await Assertions.Expect(connection.Locator("#Port")).ToHaveValueAsync("8080");
@@ -347,11 +388,7 @@ public sealed partial class RelayTests
                 '\x1b[2J\x1b[H\x1b[?25l\u6f22\u5b57\u{1f680}\u{1f642}'))
             """);
         var surface = page.Locator("#terminal canvas.avalonia-canvas");
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-        while (!deadline.IsCancellationRequested)
-        {
-            var frame = await surface.ScreenshotAsync();
-            var distinct = await page.EvaluateAsync<bool>("""
+        await WaitForPixelsAsync(surface, png => page.EvaluateAsync<bool>("""
                 async png => {
                     const image = new Image();
                     image.src = 'data:image/png;base64,' + png;
@@ -364,10 +401,7 @@ public sealed partial class RelayTests
                     const changed = i => glyphs[i].some((pixel, n) => pixel !== glyphs[i + 1][n]);
                     return changed(0) && changed(2) && glyphs.every(glyph => glyph.some(pixel => pixel > 64));
                 }
-                """, Convert.ToBase64String(frame));
-            if (distinct) return;
-        }
-        Assert.Fail("The terminal did not draw distinct CJK and emoji glyphs.");
+                """, png), "The terminal did not draw distinct CJK and emoji glyphs.");
     }
 
     private static async Task OpenSshAsync(IPage page, Uri origin, int port, string username, Func<string, bool> trust)

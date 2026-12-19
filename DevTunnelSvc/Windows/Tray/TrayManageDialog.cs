@@ -8,7 +8,8 @@ namespace DevTunnelSvc.Platform;
 internal sealed class TrayManageDialog
 {
     internal Window Window { get; } = Ui.Load<Window>("Tray/TrayManageDialog");
-    internal Workspace Catalog { get; } = new();
+    internal Workspace Catalog { get; } = new(desktop: true);
+    internal Button Servers => Window.GetControl<Button>("Servers");
     internal ItemsControl Mappings => Window.GetControl<ItemsControl>("Mappings");
     private SelectableTextBlock Activity => Window.GetControl<SelectableTextBlock>("Activity");
     private readonly CancellationToken closed;
@@ -22,7 +23,7 @@ internal sealed class TrayManageDialog
     {
         this.change = change;
         Window.GetControl<ContentControl>("Catalog").Content = Catalog.Root;
-        TrayWindowHost.Prepare(Window, 960, 790, resizable: true);
+        TrayWindowHost.Prepare(Window, 960, 720, resizable: true);
         new TrayPlacement(layout, Window).Attach();
         registration = new(login, Activity, Window.GetControl<Button>("CancelLogin"), ApplyAsync);
         tables = new(Catalog, Mappings);
@@ -34,8 +35,7 @@ internal sealed class TrayManageDialog
 
     private void BindActions(Action<Uri> view, bool allowApps)
     {
-        Catalog.Servers.IsVisible = true;
-        Catalog.Servers.Click += async (_, _) => await EditAsync(TrayServers.Manage(tables.Local));
+        Servers.Click += async (_, _) => await EditAsync(TrayServers.Manage(tables.Local));
         Catalog.CreateTunnel.Click += async (_, _) => await EditAsync(TrayEditor.Create(tables.Servers));
         Catalog.Reload.Click += async (_, _) => await ApplyAsync(null, "Refreshing...", reload: true, closed);
         Catalog.Connect += async port => await EditAsync(TrayEditor.Connect(port.Tunnel, port.Number));
@@ -77,7 +77,7 @@ internal sealed class TrayManageDialog
 
     private void UpdateActions()
     {
-        Catalog.Root.IsEnabled = Mappings.IsEnabled = !busy;
+        Servers.IsEnabled = Catalog.Root.IsEnabled = Mappings.IsEnabled = !busy;
         Catalog.CreateTunnel.IsEnabled = tables.Servers.Length != 0;
     }
 

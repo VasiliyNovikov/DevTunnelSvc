@@ -5,7 +5,7 @@ namespace DevTunnelSvc.Platform;
 
 internal sealed class TrayPlacement(TrayLayoutFile file, Window window)
 {
-    private const double InitialSplit = 0.68;
+    private const double InitialSplit = 0.5;
     private TrayLayout? normal;
 
     internal void Attach()

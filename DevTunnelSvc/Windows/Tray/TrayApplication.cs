@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using Avalonia;
+using Avalonia.Media;
 using Avalonia.Threading;
 using DevTunnelSvc.Views;
 
@@ -24,6 +25,7 @@ internal static class TrayApplication
     private static T Pump<T>(Func<Task<T>> work)
     {
         Ui.Build().UseWin32().UseSkia().UseHarfBuzz().SetupWithoutStarting();
+        Application.Current!.Resources["ContentControlThemeFontFamily"] = new FontFamily("Segoe UI Variable Text, Segoe UI");
         using var lifetime = new CancellationTokenSource();
         var dispatcher = Dispatcher.UIThread;
         Exception? failure = null;

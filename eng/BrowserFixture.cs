@@ -13,8 +13,10 @@ internal static class BrowserFixture
         return builder.Build();
     }
 
-    internal static Task<IBrowser> LaunchAsync(IPlaywright playwright) => playwright.Chromium.LaunchAsync(new()
+    internal static Task<IBrowser> LaunchAsync(IPlaywright playwright, int displayScale = 1) => playwright.Chromium.LaunchAsync(new()
     {
-        Channel = OperatingSystem.IsWindows() ? "msedge" : null
+        Channel = OperatingSystem.IsWindows() ? "msedge" : null,
+        // Chromium's context-only DPR emulation doesn't scale ResizeObserver.devicePixelContentBoxSize.
+        Args = displayScale == 1 ? [] : [$"--force-device-scale-factor={displayScale}"]
     });
 }

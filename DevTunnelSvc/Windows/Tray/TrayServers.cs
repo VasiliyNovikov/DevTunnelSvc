@@ -1,3 +1,5 @@
+using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -38,7 +40,16 @@ internal static class TrayServers
         var status = server.SignedIn ? "Signed in" : "Signed out";
         var name = isDefault ? $"{server.Name} (default)" : server.Name;
         var details = new StackPanel { Children = { Heading($"{name} - {status}"), TrayEditor.Hint(server.Origin) } };
-        var remove = new Button { Content = "Remove", Tag = server.Name, IsEnabled = !inUse };
+        var remove = new Button
+        {
+            Classes = { "icon" },
+            Content = new PathIcon { Data = (Geometry)Application.Current!.FindResource("Remove")!, Width = 14, Height = 14 },
+            Tag = server.Name,
+            IsEnabled = !inUse
+        };
+        var label = $"Remove server {server.Name}";
+        AutomationProperties.SetName(remove, label);
+        ToolTip.SetTip(remove, label);
         if (inUse) details.Children.Add(TrayEditor.Hint("Disconnect local mappings before removing this server."));
         else remove.Flyout = ConfirmRemoval(server, dialog);
         Grid.SetColumn(remove, 1);

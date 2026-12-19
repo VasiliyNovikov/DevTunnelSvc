@@ -13,6 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="..\RelayProtocol\DevTunnelSvc.RelayProtocol.csproj" />
     <PackageReference Include="Avalonia.Browser" />
+    <PackageReference Include="Avalonia.Fonts.Inter" />
     <AvaloniaResource Include="$(TerminalFont)" Link="Fonts\JetBrainsMonoNL-Regular.ttf" Condition="'$(TerminalFont)' != ''" />
     <PackageReference Include="Microsoft.DevTunnels.Ssh" />
     <PackageReference Include="BouncyCastle.Cryptography" GeneratePathProperty="true" />

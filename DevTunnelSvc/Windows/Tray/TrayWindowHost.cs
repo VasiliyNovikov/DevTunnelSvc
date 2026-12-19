@@ -70,12 +70,16 @@ internal static partial class TrayWindowHost
             if (contrast) window.Resources[name] = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromUInt32((uint)color.ToArgb()));
             else window.Resources.Remove(name);
         }
-        Set("Paper", SystemColors.Window);
-        Set("Panel", SystemColors.Window);
-        Set("Edge", SystemColors.WindowText);
-        Set("Live", SystemColors.HotTrack);
-        Set("Accent", SystemColors.HighlightText);
-        Set("Tint", SystemColors.Highlight);
+        Set("ApplicationPageBackgroundThemeBrush", SystemColors.Window);
+        Set("CardBackgroundFillColorDefaultBrush", SystemColors.Window);
+        Set("CardStrokeColorDefaultBrush", SystemColors.WindowText);
+        Set("TextFillColorPrimaryBrush", SystemColors.WindowText);
+        Set("TextFillColorSecondaryBrush", SystemColors.WindowText);
+        Set("SystemFillColorSuccessBrush", SystemColors.WindowText);
+        Set("AccentTextFillColorPrimaryBrush", SystemColors.HotTrack);
+        Set("ButtonForeground", SystemColors.ControlText);
+        Set("ButtonBackground", SystemColors.Control);
+        Set("ButtonBorderBrush", SystemColors.WindowText);
         if (contrast) window.Foreground = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromUInt32((uint)SystemColors.WindowText.ToArgb()));
         else window.ClearValue(Avalonia.Controls.Primitives.TemplatedControl.ForegroundProperty);
     }

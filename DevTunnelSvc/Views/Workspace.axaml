@@ -1,82 +1,121 @@
-<UserControl xmlns="https://github.com/avaloniaui"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:ui="using:DevTunnelSvc.Views" FontFamily="avares://Avalonia.Fonts.Inter/Assets#Inter">
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:DevTunnelSvc.Views"
+             FontFamily="{DynamicResource ContentControlThemeFontFamily}" FontSize="14"
+             Foreground="{DynamicResource TextFillColorPrimaryBrush}" Background="{DynamicResource ApplicationPageBackgroundThemeBrush}">
     <UserControl.Styles>
-        <Style Selector="Button"><Setter Property="CornerRadius" Value="6" /></Style>
-        <Style Selector="TextBlock.meta"><Setter Property="Opacity" Value="0.72" /><Setter Property="FontSize" Value="12" /></Style>
-        <Style Selector="Button.port">
-            <Setter Property="Background" Value="{DynamicResource Tint}" />
-            <Setter Property="Foreground" Value="{DynamicResource Accent}" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+        <Style Selector="UserControl:not(.desktop) Border.card"><Setter Property="Margin" Value="16" /></Style>
+        <Style Selector="UserControl.compact Border.card"><Setter Property="Margin" Value="4" /></Style>
+        <Style Selector="TextBlock.title"><Setter Property="Text" Value="Available tunnels" /></Style>
+        <Style Selector="UserControl.compact TextBlock.title"><Setter Property="Text" Value="Tunnels" /></Style>
+        <Style Selector="UserControl.compact TextBlock#Summary, UserControl.compact AccessText.createLabel">
+            <Setter Property="IsVisible" Value="False" />
         </Style>
-        <Style Selector="Button.viewer"><Setter Property="Padding" Value="8,4" /></Style>
-        <Style Selector="Button#CreateTunnel"><Setter Property="Content" Value="+  _Create tunnel" /></Style>
-        <Style Selector="UserControl.compact Image.brand"><Setter Property="IsVisible" Value="False" /></Style>
-        <Style Selector="UserControl.compact Border.sheet"><Setter Property="Padding" Value="10,10,10,0" /></Style>
-        <Style Selector="UserControl.compact Button#CreateTunnel"><Setter Property="Content" Value="+ Create" /></Style>
+        <Style Selector="UserControl:not(.table) Grid.columns, UserControl.table Grid.stacked">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="UserControl.table Grid.ports"><Setter Property="Grid.Column" Value="1" /></Style>
+        <Style Selector="UserControl:not(.table) Grid.ports">
+            <Setter Property="Grid.ColumnSpan" Value="2" />
+            <Setter Property="Grid.Row" Value="1" />
+            <Setter Property="Margin" Value="0,5,0,3" />
+        </Style>
+        <Style Selector="Button.port">
+            <Setter Property="CornerRadius" Value="14" />
+            <Setter Property="Padding" Value="10,3" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="MinWidth" Value="42" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+        </Style>
     </UserControl.Styles>
-    <Border Classes="sheet" Background="{DynamicResource Paper}" Padding="22,16,22,0">
-        <Grid RowDefinitions="Auto,Auto,*">
-            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12" Margin="0,0,0,14">
-                <Image Classes="brand" Source="devtunnelsvc.png" Width="40" Height="40" />
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Text="Tunnels" FontSize="23" FontWeight="SemiBold" />
-                    <TextBlock Classes="meta" x:Name="Summary" TextTrimming="CharacterEllipsis" />
+    <Border Classes="card">
+        <Grid RowDefinitions="Auto,Auto,Auto,*">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10" Margin="10,4,6,6">
+                <PathIcon Width="20" Height="15" Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}"
+                          Data="M5,15 A5,5 0 0 1 4,5.1 A6.2,6.2 0 0 1 16.2,5.5 A4.8,4.8 0 0 1 16,15 Z M5,13.7 H16 A3.5,3.5 0 0 0 16,6.7 H15 A4.95,4.95 0 0 0 5.1,6.3 H5 A3.7,3.7 0 0 0 5,13.7 Z" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <TextBlock Classes="heading title" />
+                    <TextBlock Classes="heading" Name="Total" />
+                    <TextBlock Classes="secondary" Name="Summary" VerticalAlignment="Center" Margin="8,2,0,0" />
                 </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                    <Button x:Name="Servers" Content="_Servers" IsVisible="False" />
-                    <Button x:Name="Reload" ToolTip.Tip="Refresh tunnels" AutomationProperties.Name="Refresh tunnels">
-                        <PathIcon Width="15" Height="15" Data="M15 3 L15 0 L21 6 L15 12 L15 8 A7 7 0 1 0 17 16 L20 17 A10 10 0 1 1 15 3 Z" />
-                    </Button>
-                    <Button Classes="accent" x:Name="CreateTunnel" AutomationProperties.Name="Create tunnel" />
-                </StackPanel>
+                <Button Grid.Column="2" Classes="icon" Name="Reload" ToolTip.Tip="Refresh tunnels" AutomationProperties.Name="Refresh tunnels">
+                    <PathIcon Width="16" Height="16" Data="M15.6,0 V6 H9.6 V4.7 H13.4 A6.7,6.7 0 1 0 14.7,9 H16 A8,8 0 1 1 14.3,3.5 V0 Z" />
+                </Button>
+                <Button Grid.Column="3" Name="CreateTunnel" ToolTip.Tip="Create tunnel" AutomationProperties.Name="Create tunnel">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <PathIcon Data="{DynamicResource AddPort}" Width="13" Height="13" />
+                        <AccessText Classes="createLabel" Text="_Create tunnel" />
+                    </StackPanel>
+                </Button>
             </Grid>
-            <SelectableTextBlock Grid.Row="1" x:Name="Warning" IsVisible="False" Margin="0,0,0,10" TextWrapping="Wrap" />
-            <TextBlock Grid.Row="2" x:Name="Empty" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" />
-            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-                <ItemsControl x:Name="Tunnels" AutomationProperties.Name="Available tunnels and ports">
+            <ScrollViewer Grid.Row="1" Name="Warnings" IsVisible="False" MaxHeight="64" VerticalScrollBarVisibility="Auto">
+                <SelectableTextBlock Name="Warning" Margin="12,0,12,8" TextWrapping="Wrap" />
+            </ScrollViewer>
+            <Grid Grid.Row="2" Classes="columns header" ColumnDefinitions="8*,4*" ColumnSpacing="8" Margin="12,8,12,4">
+                <Grid Classes="columns header" ColumnDefinitions="3.3*,1.5*,1*,2.2*" ColumnSpacing="8">
+                    <TextBlock Text="Tunnel" />
+                    <TextBlock Grid.Column="1" Text="Hosted by" />
+                    <TextBlock Grid.Column="2" Text="Clients" />
+                    <TextBlock Grid.Column="3" Text="Expires (UTC)" />
+                </Grid>
+                <TextBlock Grid.Column="1" Text="Published ports" />
+            </Grid>
+            <TextBlock Grid.Row="3" Classes="secondary" Name="Empty" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
+                <ItemsControl Name="Tunnels" AutomationProperties.Name="Available tunnels and ports">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="ui:TunnelRow">
-                            <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Edge}" BorderThickness="1"
-                                    Padding="16,12" CornerRadius="10" Margin="0,0,0,8">
-                                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12">
-                                    <StackPanel Spacing="5">
-                                        <WrapPanel>
-                                            <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" Margin="0,0,14,0"
-                                                       VerticalAlignment="Center" TextWrapping="Wrap" />
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
-                                                <Ellipse Width="8" Height="8" Fill="{DynamicResource Live}" IsVisible="{Binding Online}" />
-                                                <TextBlock Text="{Binding Status}" FontSize="12" />
-                                            </StackPanel>
-                                        </WrapPanel>
-                                        <TextBlock Classes="meta" Text="{Binding Details}" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                    <Button Grid.Column="1" IsVisible="{Binding CanHost}" Name="Host" Content="+  Host"
-                                            Command="{Binding $parent[UserControl].((ui:Workspace)DataContext).HostTunnel}" CommandParameter="{Binding}"
-                                            AutomationProperties.Name="{Binding HostLabel}" />
-                                    <Button Grid.Column="1" IsVisible="{Binding CanDelete}" Content="Delete"
-                                            Command="{Binding $parent[UserControl].((ui:Workspace)DataContext).DeleteTunnel}" CommandParameter="{Binding}" />
-                                    <ItemsControl Grid.Row="1" Grid.ColumnSpan="2" ItemsSource="{Binding Ports}">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate x:DataType="ui:PortChoice">
-                                                <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,9,16,0">
-                                                    <Button Classes="port" Content="{Binding Number}" IsEnabled="{Binding Enabled}"
-                                                            ToolTip.Tip="{Binding Label}" AutomationProperties.Name="{Binding Label}"
-                                                            Name="Port" CommandParameter="{Binding}"
-                                                            Command="{Binding $parent[UserControl].((ui:Workspace)DataContext).ConnectPort}" />
-                                                    <Button Classes="viewer" IsVisible="{Binding ShowViewer}" Content="View"
-                                                            ToolTip.Tip="Open SSH or web preview" Name="View"
-                                                            Command="{Binding $parent[UserControl].((ui:Workspace)DataContext).OpenViewer}" CommandParameter="{Binding}"
-                                                            AutomationProperties.Name="{Binding ViewerLabel}" />
-                                                    <TextBlock Classes="meta" Text="{Binding Traffic}" VerticalAlignment="Center" />
+                            <Border Classes="item">
+                                <Grid ColumnDefinitions="8*,4*" ColumnSpacing="8" RowDefinitions="Auto,Auto">
+                                    <Grid Classes="columns" ColumnDefinitions="3.3*,1.5*,1*,2.2*" ColumnSpacing="8">
+                                        <TextBlock Text="{Binding Name}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Status}" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Clients}" />
+                                        <TextBlock Grid.Column="3" Text="{Binding Expires}" />
+                                    </Grid>
+                                    <Grid Classes="stacked" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" Margin="0,6,0,0">
+                                        <StackPanel Spacing="4">
+                                            <WrapPanel>
+                                                <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="SemiBold" Margin="0,0,14,0"
+                                                           VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
+                                                    <Ellipse Width="8" Height="8" Fill="{DynamicResource SystemFillColorSuccessBrush}" IsVisible="{Binding Online}" />
+                                                    <TextBlock Text="{Binding Status}" />
                                                 </StackPanel>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
+                                            </WrapPanel>
+                                            <TextBlock Classes="secondary" Text="{Binding Details}" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <Button Grid.Column="1" IsVisible="{Binding CanDelete}" Content="Delete"
+                                                Command="{Binding $parent[UserControl].((ui:Workspace)DataContext).DeleteTunnel}" CommandParameter="{Binding}" />
+                                    </Grid>
+                                    <Grid Classes="ports" ColumnDefinitions="*,Auto" HorizontalAlignment="Left">
+                                        <ItemsControl ItemsSource="{Binding Ports}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="ui:PortChoice">
+                                                    <StackPanel Orientation="Horizontal" Spacing="2" Margin="0,0,6,0">
+                                                        <Button Classes="port" Content="{Binding Number}" IsEnabled="{Binding Enabled}"
+                                                                ToolTip.Tip="{Binding Label}" AutomationProperties.Name="{Binding Label}"
+                                                                Name="Port" CommandParameter="{Binding}"
+                                                                Command="{Binding $parent[UserControl].((ui:Workspace)DataContext).ConnectPort}" />
+                                                        <Button Classes="icon" Name="View" IsVisible="{Binding ShowViewer}" ToolTip.Tip="Open SSH or web preview"
+                                                                Command="{Binding $parent[UserControl].((ui:Workspace)DataContext).OpenViewer}"
+                                                                CommandParameter="{Binding}" AutomationProperties.Name="{Binding ViewerLabel}">
+                                                            <PathIcon Data="{DynamicResource OpenViewer}" Width="14" Height="14" />
+                                                        </Button>
+                                                        <TextBlock Classes="secondary" Text="{Binding Traffic}" IsVisible="{Binding Traffic, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                                   Margin="5,0,6,0" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <Button Grid.Column="1" Classes="icon" IsVisible="{Binding CanHost}" Name="Host"
+                                                Command="{Binding $parent[UserControl].((ui:Workspace)DataContext).HostTunnel}" CommandParameter="{Binding}"
+                                                ToolTip.Tip="{Binding HostLabel}" AutomationProperties.Name="{Binding HostLabel}">
+                                            <PathIcon Data="{DynamicResource AddPort}" Width="13" Height="13" />
+                                        </Button>
+                                    </Grid>
                                 </Grid>
                             </Border>
                         </DataTemplate>

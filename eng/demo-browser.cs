@@ -82,15 +82,26 @@ static async Task CaptureAsync(string origin, string path)
 {
     using var playwright = await Playwright.CreateAsync();
     await using var browser = await BrowserFixture.LaunchAsync(playwright);
-    var page = await browser.NewPageAsync(new() { ViewportSize = new() { Width = 1120, Height = 740 } });
-    page.PageError += (_, message) => Console.Error.WriteLine(message);
+    await using var highDpi = await BrowserFixture.LaunchAsync(playwright, displayScale: 3);
     var directory = Directory.CreateDirectory(path);
-    foreach (var (view, url) in new[] { ("browser", "/"), ("terminal", "/connect?port=22"), ("gecko", "/connect?port=8080") })
+    foreach (var (view, url) in new[] { ("browser", "/"), ("browser-dark", "/"), ("browser-compact", "/"),
+        ("terminal", "/connect?port=22"), ("gecko", "/connect?port=8080") })
     {
+        var compact = view == "browser-compact";
+        var page = await (compact ? highDpi : browser).NewPageAsync(new()
+        {
+            ViewportSize = new() { Width = compact ? 370 : 1120, Height = 740 },
+            DeviceScaleFactor = compact ? 3 : 1,
+            ColorScheme = compact || view == "browser-dark" ? ColorScheme.Dark : ColorScheme.Light
+        });
+        page.PageError += (_, message) => Console.Error.WriteLine(message);
         await page.GotoAsync(origin + url);
         await page.Locator("body[data-ready]").WaitForAsync(new() { Timeout = 60000 });
         var output = Path.Combine(directory.FullName, view + ".png");
         await page.ScreenshotAsync(new() { Path = output });
+        if (compact && !await page.Locator("#app canvas").EvaluateAsync<bool>("c => c.width === c.clientWidth * devicePixelRatio"))
+            throw new InvalidOperationException("The high-DPI catalog canvas is being stretched.");
+        await page.CloseAsync();
         Console.WriteLine($"Captured {output}");
     }
 }

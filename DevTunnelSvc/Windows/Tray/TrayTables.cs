@@ -58,10 +58,10 @@ internal sealed class TrayTables(Workspace workspace, ItemsControl mappings)
     private TunnelRow Row(TunnelSummary tunnel)
     {
         var clients = tunnel.ClientConnections?.ToString(CultureInfo.CurrentCulture) ?? "-";
-        var expires = tunnel.Expiration?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm' UTC'", CultureInfo.InvariantCulture);
-        var info = expires is null ? $"Clients: {clients}" : $"Clients: {clients}   /   Expires {expires}";
+        var expires = tunnel.Expiration?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        var info = expires is null ? $"Clients: {clients}" : $"Clients: {clients}   /   Expires {expires} UTC";
         return new(tunnel.Tunnel, Owner(tunnel), info, Online: tunnel.HostConnections > 0, CanHost: Servers.Length > 0, CanDelete: false,
-            [.. tunnel.TunnelPorts.Order().Select(port => Choice(tunnel, port))]);
+            [.. tunnel.TunnelPorts.Order().Select(port => Choice(tunnel, port))], clients, expires ?? "-");
     }
 
     private string Owner(TunnelSummary tunnel) => tunnel.HostConnections switch

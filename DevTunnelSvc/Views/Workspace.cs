@@ -1,7 +1,9 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Markup.Xaml;
-using Avalonia.Themes.Fluent;
+using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.Themes.Fluent2;
 
 namespace DevTunnelSvc.Views;
 
@@ -10,28 +12,42 @@ internal sealed record PortChoice(string Tunnel, int Number, string Label, bool 
     public string ViewerLabel => $"View {Tunnel}:{Number}";
 }
 
-internal sealed record TunnelRow(string Name, string Status, string Details, bool Online, bool CanHost, bool CanDelete, PortChoice[] Ports)
+internal sealed record TunnelRow(string Name, string Status, string Details, bool Online, bool CanHost, bool CanDelete, PortChoice[] Ports,
+    string? Clients = null, string? Expires = null)
 {
     public string HostLabel => $"Host a port on {Name}";
 }
 
 internal static class Ui
 {
-    internal static AppBuilder Build() => AppBuilder.Configure<Application>().WithInterFont().AfterSetup(builder =>
+    internal static AppBuilder Build() => AppBuilder.Configure<Application>().AfterSetup(builder =>
     {
         var app = builder.Instance!;
-        app.Styles.Add(new FluentTheme());
-        app.Resources.MergedDictionaries.Add(Load<ResourceDictionary>("Views/Palette"));
+        app.Styles.Add(new Fluent2Theme());
+        app.Styles.Add(Load<Styles>("Views/WorkspaceStyles"));
     });
 
-    internal static T Load<T>(string name) where T : class =>
-        (T)AvaloniaXamlLoader.Load(new Uri($"avares://{typeof(Ui).Assembly.GetName().Name}/{name}.axaml"));
+    internal static T Load<T>(string name) where T : class
+    {
+        var resource = (T)AvaloniaXamlLoader.Load(new Uri($"avares://{typeof(Ui).Assembly.GetName().Name}/{name}.axaml"));
+        // Align static UI text to device pixels without assuming an RGB subpixel layout.
+        if (resource is Control root)
+        {
+            root.UseLayoutRounding = true;
+            TextOptions.SetTextOptions(root, new()
+            {
+                TextRenderingMode = TextRenderingMode.Antialias,
+                TextHintingMode = TextHintingMode.Strong,
+                BaselinePixelAlignment = BaselinePixelAlignment.Aligned
+            });
+        }
+        return resource;
+    }
 }
 
 internal sealed class Workspace
 {
     internal UserControl Root { get; } = Ui.Load<UserControl>("Views/Workspace");
-    internal Button Servers => Root.GetControl<Button>("Servers");
     internal Button Reload => Root.GetControl<Button>("Reload");
     internal Button CreateTunnel => Root.GetControl<Button>("CreateTunnel");
     internal ItemsControl Tunnels => Root.GetControl<ItemsControl>("Tunnels");
@@ -40,10 +56,15 @@ internal sealed class Workspace
     internal event Action<string>? Host;
     internal event Action<string>? Delete;
 
-    internal Workspace()
+    internal Workspace(bool desktop)
     {
         Root.DataContext = this;
-        Root.SizeChanged += (_, e) => Root.Classes.Set("compact", e.NewSize.Width < 460);
+        Root.Classes.Set("desktop", desktop);
+        Root.SizeChanged += (_, e) =>
+        {
+            Root.Classes.Set("table", desktop && e.NewSize.Width >= 700);
+            Root.Classes.Set("compact", e.NewSize.Width < 560);
+        };
     }
 
     internal void ShowRows(TunnelRow[] rows, string empty, string? error = null)
@@ -52,10 +73,10 @@ internal sealed class Workspace
         var message = Root.GetControl<TextBlock>("Empty");
         message.IsVisible = rows.Length == 0;
         message.Text = empty;
-        var warning = Root.GetControl<SelectableTextBlock>("Warning");
-        warning.Text = error;
-        warning.IsVisible = !string.IsNullOrEmpty(error);
-        Root.GetControl<TextBlock>("Summary").Text = $"{rows.Count(row => row.Online)} online   /   {rows.Length} total";
+        Root.GetControl<SelectableTextBlock>("Warning").Text = error;
+        Root.GetControl<ScrollViewer>("Warnings").IsVisible = !string.IsNullOrEmpty(error);
+        Root.GetControl<TextBlock>("Total").Text = $"({rows.Length})";
+        Root.GetControl<TextBlock>("Summary").Text = $"{rows.Count(row => row.Online)} online";
     }
 
     public void ConnectPort(PortChoice port) => Connect?.Invoke(port);
