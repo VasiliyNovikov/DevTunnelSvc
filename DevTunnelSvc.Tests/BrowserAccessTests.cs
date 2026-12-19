@@ -427,7 +427,13 @@ public sealed partial class RelayTests
         using var offline = await relay.Http.GetAsync(page + "&desktop=1", relay.Token);
         Assert.AreEqual(HttpStatusCode.NotFound, offline.StatusCode);
         var host = PublishPort(relay, "web", 8022);
-        try { await CheckProtocolAsync(relay, "port=8022&desktop=1", "ssh"); }
+        try
+        {
+            for (var i = 0; i < 33; i++) await CheckProtocolAsync(relay, "port=8022&desktop=1", "ssh");
+            Assert.HasCount(1, relay.Profiles.Read(42).Logins);
+            await SignInBrowserAsync(relay);
+            Assert.HasCount(2, relay.Profiles.Read(42).Logins);
+        }
         finally { relay.Registry.Release(host); }
     });
 

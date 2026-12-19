@@ -41,8 +41,9 @@ internal static class TrayViewer
         {
             if (args is not WindowsWebView2EnvironmentRequestedEventArgs options) return;
             options.UserDataFolder = dataDirectory;
+            // Reuse the relay's expiring cookie across restarts. InPrivate loses the
+            // cookie without revoking its login, eventually exhausting the account's slots.
             options.ProfileName = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(address.GetLeftPart(UriPartial.Authority))));
-            options.IsInPrivateModeEnabled = true;
         };
         BindNavigation(window, browser, address, status);
         window.GetControl<ContentControl>("Page").Content = browser;
@@ -56,6 +57,7 @@ internal static class TrayViewer
         var back = window.GetControl<Button>("Back");
         back.IsEnabled = false;
         back.Click += (_, _) => browser.GoBack();
+        window.GetControl<Button>("Dashboard").Click += (_, _) => browser.Navigate(new Uri(address, "/"));
         window.GetControl<Button>("Connect").Click += (_, _) => browser.Navigate(address);
         browser.NavigationStarted += (_, e) =>
         {
@@ -77,7 +79,7 @@ internal static class TrayViewer
 
     private static void OpenInCurrentProfile(NativeWebView browser, Uri address, WebViewNewWindowRequestedEventArgs args)
     {
-        // Dashboard links normally open a new tab. Keep them inside this relay's private profile.
+        // Dashboard links normally open a new tab. Keep them inside this relay's profile.
         args.Handled = true;
         if (args.Request is { IsAbsoluteUri: true } target && CanNavigate(address, target)) browser.Navigate(target);
     }

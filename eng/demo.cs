@@ -29,7 +29,7 @@ if (!test)
 }
 Console.WriteLine("DevTunnelSvc Demo: synthetic data only. Right-click its tray icon for all actions; Exit closes only the demo.");
 var automated = test || args is [.., "--capture", _];
-if (!automated) return RunDemo();
+if (!automated) return RunDemo(args);
 
 // Activating another tray window dismisses the open flyout. Only the UI phase needs the desktop.
 using var focus = new Mutex(false, "DevTunnelSvc.Tests.TrayFocus", new NamedWaitHandleOptions { CurrentUserOnly = true, CurrentSessionOnly = true });
@@ -38,12 +38,19 @@ try
     if (!focus.WaitOne(TimeSpan.FromMinutes(2))) throw new TimeoutException("Timed out waiting for another tray exercise.");
 }
 catch (AbandonedMutexException) { /* The previous driver exited; this thread now owns the mutex. */ }
-try { return RunDemo(); }
+try
+{
+    if (args is not ["--viewers", var origin, "--capture", var path]) return RunDemo(args);
+    // A new process is essential: WebView2 can retain an InPrivate session between windows.
+    var profile = Guid.NewGuid().ToString("N");
+    var first = RunDemo(["--viewers", origin, "gecko", profile, "--capture", path]);
+    return first == 0 ? RunDemo(["--viewers", origin, "terminal", profile, "--capture", path]) : first;
+}
 finally { focus.ReleaseMutex(); }
 
-int RunDemo()
+int RunDemo(string[] arguments)
 {
-    using var demo = Process.Start(new ProcessStartInfo(executable, args))!;
+    using var demo = Process.Start(new ProcessStartInfo(executable, arguments))!;
     if (automated && !demo.WaitForExit(args is ["--viewers", ..] ? 150_000 : 60_000))
     {
         demo.Kill(entireProcessTree: true);

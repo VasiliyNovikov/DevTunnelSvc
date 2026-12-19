@@ -28,6 +28,9 @@ if (!File.Exists(Path.Combine(vendor, "ui", "client.js")) ||
 
 var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { WebRootPath = root, ContentRootPath = Repository.Root });
 await using var app = BrowserFixture.Loopback(builder);
+var output = options is ["--capture", var path] ? Path.GetFullPath(path, Repository.Root) : null;
+var marker = Guid.NewGuid().ToString("N");
+var reused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 app.Use(async (context, next) =>
 {
     if (context.Request.Host.Host != "127.0.0.1")
@@ -46,12 +49,21 @@ app.UseStaticFiles();
 app.MapGet("/vendor/gecko-0.0.1/gecko.wasm.zst", () => Results.File(gecko, "application/octet-stream"));
 IResult Asset(string file, string type) => Results.File(Path.Combine(Repository.Root, "eng", file), type);
 app.MapGet("/", () => Asset("demo-browser.html", "text/html"));
-app.MapGet("/connect", () => Asset("demo-browser.html", "text/html"));
+app.MapGet("/connect", (HttpRequest request, HttpResponse response) =>
+{
+    // The desktop capture closes the first viewer before opening the second.
+    if (output is not null && request.Query["desktop"] == "1")
+    {
+        const string name = "demo-viewer";
+        if (request.Cookies[name] == marker) reused.TrySetResult();
+        else response.Cookies.Append(name, marker, new CookieOptions { HttpOnly = true, MaxAge = TimeSpan.FromMinutes(5) });
+    }
+    return Asset("demo-browser.html", "text/html");
+});
 app.MapGet("/demo.js", () => Asset("demo-browser.js", "text/javascript"));
 await app.StartAsync();
 var origin = app.Urls.Single();
 Console.WriteLine($"DevTunnelSvc Demo: {origin}/ (loopback, synthetic data and simulated shell only)");
-var output = options is ["--capture", var path] ? Path.GetFullPath(path, Repository.Root) : null;
 if (output is not null) await CaptureAsync(origin, output);
 if (windows)
 {
@@ -59,6 +71,8 @@ if (windows)
     string[] capture = output is null ? [] : ["--capture", Path.Combine(output, "windows.png")];
     var result = await Process.RunAsync("dotnet", [demo, "--viewers", origin, .. capture]);
     if (result.ExitCode != 0) return result.ExitCode;
+    if (output is not null && !reused.Task.IsCompletedSuccessfully)
+        throw new InvalidOperationException("Reopening a Windows viewer discarded the dashboard login.");
 }
 else if (output is null) await app.WaitForShutdownAsync();
 await app.StopAsync();

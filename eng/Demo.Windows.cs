@@ -234,7 +234,8 @@ internal static class DemoUI
         else if (args is ["--viewers", var origin, ..])
         {
             var page = new Uri(new Uri(origin), link.PathAndQuery);
-            var profile = Path.Combine(AppContext.BaseDirectory, "demo-viewer", Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var session = args.Length == 6 ? args[3] : Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var profile = Path.Combine(AppContext.BaseDirectory, "demo-viewer", session);
             owner.Tag = TrayViewer.Show(owner, page, profile);
         }
         else new TrayDialog(new("DevTunnelSvc Demo", "Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.")).Window.Show(owner);
@@ -249,9 +250,12 @@ internal static class DemoUI
         if (args is [] or ["--scenario", _] or ["--viewers", _]) return;
         if (args is [.., "--capture", var path])
         {
-            await DemoCapture.SaveAsync(view.Window, path);
-            await DemoCapture.SaveTrayAsync(icon, view.Window, path);
-            if (args[0] == "--viewers") await new DemoManage(view, menu).CaptureViewersAsync(path);
+            if (args is not ["--viewers", _, "terminal", ..])
+            {
+                await DemoCapture.SaveAsync(view.Window, path);
+                await DemoCapture.SaveTrayAsync(icon, view.Window, path);
+            }
+            if (args is ["--viewers", _, var viewer, _, ..]) await new DemoManage(view, menu).CaptureViewerAsync(path, viewer);
         }
         else
         {
@@ -403,18 +407,18 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
     private Button DisconnectButton(int index) => Elements(Mappings).OfType<Button>()
         .Single(b => b.Name == "Disconnect" && b.DataContext == Mappings.Items[index]);
 
-    internal async Task CaptureViewersAsync(string path)
+    internal async Task CaptureViewerAsync(string path, string viewer)
     {
-        foreach (var (name, port, extension) in new[] { (DemoCatalog.Web, 8080, "gecko.png"), ("demo/lab-tools", 22, "terminal.png") })
-        {
-            var button = PortButton(name, port, "View");
-            button.BringIntoView();
-            Invoke(button);
-            await WaitFor(() => view.Window.Tag is Window, "Viewer did not open.");
-            var window = (Window)view.Window.Tag!;
-            try { await DemoCapture.SaveViewerAsync(window, Path.ChangeExtension(path, extension)); }
-            finally { window.Close(); view.Window.Tag = null; }
-        }
+        var (name, port) = viewer == "gecko" ? (DemoCatalog.Web, 8080) : ("demo/lab-tools", 22);
+        await WaitFor(() => Elements(Cloud).OfType<Button>().Any(b => b.Name == "View" && b.IsEffectivelyVisible &&
+            b.DataContext is PortChoice p && p.Tunnel == name && p.Number == port), "Viewer action was not ready.");
+        var button = PortButton(name, port, "View");
+        button.BringIntoView();
+        Invoke(button);
+        await WaitFor(() => view.Window.Tag is Window, "Viewer did not open.");
+        var window = (Window)view.Window.Tag!;
+        try { await DemoCapture.SaveViewerAsync(window, Path.ChangeExtension(path, viewer + ".png")); }
+        finally { window.Close(); view.Window.Tag = null; }
     }
 
     internal async Task CheckHostingAsync()
