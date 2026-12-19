@@ -362,7 +362,7 @@ For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` pr
 - **Tunnels** shows who is hosting each tunnel: **This PC**, **Remote** or **Offline**. Click the port number, keep or change the **Local listen port** and choose **Connect**. Already mapped ports are disabled.
 - Choose **View** beside a live port for an SSH terminal or Gecko web preview, even if a listener already exists. This opens the selected relay's [browser connection flow](#connect-from-the-dashboard) in WebView2, not a new local mapping. The operator must enable the viewer.
 - Check the displayed origin and sign in separately. Each relay has its own WebView2 profile for your Windows account. The dashboard sign-in lasts up to seven days across restarts, independent of CLI `logout`. Use **Dashboard > Sign out** to end it. **Open connection** returns to the selected port, for example after setting up an SSH key.
-- **Disconnect** forgets just that local mapping, even if the relay list is unavailable. Closing **Manage** closes its viewers but leaves mappings running.
+- **Disconnect** forgets just that local mapping, even if the relay list is unavailable. Closing **Manage** leaves mappings and viewer windows running. Closing an individual viewer ends that session. Exiting the tray closes all its viewers.
 
 **About** shows the version. **Exit** stops the default sign-in service; in [Windows Service mode](#optional-windows-service), it closes only the tray.
 

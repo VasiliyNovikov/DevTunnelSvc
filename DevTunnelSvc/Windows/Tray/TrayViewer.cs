@@ -19,20 +19,18 @@ internal static class TrayViewer
         return new Uri(origin, FormattableString.Invariant($"/connect?name={key.Id}&port={choice.Number}&desktop=1"));
     }
 
-    internal static void Open(Window owner, Uri address)
+    internal static Window Create(Uri address)
     {
         if (!WebViewAdapterInfo.GetAdapterInfo(WebViewAdapterType.WebView2).IsInstalled)
-        {
-            new TrayDialog(new("DevTunnelSvc Viewer", "Install the Microsoft Edge WebView2 Runtime to use SSH and web previews.")).Window.Show(owner);
-            return;
-        }
-        Show(owner, address, Path.Combine(InstanceLease.DefaultDirectory, "viewer"));
+            return new TrayDialog(new("DevTunnelSvc Viewer", "Install the Microsoft Edge WebView2 Runtime to use SSH and web previews.")).Window;
+        return Create(address, Path.Combine(InstanceLease.DefaultDirectory, "viewer"));
     }
 
-    internal static Window Show(Window owner, Uri address, string dataDirectory)
+    internal static Window Create(Uri address, string dataDirectory)
     {
         var window = Ui.Load<Window>("Tray/TrayViewer");
         TrayWindowHost.Prepare(window, 1080, 760, resizable: true);
+        window.ShowInTaskbar = window.CanMinimize = true;
         var status = window.GetControl<TextBlock>("Origin");
         status.Text = $"Opening {address.Authority} using a separate dashboard sign-in...";
         var browser = new NativeWebView { AdapterPreference = [WebViewAdapterType.WebView2] };
@@ -48,7 +46,6 @@ internal static class TrayViewer
         BindNavigation(window, browser, address, status);
         window.GetControl<ContentControl>("Page").Content = browser;
         browser.Source = address;
-        window.Show(owner);
         return window;
     }
 

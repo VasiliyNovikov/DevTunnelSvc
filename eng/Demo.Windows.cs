@@ -51,7 +51,7 @@ internal sealed class DemoState(string scenario)
             var queries = await MenuQueriesAsync(firstReply, local.Releases, lifetime.Token);
             using var tray = new DevTunnelSvc.Platform.TrayIcon(pipe, Console.WriteLine, queries, stopped.SetResult,
                 "DevTunnelSvc Demo", StartUpdate, ShellIconData.TryShowToast, (_, _) => Task.FromResult(new DevTunnelSvc.Auth.GitHubCredential("demo-only")),
-                (owner, link) => ShowViewer(owner, link, args), LayoutDirectory(args), (icon, actions, windows) =>
+                link => CreateViewer(link, args), LayoutDirectory(args), (icon, actions, windows) =>
                 {
                     if (args is not ["--test"]) icon.Show();
                     Dispatcher.UIThread.Post(async () =>
@@ -223,22 +223,22 @@ internal static class DemoUpdate
 
 internal static class DemoUI
 {
-    internal static void ShowViewer(Window owner, Uri link, string[] args)
+    internal static Window CreateViewer(Uri link, string[] args)
     {
         if (args is ["--test"])
         {
             Require(link.AbsoluteUri == "https://demo.invalid/connect?name=atlas-web&port=8080&desktop=1",
                 "The viewer must use the selected relay and published port, not the listener.");
-            owner.Tag = link;
+            return new TrayDialog(new("Viewer", "Simulated connection")).Window;
         }
-        else if (args is ["--viewers", var origin, ..])
+        if (args is ["--viewers", var origin, ..])
         {
             var page = new Uri(new Uri(origin), link.PathAndQuery);
             var session = args.Length == 6 ? args[3] : Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var profile = Path.Combine(AppContext.BaseDirectory, "demo-viewer", session);
-            owner.Tag = TrayViewer.Show(owner, page, profile);
+            return TrayViewer.Create(page, profile);
         }
-        else new TrayDialog(new("DevTunnelSvc Demo", "Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.")).Window.Show(owner);
+        return new TrayDialog(new("DevTunnelSvc Demo", "Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.")).Window;
     }
 
     internal static async Task OpenAsync(string[] args, TrayMenu menu, TrayWindows windows, NotificationArea icon, TaskCompletionSource? firstReply, CancellationToken ct)
@@ -255,7 +255,7 @@ internal static class DemoUI
                 await DemoCapture.SaveAsync(view.Window, path);
                 await DemoCapture.SaveTrayAsync(icon, view.Window, path);
             }
-            if (args is ["--viewers", _, var viewer, _, ..]) await new DemoManage(view, menu).CaptureViewerAsync(path, viewer);
+            if (args is ["--viewers", _, var viewer, _, ..]) await new DemoManage(view, menu, windows).CaptureViewerAsync(path, viewer);
         }
         else
         {
@@ -264,7 +264,7 @@ internal static class DemoUI
             Require(!view.Catalog.CreateTunnel.IsEnabled, "Signed-out Manage must not offer to reserve a tunnel.");
             await menu.SelectAsync(TrayMenu.Command.Manage, ct);
             Require(view.Catalog.CreateTunnel.IsEnabled, "Refreshing the signed-in server list did not enable creation.");
-            var manage = new DemoManage(view, menu);
+            var manage = new DemoManage(view, menu, windows);
             await manage.CheckMappingsAsync();
             await manage.CheckHostingAsync();
             await manage.CheckRemovalAsync();
@@ -287,6 +287,10 @@ internal static class DemoUI
         var saved = (app.Position, app.ClientSize);
         app.Close();
         await WaitFor(() => windows.Manage is null, "Manage did not close.");
+        var viewer = windows.Viewers.Single();
+        Require(viewer.IsVisible, "Manage closed an independent viewer.");
+        viewer.Close();
+        await WaitFor(() => windows.Viewers.Count == 0, "The tray retained a closed viewer.");
         DemoCapture.DoubleClick(icon);
         await WaitFor(() => windows.Manage is not null && menu.CanOpenManage, "Double-click did not open Manage.");
         var reopened = windows.Manage!;
@@ -366,7 +370,7 @@ internal static class DemoUI
     }
 }
 
-internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
+internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindows windows)
 {
     private ItemsControl Cloud => view.Catalog.Tunnels;
     private ItemsControl Mappings => view.Mappings;
@@ -387,7 +391,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
             { Host: false, Tunnel: DemoCatalog.Web, TunnelPort: 8080, LocalPort: 5000 }, "Wrong client mapping.");
         Require(!PortButton(DemoCatalog.Web, 8080).IsEnabled, "A second client can map the same port.");
         Invoke(PortButton(DemoCatalog.Web, 8080, "View"));
-        await WaitFor(() => view.Window.Tag is Uri, "The viewer was not available beside the local connection.");
+        await WaitFor(() => windows.Viewers.Count == 1, "The viewer was not available beside the local connection.");
         await ChangeAsync(DisconnectButton(0));
         Require(Mappings.Items.Count == 3 && MappingAt(2) is
             { Host: false, Tunnel: DemoCatalog.Web, TunnelPort: 8080 }, "Removing the host must leave its client mapping alone.");
@@ -415,10 +419,16 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
         var button = PortButton(name, port, "View");
         button.BringIntoView();
         Invoke(button);
-        await WaitFor(() => view.Window.Tag is Window, "Viewer did not open.");
-        var window = (Window)view.Window.Tag!;
-        try { await DemoCapture.SaveViewerAsync(window, Path.ChangeExtension(path, viewer + ".png")); }
-        finally { window.Close(); view.Window.Tag = null; }
+        await WaitFor(() => windows.Viewers.Count == 1, "Viewer did not open.");
+        var window = windows.Viewers.Single();
+        try
+        {
+            await DemoCapture.SaveViewerAsync(window, Path.ChangeExtension(path, viewer + ".png"));
+            view.Window.Close();
+            Require(window.IsVisible, "Closing Manage ended the active viewer.");
+            Require(window.ShowInTaskbar && window.CanMinimize, "The independent viewer is not reachable from the taskbar.");
+        }
+        finally { if (window.IsVisible) window.Close(); }
     }
 
     internal async Task CheckHostingAsync()

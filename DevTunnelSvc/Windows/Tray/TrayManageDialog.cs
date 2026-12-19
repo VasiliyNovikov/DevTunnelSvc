@@ -18,7 +18,7 @@ internal sealed class TrayManageDialog
     internal Window? Editor { get; private set; }
     private bool busy;
 
-    internal TrayManageDialog(TrayChange change, TrayLogin login, Action<Window, Uri> view, bool allowApps, TrayLayoutFile layout)
+    internal TrayManageDialog(TrayChange change, TrayLogin login, Action<Uri> view, bool allowApps, TrayLayoutFile layout)
     {
         this.change = change;
         Window.GetControl<ContentControl>("Catalog").Content = Catalog.Root;
@@ -32,7 +32,7 @@ internal sealed class TrayManageDialog
         BindActions(view, allowApps);
     }
 
-    private void BindActions(Action<Window, Uri> view, bool allowApps)
+    private void BindActions(Action<Uri> view, bool allowApps)
     {
         Catalog.Servers.IsVisible = true;
         Catalog.Servers.Click += async (_, _) => await EditAsync(TrayServers.Manage(tables.Local));
@@ -49,9 +49,9 @@ internal sealed class TrayManageDialog
         Window.GetControl<Button>("Dismiss").Click += (_, _) => Window.Close();
     }
 
-    private void OpenViewer(Action<Window, Uri> view, PortChoice port)
+    private void OpenViewer(Action<Uri> view, PortChoice port)
     {
-        try { view(Window, TrayViewer.Address(tables.Local, port)); }
+        try { view(TrayViewer.Address(tables.Local, port)); }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             Activity.Text = $"Could not open the viewer. Refresh the relay list and check WebView2. ({AppLog.ErrorCode(ex)})";
