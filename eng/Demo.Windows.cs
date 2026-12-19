@@ -359,10 +359,11 @@ internal static class DemoUI
         await menu.ConfigureAutoUpdateAsync(false, (_, _) => throw new InvalidOperationException("Opt-out prompted."), ct);
         await menu.RefreshAsync(ct);
         await menu.SelectAsync(TrayMenu.Command.About, ct);
+        DemoPlacement.CheckButtons(new TrayDialog(new("Demo notice", "Settings saved.")).Window, "Dismiss");
         var dialog = new TrayDialog(new("Demo confirmation", "Keep current settings?"), "Enable").Window;
         var cancel = dialog.GetControl<Button>("Dismiss");
         Require(Equals(cancel.Content, "Cancel") && !menu.AutoUpdateEnabled, "Incorrect default dismissal.");
-        dialog.Close();
+        DemoPlacement.CheckButtons(dialog, "Accept", "Dismiss");
         using var stop = new CancellationTokenSource();
         var consent = TrayDialog.PromptAsync(new("Demo Auto-update", AutoUpdateConsent.Question), "Enable", stop.Token);
         await stop.CancelAsync();
@@ -386,6 +387,24 @@ internal static class DemoUI
 
 internal static class DemoPlacement
 {
+    internal static void CheckButtons(Window dialog, params string[] names)
+    {
+        try
+        {
+            dialog.Show();
+            foreach (var name in names)
+            {
+                var button = dialog.GetControl<Button>(name);
+                var label = button.GetVisualDescendants().OfType<TextBlock>().Single(t => Equals(t.Text, button.Content));
+                var line = label.TextLayout.TextLines.Single();
+                var center = label.TranslatePoint(new Point(line.Start + line.Width / 2, 0), button);
+                Require(center is { } p && Math.Abs(p.X - button.Bounds.Width / 2) <= 1,
+                    $"The {button.Content} label is not centered: {center?.X} in a button of width {button.Bounds.Width}.");
+            }
+        }
+        finally { dialog.Close(); }
+    }
+
     internal static void CheckConstrainedWindow()
     {
         var layout = new TrayLayoutFile(null, Console.WriteLine);

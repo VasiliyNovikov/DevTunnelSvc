@@ -24,7 +24,6 @@
             <Setter Property="Padding" Value="10,3" />
             <Setter Property="MinHeight" Value="28" />
             <Setter Property="MinWidth" Value="42" />
-            <Setter Property="HorizontalContentAlignment" Value="Center" />
         </Style>
     </UserControl.Styles>
     <Border Classes="card">
