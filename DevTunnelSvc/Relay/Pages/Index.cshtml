@@ -1,5 +1,6 @@
 @page
 @model DevTunnelSvc.Relay.Pages.IndexModel
+@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment Hosting
 @addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
 <!doctype html>
 <html lang="en">
@@ -38,8 +39,12 @@
 }
 else
 {
+    var hasWorkspace = Hosting.WebRootFileProvider.GetFileInfo("vendor/ui/workspace.html").Exists;
     <div class="toolbar">
-        <button type="button" id="view-toggle">Text view &amp; CLI commands</button>
+        @if (hasWorkspace)
+        {
+            <button type="button" id="view-toggle">Text view &amp; CLI commands</button>
+        }
         <span id="status" role="status">Loading tunnels...</span>
     </div>
     @if (ViewData.ModelState.ErrorCount > 0)
@@ -55,7 +60,7 @@ else
         </form>
         <form method="dialog"><button>Cancel</button></form>
     </dialog>
-    <section id="text-view" hidden>
+    <section id="text-view" hidden="@hasWorkspace">
     <h1>My tunnels</h1>
     <p>Only your account can access these ports. Traffic includes bytes sent and received.</p>
     <details class="setup">

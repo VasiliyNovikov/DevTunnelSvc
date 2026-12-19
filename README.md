@@ -259,7 +259,14 @@ The manual [Deploy relay](.github/workflows/relay.yml) workflow tests and publis
 
 Once the workflow is on the default branch, choose **Actions > Deploy relay > Run workflow** on `main`. Copy the exact **GitHub OAuth redirect URI** from the run summary into your GitHub OAuth App's **Redirect URIs**. Open the **Relay URL** to sign in, and use that URL with `devtunnelsvc server add`. Pushes alone do not deploy.
 
-For a manual deployment into an existing group, run `az deployment group create --resource-group GROUP --template-file eng/relay.bicep --parameters appName=APP allowedGitHubUserIds='123456,789012'` with your own IDs and enter the secure parameter at the prompt. Publish with `dotnet publish DevTunnelSvc/Relay -c Release -o artifacts/relay` and deploy a ZIP of the **contents** of that directory.
+For a manual deployment into an existing group, run `az deployment group create --resource-group GROUP --template-file eng/relay.bicep --parameters appName=APP allowedGitHubUserIds='123456,789012'` with your own IDs and enter the secure parameter at the prompt. Install `dotnet workload install wasm-tools` once, then build the UI **before** publishing:
+
+```shell
+dotnet eng/relay-assets.cs
+dotnet publish DevTunnelSvc/Relay -c Release -o artifacts/relay
+```
+
+Add `--preview` and/or `--terminal` to the asset command for [enabled viewers](#enable-browser-access). Deploy a ZIP of the **contents** of `artifacts/relay`. Without the UI bundle the dashboard uses the text view.
 
 #### Relay metrics
 

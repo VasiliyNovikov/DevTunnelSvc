@@ -72,6 +72,7 @@ internal sealed class TrayManageDialog
         Window.GetControl<TextBlock>("SignIn").Text = local.SignedIn ? "Signed in" : "Signed out";
         Window.GetControl<TextBlock>("LocalHeading").Text = $"Local hosts and connections ({local.Mappings.Length})";
         Window.GetControl<TextBlock>("LocalEmpty").IsVisible = local.Mappings.Length == 0;
+        UpdateActions();
     }
 
     private void UpdateActions()

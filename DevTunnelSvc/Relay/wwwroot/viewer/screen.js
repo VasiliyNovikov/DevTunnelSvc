@@ -89,12 +89,20 @@ export async function createScreen() {
         invalidate();
     }, options);
     output.addEventListener('wheel', e => {
-        if (vt.isAlternateScreen()) return;
         e.preventDefault();
+        e.stopPropagation();
+        if (vt.isAlternateScreen()) {
+            // Pagers and full-screen editors scroll using cursor keys, not local history.
+            const delta = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY / 33 : e.deltaY;
+            const count = Math.min(5, Math.round(Math.abs(delta)));
+            const prefix = vt.getMode(1, false) ? '\x1bO' : '\x1b[';
+            if (count) send?.((prefix + (delta < 0 ? 'A' : 'B')).repeat(count));
+            return;
+        }
         offset = Math.min(vt.getScrollbackLength(), Math.max(0, offset - Math.sign(e.deltaY) * 3));
         clear();
         invalidate();
-    }, { ...options, passive: false });
+    }, { ...options, passive: false, capture: true });
 
     function paste(text) {
         if (!text) return;

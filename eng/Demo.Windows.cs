@@ -256,6 +256,10 @@ internal static class DemoUI
         else
         {
             await DemoTheme.CheckAsync(view.Window, icon);
+            view.Refresh(new LocalStatus(SignedIn: false, []));
+            Require(!view.Catalog.CreateTunnel.IsEnabled, "Signed-out Manage must not offer to reserve a tunnel.");
+            await menu.SelectAsync(TrayMenu.Command.Manage, ct);
+            Require(view.Catalog.CreateTunnel.IsEnabled, "Refreshing the signed-in server list did not enable creation.");
             var manage = new DemoManage(view, menu);
             await manage.CheckMappingsAsync();
             await manage.CheckHostingAsync();

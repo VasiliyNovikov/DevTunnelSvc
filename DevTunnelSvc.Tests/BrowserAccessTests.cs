@@ -147,6 +147,10 @@ public sealed partial class RelayTests
         {
             await WithBrowserAsync(async (relay, _) =>
             {
+                await SignInBrowserAsync(relay);
+                var textOnly = await relay.Http.GetStringAsync("/", relay.Token);
+                Assert.Contains("<section id=\"text-view\">", textOnly);
+                Assert.DoesNotContain("id=\"view-toggle\"", textOnly);
                 foreach (var path in ViewerFiles)
                 {
                     var asset = Path.Combine(files.FullName, path[1..].Replace('/', Path.DirectorySeparatorChar));

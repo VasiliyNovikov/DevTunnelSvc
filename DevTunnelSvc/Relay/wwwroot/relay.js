@@ -6,7 +6,6 @@ const workspace = document.querySelector('#workspace');
 const textView = document.querySelector('#text-view');
 const toggle = document.querySelector('#view-toggle');
 const create = document.querySelector('#create');
-const frame = document.createElement('iframe');
 let catalog, snapshot, timer, refreshing = false;
 
 function changeView(text) {
@@ -31,25 +30,36 @@ function handleAction({ data: { action, name, number } }) {
     }
 }
 
-window.addEventListener('message', event => {
-    if (event.source !== frame.contentWindow || event.origin !== 'null') return;
-    if (event.data === 'catalog-failed') {
+function mountWorkspace() {
+    const frame = document.createElement('iframe');
+    function unavailable() {
         changeView(true);
         toggle.disabled = true;
-        toggle.textContent = 'Workspace unavailable — using text view';
-    } else if (event.data === 'catalog-ready' && event.ports.length === 1) {
-        catalog?.close();
-        catalog = event.ports[0];
-        catalog.onmessage = handleAction;
-        if (snapshot) catalog.postMessage(snapshot);
+        toggle.textContent = 'Workspace unavailable - using text view';
+        frame.remove();
     }
-});
-toggle.addEventListener('click', () => changeView(textView.hidden));
+    const deadline = setTimeout(unavailable, 45000);
+    window.addEventListener('message', event => {
+        if (!frame.isConnected || event.source !== frame.contentWindow || event.origin !== 'null') return;
+        if (event.data === 'catalog-failed') {
+            clearTimeout(deadline);
+            unavailable();
+        } else if (event.data === 'catalog-ready' && event.ports.length === 1) {
+            clearTimeout(deadline);
+            catalog?.close();
+            catalog = event.ports[0];
+            catalog.onmessage = handleAction;
+            if (snapshot) catalog.postMessage(snapshot);
+        }
+    });
+    toggle.addEventListener('click', () => changeView(textView.hidden));
+    frame.title = 'Tunnel workspace';
+    frame.sandbox = 'allow-scripts';
+    frame.src = '/vendor/ui/workspace.html';
+    workspace.append(frame);
+}
+if (toggle) mountWorkspace();
 document.querySelector('#add').addEventListener('click', () => create.showModal());
-frame.title = 'Tunnel workspace';
-frame.sandbox = 'allow-scripts';
-frame.src = '/vendor/ui/workspace.html';
-workspace.append(frame);
 
 function formatTraffic(bytes) {
     let amount = bytes;

@@ -248,6 +248,7 @@ public sealed partial class RelayTests
                     await SendTerminalLineAsync(page, "hosted");
                     await page.WaitForFunctionAsync("() => window.received.includes('1\\thosted')");
                 }
+                await CheckAlternateScreenAsync(page);
                 Assert.AreEqual(fingerprint, relay.Profiles.Read(42).Fingerprint("web", map.TunnelPort));
                 Assert.AreEqual(1, vault.Signatures);
             });
@@ -313,6 +314,29 @@ public sealed partial class RelayTests
         await page.Keyboard.PressAsync("Enter");
     }
 
+    private static async Task CheckAlternateScreenAsync(IPage page)
+    {
+        var sent = await page.EvaluateAsync<string>("""
+            () => {
+                const ui = window.relayTerminal;
+                const output = text => ui.write(new TextEncoder().encode(text));
+                const wheel = deltaY => document.querySelector('#app').dispatchEvent(
+                    new WheelEvent('wheel', { deltaY, cancelable: true, bubbles: true }));
+                window.wheelInput = [];
+                output('\x1b[?1049h\x1b[?1l');
+                wheel(-33);
+                output('\x1b[?1h');
+                wheel(33);
+                output('\x1b[?1049l');
+                wheel(33);
+                const sent = window.wheelInput.join('');
+                delete window.wheelInput;
+                return sent;
+            }
+            """);
+        Assert.AreEqual("\x1b[A\x1bOB", sent);
+    }
+
     private static async Task OpenSshAsync(IPage page, Uri origin, int port, string username, Func<string, bool> trust)
     {
         await page.Locator("a[href='/keys']").ClickAsync();
@@ -326,6 +350,9 @@ public sealed partial class RelayTests
             Object.defineProperty(window, 'relayTerminal', { configurable: true, set(ui) {
                 window.received = '';
                 const render = ui.write;
+                const ready = ui.ready;
+                ui.ready = (send, resize) => ready(
+                    data => window.wheelInput ? window.wheelInput.push(data) : send(data), resize);
                 const decoder = new TextDecoder();
                 ui.write = data => {
                     render(data);
