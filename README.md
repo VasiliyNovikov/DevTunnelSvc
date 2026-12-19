@@ -316,7 +316,9 @@ See `/openapi/v1.json` on the relay for the REST contract. `POST /api/v1/auth/ex
 
 Under `/api/v1`, `PUT /tunnels/{name}` ensures the allocation exists. A WebSocket at `/tunnels/{name}/host` claims the single host lease. Its first JSON notice is `{ "id": "<lease-guid>", "port": 0 }`. The same authenticated session publishes or withdraws ports with `PUT` or `DELETE` on `/hosts/{id}/ports/{port}`. The host's target IP and port never go to the relay.
 
-Clients subscribe at `/tunnels/{name}/ports/{port}/listen` and open a separate `/connect` WebSocket under the same port for each TCP connection. The host receives a notice with the port and a single-use stream ID and opens `/streams/{id}` within 15 seconds. Both sides send binary messages of up to 16 KiB; an empty message signals a TCP half-close. Limits per account are 64 names, 32 sessions, 64 listener subscriptions and 64 concurrent TCP streams, with up to 32 published ports per tunnel.
+Clients subscribe at `/tunnels/{name}/ports/{port}/listen` and open a separate `/connect` WebSocket under the same port for each TCP connection. The host receives a notice with the port and a single-use stream ID and opens `/streams/{id}` within 15 seconds.
+
+Each binary WebSocket message can carry up to 16 KiB in total, even when split across frames. An empty message signals a TCP half-close; an empty final fragment after data does not. Limits per account are 64 names, 32 sessions, 64 listener subscriptions and 64 concurrent TCP streams, with up to 32 published ports per tunnel.
 
 ## Saved sign-in
 

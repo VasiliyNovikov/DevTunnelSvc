@@ -469,8 +469,7 @@ public sealed partial class RelayTests
         Assert.IsEmpty(await owner.ListAsync(ct));
     }
 
-    [TestMethod]
-    public async Task RelayRejectsOversizedAndInvalidHostNoticesBeforeOpeningATarget()
+    private static async Task WithWebSocketPairAsync(Func<WebSocket, WebSocket, CancellationToken, Task> exercise)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var ct = deadline.Token;
@@ -481,6 +480,47 @@ public sealed partial class RelayTests
         using var accepted = await socket.AcceptTcpClientAsync(ct);
         using var server = WebSocket.CreateFromStream(accepted.GetStream(), true, null, Timeout.InfiniteTimeSpan);
         using var host = WebSocket.CreateFromStream(peer.GetStream(), false, null, Timeout.InfiniteTimeSpan);
+        await exercise(server, host, ct);
+    }
+
+    [TestMethod]
+    public Task RelayBlockLimitCountsPayloadAcrossFragments() => WithWebSocketPairAsync(async (sender, receiver, ct) =>
+    {
+        var payload = RandomNumberGenerator.GetBytes(16 * 1024);
+        var block = new byte[RelayWire.BlockSize];
+        ValueTask SendAsync(ReadOnlyMemory<byte> fragment, bool final) =>
+            sender.SendAsync(fragment, WebSocketMessageType.Binary, final, ct);
+        Task<int> ReadAsync() => RelayWire.ReadMessageAsync(receiver, block, WebSocketMessageType.Binary, ct);
+
+        await SendAsync(payload.AsMemory(0, 1), final: false);
+        await SendAsync(payload.AsMemory(1), final: false);
+        await SendAsync(ReadOnlyMemory<byte>.Empty, final: true);
+        Assert.AreEqual(payload.Length, await ReadAsync());
+        CollectionAssert.AreEqual(payload, block);
+
+        // The empty continuation must not leak into the next read as a TCP half-close.
+        await SendAsync("next"u8.ToArray(), final: true);
+        Assert.AreEqual(4, await ReadAsync());
+        Assert.IsTrue(block.AsSpan(0, 4).SequenceEqual("next"u8));
+
+        await SendAsync(payload, final: false);
+        await SendAsync(payload.AsMemory(0, 1), final: true);
+        var error = await Assert.ThrowsExactlyAsync<InvalidDataException>(ReadAsync);
+        Assert.Contains("size limit", error.Message);
+    });
+
+    [TestMethod]
+    public Task RelayCloseCannotCompleteAnUnfinishedBlock() => WithWebSocketPairAsync(async (sender, receiver, ct) =>
+    {
+        var fragment = "abc"u8.ToArray();
+        await sender.SendAsync(fragment.AsMemory(), WebSocketMessageType.Binary, endOfMessage: false, ct);
+        await sender.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, ct);
+        await Assert.ThrowsExactlyAsync<EndOfStreamException>(() => RelayWire.ReceiveAsync(receiver, new byte[fragment.Length], ct));
+    });
+
+    [TestMethod]
+    public Task RelayRejectsOversizedAndInvalidHostNoticesBeforeOpeningATarget() => WithWebSocketPairAsync(async (server, host, ct) =>
+    {
         async Task Send(string value, WebSocketMessageType kind = WebSocketMessageType.Text) =>
             await server.SendAsync(Encoding.UTF8.GetBytes(value).AsMemory(), kind, true, ct);
         async Task RejectAsync(string value, string reason, WebSocketMessageType kind = WebSocketMessageType.Text)
@@ -499,7 +539,7 @@ public sealed partial class RelayTests
         Assert.Contains("subscription", (await Assert.ThrowsExactlyAsync<InvalidDataException>(() => RelayWire.WatchAsync(host, ct))).Message);
         await RejectAsync(new string('a', 1024), "size limit");
         static string Notice(Guid id, int port) => JsonSerializer.Serialize(new RelayNotice(id, port), RelayJson.Default.RelayNotice);
-    }
+    });
 
     [TestMethod]
     public void PortAndStreamLimitsArePerAccountAndReleasedOnDisconnect()

@@ -94,17 +94,21 @@ internal static class RelayWire
 
     internal static async Task<(WebSocketMessageType Type, int Size)> ReceiveAsync(WebSocket socket, Memory<byte> buffer, CancellationToken ct)
     {
+        var limit = buffer.Length;
         int size = 0;
         WebSocketMessageType? type = null;
-        while (size < buffer.Length)
+        while (true)
         {
-            var chunk = await socket.ReceiveAsync(buffer[size..], ct);
+            // A full payload can still end with empty continuation frames. Probe for one excess byte.
+            if (buffer.IsEmpty) buffer = new byte[1];
+            var chunk = await socket.ReceiveAsync(buffer, ct);
             if (chunk.MessageType == WebSocketMessageType.Close) throw new EndOfStreamException("Relay connection ended.");
             type ??= chunk.MessageType;
             if (chunk.MessageType != type) throw new InvalidDataException("Unexpected relay message type.");
+            if (chunk.Count > limit - size) throw new InvalidDataException("Relay message exceeds the size limit.");
             size += chunk.Count;
             if (chunk.EndOfMessage) return (type.Value, size);
+            buffer = buffer[chunk.Count..];
         }
-        throw new InvalidDataException("Relay message exceeds the size limit.");
     }
 }
