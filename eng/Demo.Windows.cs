@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -223,31 +224,65 @@ internal static class DemoUpdate
 
 internal sealed class DemoViewer(string[] args)
 {
-    internal Window Create(Uri link, Action<Window> show)
+    internal Control Create(Uri link, Action<string, Control> show)
     {
         if (args is ["--test"])
         {
             Require(link.AbsoluteUri == "https://demo.invalid/connect?name=atlas-web&port=8080&desktop=1",
                 "The viewer must use the selected relay and published port, not the listener.");
-            return new TrayDialog(new("Viewer", "Simulated connection")).Window;
+            return new TextBlock { Name = "Simulated", Text = "Simulated connection" };
         }
         if (args is ["--viewers", var origin, ..])
         {
             var page = new Uri(new Uri(origin), link.PathAndQuery);
             var session = args.Length == 6 ? args[3] : Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var profile = Path.Combine(AppContext.BaseDirectory, "demo-viewer", session);
-            return new TrayViewer(page, profile, show).CreateWindow(page);
+            return new TrayViewer(page, profile, show).CreatePage(page);
         }
-        return new TrayDialog(new("DevTunnelSvc Demo", "Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.")).Window;
+        return TrayEditor.Hint("Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.");
     }
 
-    internal static async Task CheckLicensesAsync(Window window, TrayWindows windows)
+    internal static Button CloseButton(TabStrip tabs) => ((TabStripItem)tabs.SelectedItem!).GetControl<Button>("CloseTab");
+
+    internal static async Task CheckHideAsync(TrayManageDialog view, TrayWindows windows, NotificationArea icon)
     {
-        var web = (NativeWebView)window.GetControl<ContentControl>("Page").Content!;
-        await web.InvokeScript("document.querySelector('#licenses').click()");
-        await WaitFor(() => windows.Viewers.Count == 2, "Licenses did not open in a separate viewer window.");
-        windows.Viewers.Single(w => w != window).Close();
-        Require(await web.InvokeScript("document.body.hasAttribute('data-ready')") == "true", "Licenses replaced the live viewer.");
+        var app = view.Window;
+        var tabs = app.GetControl<TabStrip>("Tabs");
+        tabs.SelectedIndex = 2;
+        var viewer = app.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "Simulated");
+        var detached = false;
+        viewer.DetachedFromVisualTree += (_, _) => detached = true;
+        app.Close();
+        Require(!app.IsVisible && windows.Manage == view, "Closing Manage with a viewer should hide it to the tray.");
+        DemoCapture.DoubleClick(icon);
+        await WaitFor(() => app.IsVisible && viewer.IsEffectivelyVisible, "The tray did not restore the selected viewer.");
+        Require(!detached && app.ShowInTaskbar && app.CanMinimize, "The live tab was recreated or not reachable from the taskbar.");
+        Invoke(CloseButton(tabs));
+        await WaitFor(() => detached && tabs.ItemCount == 2 && view.Catalog.Root.IsEffectivelyVisible, "Only the viewer should close.");
+    }
+
+    internal static async Task CheckSessionAsync(Window window, TabStrip tabs, NativeWebView web)
+    {
+        var destroyed = false;
+        web.AdapterDestroyed += (_, _) => destroyed = true;
+        await web.InvokeScript("document.body.dataset.live = 'yes'; document.querySelector('#licenses').click()");
+        await CheckLinkedTabAsync(tabs, web, "Licenses");
+        Invoke(window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "Dashboard"));
+        await CheckLinkedTabAsync(tabs, web, "Dashboard");
+        window.Close();
+        Require(!window.IsVisible && !destroyed, "Hiding Manage ended the active viewer.");
+        TrayWindowHost.Present(window);
+        Require(await web.InvokeScript("document.body.dataset.live === 'yes'") == "true", "The viewer document was replaced.");
+        Invoke(CloseButton(tabs));
+        await WaitFor(() => destroyed && tabs.SelectedIndex == 0, "Closing the viewer did not release WebView2 and return to Tunnels.");
+    }
+
+    private static async Task CheckLinkedTabAsync(TabStrip tabs, NativeWebView web, string title)
+    {
+        await WaitFor(() => tabs.ItemCount == 4 && tabs.SelectedItem is TabStripItem tab &&
+            AutomationProperties.GetName(tab) == title && !web.IsEffectivelyVisible, $"{title} did not open in another tab.");
+        Invoke(CloseButton(tabs));
+        await WaitFor(() => tabs.ItemCount == 3 && web.IsEffectivelyVisible, $"Closing {title} did not return to the viewer.");
     }
 }
 
@@ -263,11 +298,8 @@ internal static class DemoUI
         if (args is [.., "--capture", var path])
         {
             if (args is not ["--viewers", _, "terminal", ..])
-            {
-                await DemoCapture.SaveAsync(view.Window, path);
-                await DemoCapture.SaveTrayAsync(icon, view.Window, path);
-            }
-            if (args is ["--viewers", _, var viewer, _, ..]) await new DemoManage(view, menu, windows).CaptureViewerAsync(path, viewer);
+                await DemoCapture.SaveManageAsync(view.Window, icon, path);
+            if (args is ["--viewers", _, var viewer, _, ..]) await new DemoManage(view, menu).CaptureViewerAsync(path, viewer);
         }
         else
         {
@@ -276,10 +308,11 @@ internal static class DemoUI
             Require(!view.Catalog.CreateTunnel.IsEnabled, "Signed-out Manage must not offer to reserve a tunnel.");
             await menu.SelectAsync(TrayMenu.Command.Manage, ct);
             Require(view.Catalog.CreateTunnel.IsEnabled, "Refreshing the signed-in server list did not enable creation.");
-            var manage = new DemoManage(view, menu, windows);
+            var manage = new DemoManage(view, menu);
             await manage.CheckMappingsAsync();
             await manage.CheckHostingAsync();
             await manage.CheckRemovalAsync();
+            await DemoViewer.CheckHideAsync(view, windows, icon);
             await CheckReopenAsync(view, menu, windows, icon);
             DemoPlacement.CheckConstrainedWindow();
             await CheckMenu(menu, icon, ct);
@@ -300,10 +333,6 @@ internal static class DemoUI
         var saved = (app.Position, app.ClientSize);
         app.Close();
         await WaitFor(() => windows.Manage is null, "Manage did not close.");
-        var viewer = windows.Viewers.Single();
-        Require(viewer.IsVisible, "Manage closed an independent viewer.");
-        viewer.Close();
-        await WaitFor(() => windows.Viewers.Count == 0, "The tray retained a closed viewer.");
         DemoCapture.DoubleClick(icon);
         await WaitFor(() => windows.Manage is not null && menu.CanOpenManage, "Double-click did not open Manage.");
         var reopened = windows.Manage!;
@@ -431,14 +460,17 @@ internal static class DemoPlacement
     }
 }
 
-internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindows windows)
+internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
 {
+    private TabStrip Tabs => view.Window.GetControl<TabStrip>("Tabs");
     private ItemsControl Cloud => view.Catalog.Tunnels;
     private ItemsControl Mappings => view.Mappings;
     private LocalMappingStatus MappingAt(int index) => ((MappingRow)Mappings.Items[index]!).Mapping;
 
     internal async Task CheckMappingsAsync()
     {
+        Require(Tabs is { ItemCount: 2, SelectedIndex: 0 } && !Elements(Tabs).OfType<Button>().Any(b => b.Name == "CloseTab"),
+            "Tunnels and Servers must be fixed tabs.");
         await WaitFor(() => HasLabel(DemoCatalog.Web, "This PC") && HasLabel("demo/demo-api", "Remote") && HasLabel("demo/sandbox", "Offline"),
             "Host ownership should distinguish a local host from a client and an offline allocation.");
         CheckIcon(DisconnectButton(0), "Disconnect Host demo/atlas-web:8080");
@@ -452,14 +484,29 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
         Require(Mappings.Items.Count == 4 && MappingAt(3) is
             { Host: false, Tunnel: DemoCatalog.Web, TunnelPort: 8080, LocalPort: 5000 }, "Wrong client mapping.");
         Require(!PortButton(DemoCatalog.Web, 8080).IsEnabled, "A second client can map the same port.");
-        Invoke(PortButton(DemoCatalog.Web, 8080, "View"));
-        await WaitFor(() => windows.Viewers.Count == 1, "The viewer was not available beside the local connection.");
+        await CheckTabsAsync();
         await ChangeAsync(DisconnectButton(0));
         Require(Mappings.Items.Count == 3 && MappingAt(2) is
             { Host: false, Tunnel: DemoCatalog.Web, TunnelPort: 8080 }, "Removing the host must leave its client mapping alone.");
         Require(FindTunnel(DemoCatalog.Web).Ports.Length == 0, "Unhost left the port published.");
         await ChangeAsync(DisconnectButton(2));
         Require(Mappings.Items.Count == 2, "Disconnect did not refresh the table.");
+    }
+
+    private async Task CheckTabsAsync()
+    {
+        var open = PortButton(DemoCatalog.Web, 8080, "View");
+        Invoke(open);
+        await WaitFor(() => Tabs.SelectedIndex == 2 && !Cloud.IsEffectivelyVisible, "The viewer did not open beside the local connection.");
+        var close = DemoViewer.CloseButton(Tabs);
+        CheckIcon(close, "Close demo/atlas-web:8080");
+        Tabs.SelectedIndex = 0;
+        Invoke(open);
+        await WaitFor(() => Tabs.SelectedIndex == 3, "Opening the same port replaced an existing viewer.");
+        var other = Tabs.SelectedItem;
+        Invoke(close);
+        await WaitFor(() => Tabs.ItemCount == 3 && Tabs.SelectedItem == other, "Closing a background tab changed the active viewer.");
+        Tabs.SelectedIndex = 0;
     }
 
     private static void CheckIcon(Button button, string label)
@@ -487,22 +534,17 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
         var button = PortButton(name, port, "View");
         button.BringIntoView();
         Invoke(button);
-        await WaitFor(() => windows.Viewers.Count == 1, "Viewer did not open.");
-        var window = windows.Viewers.Single();
-        try
-        {
-            await DemoCapture.SaveViewerAsync(window, Path.ChangeExtension(path, viewer + ".png"));
-            await DemoViewer.CheckLicensesAsync(window, windows);
-            view.Window.Close();
-            Require(window.IsVisible, "Closing Manage ended the active viewer.");
-            Require(window.ShowInTaskbar && window.CanMinimize, "The independent viewer is not reachable from the taskbar.");
-        }
-        finally { if (window.IsVisible) window.Close(); }
+        await WaitFor(() => Tabs.SelectedIndex == 2 && Elements(view.Window).OfType<NativeWebView>().Any(w => w.IsEffectivelyVisible),
+            "Viewer tab did not render a WebView.");
+        var web = Elements(view.Window).OfType<NativeWebView>().Single();
+        await DemoCapture.SaveViewerAsync(view.Window, web, Path.ChangeExtension(path, viewer + ".png"));
+        await DemoViewer.CheckSessionAsync(view.Window, Tabs, web);
     }
 
     internal async Task CheckHostingAsync()
     {
-        var add = await OpenEditorAsync(view.Servers);
+        Tabs.SelectedIndex = 1;
+        var add = await OpenEditorAsync(view.Window.GetControl<Button>("AddServer"));
         Field<TextBox>(add, "Alias").Text = "lab";
         var address = Field<TextBox>(add, "Origin");
         address.Text = "http://example.invalid";
@@ -510,6 +552,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
         await WaitFor(() => Field<TextBlock>(add, "Error").IsVisible, "Accepted an insecure server.");
         address.Text = "https://example.invalid";
         await ChangeAsync(Primary(add));
+        Tabs.SelectedIndex = 0;
         var create = await OpenEditorAsync(view.Catalog.CreateTunnel);
         Field<ComboBox>(create, "Server").SelectedItem = "lab";
         Field<TextBox>(create, "TunnelName").Text = "work";
@@ -554,7 +597,9 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
     internal async Task CheckRemovalAsync()
     {
         while (Mappings.Items.Count > 2) await ChangeAsync(DisconnectButton(2));
-        var servers = await OpenEditorAsync(view.Servers);
+        Tabs.SelectedIndex = 1;
+        var servers = view.Window.GetControl<Border>("ServerPanel");
+        Require(servers.IsEffectivelyVisible && !Cloud.IsEffectivelyVisible, "Servers did not replace Tunnels.");
         Button Remove(string alias) => Elements(servers).OfType<Button>().Single(b => Equals(b.Tag, alias));
         Require(!Remove("demo").IsEnabled, "A server with local mappings can be removed.");
         var remove = Remove("lab");
@@ -564,6 +609,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
         await WaitFor(() => flyout.IsOpen, "Removing a server did not ask for confirmation.");
         var confirm = ((StackPanel)flyout.Content!).Children.OfType<Button>().Single();
         await ChangeAsync(confirm);
+        Tabs.SelectedIndex = 0;
         Require(Cloud.Items.Cast<TunnelRow>().All(row => row.Name.StartsWith("demo/", StringComparison.Ordinal))
             && Mappings.Items.Count == 2, "Removing a server left stale tunnels or affected another server.");
     }

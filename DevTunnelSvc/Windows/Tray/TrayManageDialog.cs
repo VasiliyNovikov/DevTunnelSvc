@@ -9,37 +9,53 @@ internal sealed class TrayManageDialog
 {
     internal Window Window { get; } = Ui.Load<Window>("Tray/TrayManageDialog");
     internal Workspace Catalog { get; } = new(desktop: true);
-    internal Button Servers => Window.GetControl<Button>("Servers");
     internal ItemsControl Mappings => Window.GetControl<ItemsControl>("Mappings");
     private SelectableTextBlock Activity => Window.GetControl<SelectableTextBlock>("Activity");
     private readonly CancellationToken closed;
     private readonly TrayTables tables;
     private readonly TrayChange change;
     private readonly TrayRegistration registration;
+    private readonly TrayTabs tabs;
     internal Window? Editor { get; private set; }
     private bool busy;
 
-    internal TrayManageDialog(TrayChange change, TrayLogin login, Action<Uri> view, bool allowApps, TrayLayoutFile layout)
+    internal TrayManageDialog(TrayChange change, TrayLogin login, ViewerFactory createViewer, bool allowApps, TrayLayoutFile layout)
     {
         this.change = change;
         Window.GetControl<ContentControl>("Catalog").Content = Catalog.Root;
         TrayWindowHost.Prepare(Window, 960, 720, resizable: true);
+        Window.ShowInTaskbar = Window.CanMinimize = true;
         new TrayPlacement(layout, Window).Attach();
+        tabs = new(Window);
         registration = new(login, Activity, Window.GetControl<Button>("CancelLogin"), ApplyAsync);
         tables = new(Catalog, Mappings);
         var lifetime = new CancellationTokenSource();
         closed = lifetime.Token;
+        Window.Closing += HideWithViewers;
         Window.Closed += (_, _) => { lifetime.Cancel(); lifetime.Dispose(); };
-        BindActions(view, allowApps);
+        BindActions(createViewer, allowApps);
     }
 
-    private void BindActions(Action<Uri> view, bool allowApps)
+    private void HideWithViewers(object? sender, WindowClosingEventArgs e)
     {
-        Servers.Click += async (_, _) => await EditAsync(TrayServers.Manage(tables.Local));
+        if (!tabs.HasViewers || e.CloseReason != WindowCloseReason.WindowClosing) return;
+        e.Cancel = true;
+        Window.Hide();
+    }
+
+    internal void CloseForExit()
+    {
+        Window.Closing -= HideWithViewers;
+        Window.Close();
+    }
+
+    private void BindActions(ViewerFactory createViewer, bool allowApps)
+    {
+        Window.GetControl<Button>("AddServer").Click += async (_, _) => await EditAsync(TrayServers.Add(first: !tables.Local.CanList));
         Catalog.CreateTunnel.Click += async (_, _) => await EditAsync(TrayEditor.Create(tables.Servers));
         Catalog.Reload.Click += async (_, _) => await ApplyAsync(null, "Refreshing...", reload: true, closed);
         Catalog.Connect += async port => await EditAsync(TrayEditor.Connect(port.Tunnel, port.Number));
-        Catalog.View += port => OpenViewer(view, port);
+        Catalog.View += port => OpenViewer(createViewer, port);
         Catalog.Host += async name => await EditAsync(new TrayHostForm(tables.Servers, allowApps, TunnelKey.Parse(name)).Editor);
         Mappings.AddHandler(Button.ClickEvent, async (_, e) =>
         {
@@ -49,9 +65,13 @@ internal sealed class TrayManageDialog
         Window.GetControl<Button>("Dismiss").Click += (_, _) => Window.Close();
     }
 
-    private void OpenViewer(Action<Uri> view, PortChoice port)
+    private void OpenViewer(ViewerFactory createViewer, PortChoice port)
     {
-        try { view(TrayViewer.Address(tables.Local, port)); }
+        try
+        {
+            var page = createViewer(TrayViewer.Address(tables.Local, port), tabs.Add);
+            tabs.Add($"{port.Tunnel}:{port.Number}", page);
+        }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             Activity.Text = $"Could not open the viewer. Refresh the relay list and check WebView2. ({AppLog.ErrorCode(ex)})";
@@ -69,6 +89,7 @@ internal sealed class TrayManageDialog
     private void SetLocal(LocalStatus local)
     {
         tables.SetLocal(local);
+        TrayServers.Show(Window.GetControl<StackPanel>("Registered"), local, SubmitAsync);
         Window.GetControl<TextBlock>("SignIn").Text = local.SignedIn ? "Signed in" : "Signed out";
         Window.GetControl<TextBlock>("LocalHeading").Text = $"Local hosts and connections ({local.Mappings.Length})";
         Window.GetControl<TextBlock>("LocalEmpty").IsVisible = local.Mappings.Length == 0;
@@ -77,7 +98,7 @@ internal sealed class TrayManageDialog
 
     private void UpdateActions()
     {
-        Servers.IsEnabled = Catalog.Root.IsEnabled = Mappings.IsEnabled = !busy;
+        Window.GetControl<Border>("ServerPanel").IsEnabled = Catalog.Root.IsEnabled = Mappings.IsEnabled = !busy;
         Catalog.CreateTunnel.IsEnabled = tables.Servers.Length != 0;
     }
 

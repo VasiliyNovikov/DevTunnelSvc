@@ -100,6 +100,11 @@ function portRow(name, port, live) {
         number.rel = 'noopener';
         number.title = `Connect to ${name}:${port}`;
         number.setAttribute('aria-label', number.title);
+        number.addEventListener('click', event => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            window.open(number.href, '_blank', 'popup,noopener');
+        });
     }
     const usage = document.createElement('span');
     usage.className = 'port-traffic';

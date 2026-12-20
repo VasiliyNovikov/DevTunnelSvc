@@ -43,7 +43,9 @@ function enableScrollbars() {
     }, true);
 }
 
-async function run() {
+const address = document.querySelector('#address');
+
+export async function startPreview(initialUrl) {
     if (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined' || !WebAssembly.Suspending) {
         report('This browser lacks isolated WebAssembly threads or JSPI. Try a current desktop browser.', true);
         return;
@@ -53,7 +55,6 @@ async function run() {
         import('/vendor/gecko-0.0.1/gecko.js'), import('/vendor/ui/client.js')
     ]);
     await client.run('preview', {});
-    const address = document.querySelector('#address');
     const canvas = document.querySelector('#screen');
     const viewport = document.querySelector('#viewport');
     // Avalonia Browser places the single NativeControlHost's HTML child here.
@@ -78,7 +79,7 @@ async function run() {
     report('Starting Gecko...');
     await engine.init();
     report('Connecting...');
-    await engine.load(address.value);
+    await engine.load(initialUrl);
     function fit() {
         const w = width(), h = height();
         if (canvas.width !== w || canvas.height !== h)
@@ -118,4 +119,5 @@ async function run() {
     await update();
 }
 
-run().catch(() => report('Could not start Gecko. Check the viewer assets and browser compatibility.', true));
+if (document.body.dataset.socket)
+    startPreview(address.value).catch(() => report('Could not start Gecko. Check the viewer assets and browser compatibility.', true));

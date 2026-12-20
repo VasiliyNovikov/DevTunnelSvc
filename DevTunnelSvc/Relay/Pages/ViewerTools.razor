@@ -1,0 +1,47 @@
+@namespace DevTunnelSvc.Relay.Pages
+@using Microsoft.AspNetCore.Components
+
+@if (Address is not null)
+{
+    <div class="tools" role="group" aria-label="Navigation">
+        <button id="back" title="Back" aria-label="Back">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 4l-6 6 6 6M3 10h14" /></svg>
+        </button>
+        <button id="forward" title="Forward" aria-label="Forward">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11 4l6 6-6 6M17 10H3" /></svg>
+        </button>
+        <button id="refresh" title="Refresh" aria-label="Refresh">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M17 3v5h-5m5 0a7 7 0 1 0-.5 5" /></svg>
+        </button>
+    </div>
+    <input id="address" readonly aria-label="Current address" value="@Address" />
+}
+<span class="viewer-status" role="status">Loading...</span>
+<div class="tools zoom" role="group" aria-label="Zoom">
+    <button id="zoom-out" title="Zoom out" aria-label="Zoom out" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" /></svg>
+    </button>
+    <button id="zoom-reset" title="Reset zoom to 100%" aria-live="polite" disabled>100%</button>
+    <button id="zoom-in" title="Zoom in" aria-label="Zoom in" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12" /></svg>
+    </button>
+</div>
+<div class="tools" role="group" aria-label="Viewer">
+    <button id="fullscreen" title="Full screen" aria-label="Full screen">
+        <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path class="expand" d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5" />
+            <path class="collapse" d="M8 3v5H3m14 0h-5V3m0 14v-5h5M3 12h5v5" />
+        </svg>
+    </button>
+    <a href="@Reconnect" title="Reconnect" aria-label="Reconnect">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 12.5l5-5m-3.5-2 2-2a4 4 0 0 1 5.5 5.6l-2 2M11 14.5l-2 2a4 4 0 0 1-5.5-5.6l2-2" /></svg>
+    </a>
+    <a id="licenses" href="/viewer/notices.txt" target="_blank" rel="noopener" title="Licenses" aria-label="Licenses">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3.5A1.5 1.5 0 0 1 5.5 2H11l5 5v9.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 16.5zM11 2v5h5M7 10h6m-6 4h4" /></svg>
+    </a>
+</div>
+
+@code {
+    [Parameter] public string? Address { get; set; }
+    [Parameter, EditorRequired] public string Reconnect { get; set; } = null!;
+}

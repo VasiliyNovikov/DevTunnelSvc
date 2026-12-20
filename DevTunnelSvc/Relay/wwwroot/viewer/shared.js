@@ -26,15 +26,17 @@ export function enableZoom(apply) {
 }
 
 const fullscreen = document.querySelector('#fullscreen');
-document.addEventListener('fullscreenchange', () => {
-    fullscreen.title = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
-    fullscreen.setAttribute('aria-label', fullscreen.title);
-});
-fullscreen.addEventListener('click', async () => {
-    try {
-        if (document.fullscreenElement) await document.exitFullscreen();
-        else await document.documentElement.requestFullscreen();
-    } catch {
-        report('Full screen unavailable.', true);
-    }
-});
+if (fullscreen) {
+    document.addEventListener('fullscreenchange', () => {
+        fullscreen.title = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
+        fullscreen.setAttribute('aria-label', fullscreen.title);
+    });
+    fullscreen.addEventListener('click', async () => {
+        try {
+            if (document.fullscreenElement) await document.exitFullscreen();
+            else await document.documentElement.requestFullscreen();
+        } catch {
+            report('Full screen unavailable.', true);
+        }
+    });
+}

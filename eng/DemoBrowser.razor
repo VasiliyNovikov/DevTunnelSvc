@@ -1,0 +1,44 @@
+@namespace DevTunnelSvc.Demo
+@using DevTunnelSvc.Relay.Pages
+@using Microsoft.AspNetCore.Components
+
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DevTunnelSvc Demo</title>
+    <link rel="stylesheet" href="/relay.css" />
+    <style>
+        body { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+        #app { position: relative; width: 100%; height: 100%; overflow: hidden; }
+        [hidden] { display: none !important; }
+        #surface { min-height: 0; }
+        #home { color: inherit; text-decoration: none; }
+        #home:hover { text-decoration: underline; }
+    </style>
+</head>
+<body class="@(Port is null ? null : "viewer")">
+    <header>
+        @if (Port is int port)
+        {
+            <strong><a href="/" id="home" title="All tunnels">@(Name ?? "Demo"):@port</a></strong>
+            <ViewerTools Address="@(port % 100 == 22 ? null : $"demo://localhost:{port}/")" Reconnect="@Reconnect" />
+        }
+        else
+        {
+            <strong>DevTunnelSvc Demo</strong>
+            <span role="status" class="viewer-status">Loading...</span>
+        }
+    </header>
+    <div id="surface"><div id="app"></div></div>
+    <div id="viewport" hidden><canvas id="screen" tabindex="0" aria-label="Web preview"></canvas></div>
+    <script type="module" src="/demo.js"></script>
+</body>
+</html>
+
+@code {
+    [Parameter] public int? Port { get; set; }
+    [Parameter] public string? Name { get; set; }
+    [Parameter] public string Reconnect { get; set; } = "";
+}

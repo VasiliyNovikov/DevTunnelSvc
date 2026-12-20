@@ -159,6 +159,7 @@ public sealed partial class RelayTests
         {
             await Assertions.Expect(connection.Locator("#Port")).ToHaveValueAsync("8080");
             await Assertions.Expect(connection.Locator("#Name")).ToHaveValueAsync("web-0");
+            Assert.IsTrue(await connection.EvaluateAsync<bool>("window.opener === null"));
         }
         finally { await connection.CloseAsync(); }
         await page.Locator("#view-toggle").ClickAsync();

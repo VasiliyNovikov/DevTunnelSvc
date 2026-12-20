@@ -1,7 +1,6 @@
 import { run } from '/vendor/ui/client.js';
 import { enableZoom, report } from '/viewer/shared.js';
 
-const port = Number(new URL(location.href).searchParams.get('port'));
 const tunnels = new Map([
     ['atlas-web', [8080]], ['demo-api', [443, 8443]], ['lab-tools', [22, 3000]], ['sandbox', []]
 ]);
@@ -23,7 +22,10 @@ async function workspace() {
     await run('catalog', {
         subscribe(update) { refresh = update; },
         request(action, name, number) {
-            if (action === 'connect') return location.assign(`/connect?port=${number}`);
+            if (action === 'connect') {
+                window.open(`/connect?${new URLSearchParams({ name, port: number })}`, '_blank', 'popup,noopener');
+                return;
+            }
             if (action === 'create') {
                 const value = prompt('New synthetic tunnel name');
                 if (!value) return;
@@ -83,7 +85,6 @@ async function terminal() {
 }
 
 async function preview() {
-    document.querySelector('#history').hidden = false;
     const sample = `<!doctype html><html lang="en"><title>Atlas</title>
         <style>body { background:#122339; color:#f4f8ff; margin:10%; font:20px sans-serif }
         strong { color:#62e1cc } h1 { font-size:52px } button { padding:12px 20px; border:none;
@@ -91,8 +92,8 @@ async function preview() {
         <strong>ATLAS-WEB &nbsp; / &nbsp; LOCAL DEMO</strong><h1>Gecko is running.</h1>
         <p>This sample page runs inside Firefox WebAssembly. No network is required.</p>
         <button onclick="this.textContent='Count: '+(++count)">Try the counter</button><script>let count=0;</script>`;
-    document.querySelector('#address').value = 'data:text/html;charset=utf-8,' + encodeURIComponent(sample);
-    await import('/viewer/browser.js');
+    const { startPreview } = await import('/viewer/browser.js');
+    await startPreview('data:text/html;charset=utf-8,' + encodeURIComponent(sample));
     const canvas = document.querySelector('#screen');
     await new Promise((resolve, reject) => {
         function painted() {
@@ -102,17 +103,13 @@ async function preview() {
         }
         painted();
     });
-    report('Gecko | Local sample page');
+    report('Web preview');
 }
 
-if (port) {
-    document.body.classList.add('viewer');
-    for (const id of ['home', 'zoom', 'fullscreen', 'licenses']) document.getElementById(id).hidden = false;
-}
 try {
-    if (!port) await workspace();
-    else if (port % 100 === 22) await terminal();
-    else await preview();
+    if (!document.body.classList.contains('viewer')) await workspace();
+    else if (document.querySelector('#address')) await preview();
+    else await terminal();
     requestAnimationFrame(() => requestAnimationFrame(() => { document.body.dataset.ready = 'true'; }));
 } catch (error) {
     report('The demo could not start. Check viewer assets and browser support.', true);

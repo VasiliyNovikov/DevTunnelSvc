@@ -149,8 +149,6 @@ internal sealed class TrayPopup
 internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory createViewer, bool allowApps, TrayLayoutFile layout) : IDisposable
 {
     private readonly Dictionary<string, TrayDialog> notices = new(StringComparer.Ordinal);
-    private readonly HashSet<Window> viewers = [];
-    internal IReadOnlyCollection<Window> Viewers => viewers;
     private TrayManageDialog? manage;
     internal TrayManageDialog? Manage => manage;
 
@@ -158,29 +156,13 @@ internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory c
     {
         if (manage is null)
         {
-            manage = new(change, login, OpenViewer, allowApps, layout);
+            manage = new(change, login, createViewer, allowApps, layout);
             manage.Window.Title = $"{title} Manage";
             manage.Window.Closed += (_, _) => manage = null;
         }
         var target = manage.Refresh(local);
         TrayWindowHost.Present(manage.Window);
         return target;
-    }
-
-    private void OpenViewer(Uri address) => ShowViewer(createViewer(address, ShowViewer));
-
-    private void ShowViewer(Window window)
-    {
-        // Manage is a launcher. Its dismissal must not hang up a remote shell.
-        viewers.Add(window);
-        window.Closed += (_, _) => viewers.Remove(window);
-        try { window.Show(); }
-        catch
-        {
-            viewers.Remove(window);
-            window.Close();
-            throw;
-        }
     }
 
     internal void Show(TrayDialogContent content)
@@ -196,8 +178,7 @@ internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory c
 
     public void Dispose()
     {
-        foreach (var viewer in viewers.ToArray()) viewer.Close();
         foreach (var dialog in notices.Values.ToArray()) dialog.Window.Close();
-        manage?.Window.Close();
+        manage?.CloseForExit();
     }
 }

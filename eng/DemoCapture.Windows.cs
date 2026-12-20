@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using DevTunnelSvc.Platform;
@@ -16,7 +17,17 @@ internal static partial class DemoCapture
     [LibraryImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)]
     private static partial int PostMessage(nint hwnd, uint message, nuint wParam, nint lParam);
 
-    internal static async Task SaveAsync(Window window, string output)
+    internal static async Task SaveManageAsync(Window window, NotificationArea icon, string output)
+    {
+        await SaveAsync(window, output);
+        await SaveTrayAsync(icon, window, output);
+        var tabs = window.GetControl<TabStrip>("Tabs");
+        tabs.SelectedIndex = 1;
+        await SaveAsync(window, Path.ChangeExtension(output, "servers.png"));
+        tabs.SelectedIndex = 0;
+    }
+
+    private static async Task SaveAsync(Window window, string output)
     {
         // Include this window's real DWM caption; never copy pixels from the desktop.
         await SettleAsync();
@@ -33,7 +44,7 @@ internal static partial class DemoCapture
         Console.WriteLine($"Captured {bitmap.Width}x{bitmap.Height}: {output}");
     }
 
-    internal static async Task SaveTrayAsync(NotificationArea tray, Window window, string output)
+    private static async Task SaveTrayAsync(NotificationArea tray, Window window, string output)
     {
         var corner = window.Position;
         ActivateTray(tray, corner.X + 280, corner.Y + 350, keyboard: false);
@@ -50,9 +61,8 @@ internal static partial class DemoCapture
         finally { tray.Flyout.Dismiss(); }
     }
 
-    internal static async Task SaveViewerAsync(Window window, string output)
+    internal static async Task SaveViewerAsync(Window window, NativeWebView page, string output)
     {
-        var page = (NativeWebView)window.GetControl<ContentControl>("Page").Content!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         while (!timeout.IsCancellationRequested)
         {

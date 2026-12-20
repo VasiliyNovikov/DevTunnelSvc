@@ -1,18 +1,31 @@
 <Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="using:DevTunnelSvc.Platform" Background="{DynamicResource ApplicationPageBackgroundThemeBrush}"
         Foreground="{DynamicResource TextFillColorPrimaryBrush}">
-    <Grid Margin="24,16" RowDefinitions="Auto,*" RowSpacing="14">
-        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="12">
-            <TextBlock Text="Manage tunnels" FontSize="28" FontWeight="SemiBold" VerticalAlignment="Center" />
-            <TextBlock Grid.Column="1" Classes="secondary" Name="SignIn" VerticalAlignment="Center" />
-            <Button Grid.Column="2" Name="Servers" AutomationProperties.Name="Servers">
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                    <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE839;" FontSize="16" VerticalAlignment="Center" />
-                    <AccessText Text="_Servers" />
-                </StackPanel>
-            </Button>
-        </Grid>
-        <Grid Grid.Row="1" Name="Panels" RowDefinitions="*,18,*,Auto">
+    <Window.Styles>
+        <Style Selector="TabStripItem">
+            <Setter Property="Padding" Value="14,6,14,4" />
+            <Setter Property="MinHeight" Value="40" />
+        </Style>
+        <Style Selector="TabStripItem:selected">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
+        </Style>
+    </Window.Styles>
+    <Grid RowDefinitions="Auto,*,Auto">
+        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="12,4,12,0">
+            <TabStrip Name="Tabs" SelectedIndex="0" AutoScrollToSelectedItem="True">
+                <TabStripItem Name="Tunnels" Content="Tunnels">
+                    <TabStripItem.Icon>
+                        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE753;" FontSize="16" />
+                    </TabStripItem.Icon>
+                </TabStripItem>
+                <TabStripItem Name="Servers" Content="Servers">
+                    <TabStripItem.Icon>
+                        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE839;" FontSize="16" />
+                    </TabStripItem.Icon>
+                </TabStripItem>
+            </TabStrip>
+        </ScrollViewer>
+        <Grid Grid.Row="1" Name="Panels" RowDefinitions="*,18,*" Margin="16,8,16,0" IsVisible="{Binding #Tunnels.IsSelected}">
             <ContentControl Name="Catalog" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
             <GridSplitter Grid.Row="1" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" KeyboardIncrement="20"
                           Background="Transparent" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
@@ -65,11 +78,30 @@
                     </ScrollViewer>
                 </Grid>
             </Border>
-            <Grid Grid.Row="3" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10" Margin="0,14,0,0">
-                <SelectableTextBlock Name="Activity" VerticalAlignment="Center" TextWrapping="Wrap" />
-                <Button Grid.Column="1" Name="CancelLogin" Content="Cancel sign-in" IsVisible="False" />
-                <Button Grid.Column="2" Name="Dismiss" Content="Close" MinWidth="84" IsCancel="True" />
+        </Grid>
+        <Border Grid.Row="1" Name="ServerPanel" Classes="card" Margin="16,8,16,0" IsVisible="{Binding #Servers.IsSelected}">
+            <Grid RowDefinitions="Auto,*">
+                <Grid ColumnDefinitions="*,Auto" Margin="10,4,6,10">
+                    <TextBlock Classes="heading" Text="Relay servers" />
+                    <Button Grid.Column="1" Name="AddServer" AutomationProperties.Name="Add server">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <PathIcon Data="{DynamicResource AddPort}" Width="13" Height="13" />
+                            <AccessText Text="_Add server" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Name="Registered" Margin="12,8" Spacing="16" />
+                </ScrollViewer>
             </Grid>
+        </Border>
+        <Grid Grid.Row="1" Name="ViewerPages" IsVisible="False" />
+        <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="12" Margin="16,12,16,16"
+              IsVisible="{Binding !#ViewerPages.IsVisible}">
+            <TextBlock Classes="secondary" Name="SignIn" VerticalAlignment="Center" />
+            <SelectableTextBlock Grid.Column="1" Name="Activity" VerticalAlignment="Center" TextWrapping="Wrap" />
+            <Button Grid.Column="2" Name="CancelLogin" Content="Cancel sign-in" IsVisible="False" />
+            <Button Grid.Column="3" Name="Dismiss" Content="Close" MinWidth="84" IsCancel="True" />
         </Grid>
     </Grid>
 </Window>

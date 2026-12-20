@@ -15,7 +15,7 @@ The last column names files in `DevTunnelSvc.Tests` without the `.cs` suffix. So
 | Hosted SSH sessions | `AppTunnel`, `AppEndpoint`, `AppSession`, `SshPrograms`, `SshCommand`, `AppElevation` | `AppHostingTests`, `SshHostingTests`, `AppElevationTests` |
 | Sign-in and rotation | `DeviceLogin`, `SessionCredential`, `GitHubOAuth`, `CredentialFile` | `CredentialTests`, `HttpTests` |
 | Native lifetime, startup, tray | `IHostPlatform`, `ServiceLifetime`, `WindowsPlatform`, `LinuxPlatform`, `TrayMenu` | `PlatformTests`, `WindowsUiTests`, `LinuxPlatformTests`, `TrayMenuTests` |
-| Shared tunnel UI and viewer windows | `Views/Workspace.axaml`, `TrayManageDialog`, `TrayViewer`, `BrowserApp`, `TerminalDisplay` | `WindowsUiTests`, `BrowserAccessTests`, [browser fixtures](docs/testing.md#browser-viewers) |
+| Shared tunnel UI and viewer tabs | `Views/Workspace.axaml`, `TrayManageDialog`, `TrayTabs`, `TrayViewer`, `BrowserApp`, `TerminalDisplay` | `WindowsUiTests`, `BrowserAccessTests`, [browser fixtures](docs/testing.md#browser-viewers) |
 | [Update handoff](docs/releases.md#update-lifetime) | `ReleaseUpdate`, `UpdateHandoff`, `UpdateWorker`, `AutoUpdates` | `UpdateWorkerTests`, `AutoUpdateTests`, `eng/test-update.cs` |
 
 ## Dependency direction
@@ -27,6 +27,8 @@ The last column names files in `DevTunnelSvc.Tests` without the `.cs` suffix. So
 - **Views** links the same compiled Avalonia XAML and presentation code into **Windows** and **BrowserSsh**, the standalone browser application. Compose the compiled views with controllers, not platform-specific subclasses. Windows maps actions to the local control pipe. The browser's sandboxed catalog receives display rows on a `MessageChannel`; only its parent has the login, live links and antiforgery forms. The text view keeps native links and copyable CLI commands available without a canvas.
 
 The catalog sandbox is not a viewer. Each viewer remains a top-level isolated document with its own single-use grant and exact socket policy. Windows opens `/connect` at the selected registration's HTTPS origin using a persistent WebView2 profile per user and origin. It reuses the dashboard cookie, never the launch grant. It exposes neither service credentials nor a native command bridge. Ghostty supplies VT state and input encoding; Avalonia draws styled runs in the same .NET runtime as the SSH client. Gecko owns its own canvas in the preview's single `NativeControlHost`. Browser-native login, SSH key forms, clipboard and fullscreen controls stay outside the shared catalog.
+
+The dashboard opens a separate browsing context from a live catalog link. Windows hosts each viewer in a closable tab beside the fixed Tunnels and Servers tabs. `TrayTabs` changes visibility without detaching WebView2: recreating a document would end its session and the grant cannot be replayed. Dismissing Manage with viewers open hides the window; closing a tab or exiting the tray releases its native views. The relay and synthetic demo render the same static `ViewerTools.razor` controls.
 
 ## Identity and lifetime
 

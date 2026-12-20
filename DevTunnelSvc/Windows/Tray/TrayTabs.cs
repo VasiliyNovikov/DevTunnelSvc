@@ -1,0 +1,72 @@
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using DevTunnelSvc.Views;
+
+namespace DevTunnelSvc.Platform;
+
+internal sealed class TrayTabs
+{
+    private readonly TabStrip tabs;
+    private readonly Grid pages;
+    private readonly Button dismiss;
+    internal bool HasViewers => pages.Children.Count != 0;
+
+    internal TrayTabs(Window window)
+    {
+        tabs = window.GetControl<TabStrip>("Tabs");
+        pages = window.GetControl<Grid>("ViewerPages");
+        dismiss = window.GetControl<Button>("Dismiss");
+        tabs.SelectionChanged += (_, _) => SelectPage();
+    }
+
+    private void SelectPage()
+    {
+        // Detaching a NativeWebView destroys its adapter and its single-use viewer session.
+        // Keep all pages mounted until the individual tab or the tray is closed.
+        var active = (tabs.SelectedItem as TabStripItem)?.Tag as Control;
+        pages.IsVisible = active is not null;
+        foreach (var page in pages.Children) page.IsVisible = page == active;
+    }
+
+    internal void Add(string title, Control page)
+    {
+        var tab = Ui.Load<TabStripItem>("Tray/TrayViewerTab");
+        tab.Tag = page;
+        tab.GetControl<TextBlock>("Caption").Text = title;
+        AutomationProperties.SetName(tab, title);
+        ToolTip.SetTip(tab, title);
+        var close = tab.GetControl<Button>("CloseTab");
+        var label = $"Close {title}";
+        AutomationProperties.SetName(close, label);
+        ToolTip.SetTip(close, label);
+        close.Click += (_, _) => Close(tab, page);
+        try
+        {
+            pages.Children.Add(page);
+            tabs.Items.Add(tab);
+            tabs.SelectedItem = tab;
+            dismiss.Content = "Hide";
+        }
+        catch
+        {
+            Close(tab, page);
+            throw;
+        }
+    }
+
+    private void Close(TabStripItem tab, Control page)
+    {
+        if (tab.IsSelected) tabs.SelectedIndex = Neighbor();
+        tabs.Items.Remove(tab);
+        pages.Children.Remove(page);
+        if (!HasViewers) dismiss.Content = "Close";
+    }
+
+    private int Neighbor()
+    {
+        if (pages.Children.Count == 1) return 0;
+        var next = tabs.SelectedIndex + 1;
+        return next < tabs.ItemCount ? next : tabs.SelectedIndex - 1;
+    }
+}
