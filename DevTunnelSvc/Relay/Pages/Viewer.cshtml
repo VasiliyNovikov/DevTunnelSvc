@@ -27,8 +27,7 @@
     {
         <strong>@Model.Grant.Route.Name:@Model.Grant.Route.Port</strong>
     }
-    <component type="typeof(DevTunnelSvc.Relay.Pages.ViewerTools)" render-mode="Static"
-               param-Address="@(Model.Terminal ? null : Model.Target)" param-Reconnect="@Model.Reconnect" />
+    <partial name="_ViewerTools" model="(Address: Model.Terminal ? null : Model.Target, Model.Reconnect)" />
 </header>
 @if (Model.Terminal)
 {

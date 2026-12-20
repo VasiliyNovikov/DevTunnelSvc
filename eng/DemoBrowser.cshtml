@@ -1,7 +1,5 @@
-@namespace DevTunnelSvc.Demo
-@using DevTunnelSvc.Relay.Pages
-@using Microsoft.AspNetCore.Components
-
+@model (int? Port, string? Name)
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
 <!doctype html>
 <html lang="en">
 <head>
@@ -18,12 +16,14 @@
         #home:hover { text-decoration: underline; }
     </style>
 </head>
-<body class="@(Port is null ? null : "viewer")">
+<body class="@(Model.Port is null ? null : "viewer")">
     <header>
-        @if (Port is int port)
+        @if (Model.Port is int port)
         {
-            <strong><a href="/" id="home" title="All tunnels">@(Name ?? "Demo"):@port</a></strong>
-            <ViewerTools Address="@(port % 100 == 22 ? null : $"demo://localhost:{port}/")" Reconnect="@Reconnect" />
+            var address = port % 100 == 22 ? null : $"demo://localhost:{port}/";
+            var reconnect = "/connect" + Context.Request.QueryString;
+            <strong><a href="/" id="home" title="All tunnels">@(Model.Name ?? "Demo"):@port</a></strong>
+            <partial name="/Pages/_ViewerTools.cshtml" model="(Address: address, Reconnect: reconnect)" />
         }
         else
         {
@@ -36,9 +36,3 @@
     <script type="module" src="/demo.js"></script>
 </body>
 </html>
-
-@code {
-    [Parameter] public int? Port { get; set; }
-    [Parameter] public string? Name { get; set; }
-    [Parameter] public string Reconnect { get; set; } = "";
-}

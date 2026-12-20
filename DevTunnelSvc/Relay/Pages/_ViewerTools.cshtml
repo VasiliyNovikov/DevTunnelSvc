@@ -1,7 +1,6 @@
-@namespace DevTunnelSvc.Relay.Pages
-@using Microsoft.AspNetCore.Components
+@model (string? Address, string Reconnect)
 
-@if (Address is not null)
+@if (Model.Address is not null)
 {
     <div class="tools" role="group" aria-label="Navigation">
         <button id="back" title="Back" aria-label="Back">
@@ -14,7 +13,7 @@
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M17 3v5h-5m5 0a7 7 0 1 0-.5 5" /></svg>
         </button>
     </div>
-    <input id="address" readonly aria-label="Current address" value="@Address" />
+    <input id="address" readonly aria-label="Current address" value="@Model.Address" />
 }
 <span class="viewer-status" role="status">Loading...</span>
 <div class="tools zoom" role="group" aria-label="Zoom">
@@ -33,15 +32,10 @@
             <path class="collapse" d="M8 3v5H3m14 0h-5V3m0 14v-5h5M3 12h5v5" />
         </svg>
     </button>
-    <a href="@Reconnect" title="Reconnect" aria-label="Reconnect">
+    <a href="@Model.Reconnect" title="Reconnect" aria-label="Reconnect">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 12.5l5-5m-3.5-2 2-2a4 4 0 0 1 5.5 5.6l-2 2M11 14.5l-2 2a4 4 0 0 1-5.5-5.6l2-2" /></svg>
     </a>
     <a id="licenses" href="/viewer/notices.txt" target="_blank" rel="noopener" title="Licenses" aria-label="Licenses">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3.5A1.5 1.5 0 0 1 5.5 2H11l5 5v9.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 16.5zM11 2v5h5M7 10h6m-6 4h4" /></svg>
     </a>
 </div>
-
-@code {
-    [Parameter] public string? Address { get; set; }
-    [Parameter, EditorRequired] public string Reconnect { get; set; } = null!;
-}

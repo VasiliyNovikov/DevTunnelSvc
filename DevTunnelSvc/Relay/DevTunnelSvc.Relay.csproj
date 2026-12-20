@@ -2,8 +2,6 @@
   <PropertyGroup>
     <RootNamespace>DevTunnelSvc.Relay</RootNamespace>
     <UserSecretsId>DevTunnelSvc-Relay</UserSecretsId>
-    <!-- The separate Razor declaration compiler forwards Features but not OpenAPI's InterceptorsNamespaces. -->
-    <Features Condition="'$(UseRazorSourceGenerator)' == 'false'">$(Features);InterceptorsNamespaces=Microsoft.AspNetCore.OpenApi.Generated</Features>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="$(AssemblyName).Views" Condition="'$(UseRazorSourceGenerator)' == 'false'" />

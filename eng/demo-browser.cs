@@ -4,11 +4,10 @@
 #:package Microsoft.Playwright
 #:include Repository.cs
 #:include BrowserFixture.cs
-#:include ../DevTunnelSvc/Relay/Pages/ViewerTools.razor
+#:project ../DevTunnelSvc/Relay/DevTunnelSvc.Relay.csproj
 using System.Diagnostics;
-using DevTunnelSvc.Demo;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Playwright;
 
 var windows = args is ["--windows", ..];
@@ -32,7 +31,7 @@ if (!File.Exists(Path.Combine(vendor, "ui", "client.js")) ||
 
 var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { WebRootPath = root, ContentRootPath = Repository.Root });
 builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
-builder.Services.AddRazorComponents();
+builder.Services.AddControllersWithViews();
 await using var app = BrowserFixture.Loopback(builder);
 var output = options is ["--capture", var path] ? Path.GetFullPath(path, Repository.Root) : null;
 var marker = Guid.NewGuid().ToString("N");
@@ -53,18 +52,17 @@ app.Use(async (context, next) =>
 });
 app.UseStaticFiles();
 app.MapGet("/vendor/gecko-0.0.1/gecko.wasm.zst", () => Results.File(gecko, "application/octet-stream"));
-app.MapGet("/", () => new RazorComponentResult<DemoBrowser>());
-app.MapGet("/connect", (HttpRequest request) => Results.LocalRedirect("/Viewer" + request.QueryString));
-app.MapGet("/Viewer", (int port, string? name, HttpRequest request, HttpResponse response) =>
+app.MapControllers();
+app.MapGet("/connect", (HttpRequest request, HttpResponse response) =>
 {
     // The desktop capture closes the first viewer before opening the second.
     if (output is not null && request.Query["desktop"] == "1")
     {
-        const string cookie = "demo-viewer";
-        if (request.Cookies[cookie] == marker) reused.TrySetResult();
-        else response.Cookies.Append(cookie, marker, new CookieOptions { HttpOnly = true, MaxAge = TimeSpan.FromMinutes(5) });
+        const string name = "demo-viewer";
+        if (request.Cookies[name] == marker) reused.TrySetResult();
+        else response.Cookies.Append(name, marker, new CookieOptions { HttpOnly = true, MaxAge = TimeSpan.FromMinutes(5) });
     }
-    return new RazorComponentResult<DemoBrowser>(new { Port = port, Name = name, Reconnect = "/connect" + request.QueryString });
+    return Results.LocalRedirect("/Viewer" + request.QueryString);
 });
 app.MapGet("/demo.js", () => Results.File(Path.Combine(Repository.Root, "eng", "demo-browser.js"), "text/javascript"));
 await app.StartAsync();
@@ -132,4 +130,14 @@ static async Task CapturePreviewAsync(IPage catalog, string output)
         Console.WriteLine($"Captured {output}");
     }
     finally { await preview.CloseAsync(); }
+}
+
+namespace DevTunnelSvc.Demo
+{
+    public sealed class DemoController : Controller
+    {
+        [HttpGet("/")]
+        [HttpGet("/Viewer")]
+        public IActionResult Browser(int? port, string? name) => View("/DemoBrowser.cshtml", (port, name));
+    }
 }
