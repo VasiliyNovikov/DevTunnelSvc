@@ -2,7 +2,7 @@
 
 ## Release order
 
-Push `main` first without tags. Wait for **CI on main** to succeed on the exact release SHA. Only then create an annotated tag at that SHA, for example `git tag -a -m "Release v1.2.3" v1.2.3 <verified-sha>`, and push only that tag with `git push origin v1.2.3`. Never push the branch and release tag together.
+Land the release commit on `main` through the [agent branch workflow](../AGENTS.md#parallel-agent-workflow) without tags. Wait for **CI on main** to succeed on the exact release SHA. Only then create an annotated tag at that SHA, for example `git tag -a -m "Release v1.2.3" v1.2.3 <verified-sha>`, and push only that tag with `git push origin v1.2.3`. Never push the branch and release tag together.
 
 CI stamps the version without `v`. Only a tag push can create a GitHub Release, after all Windows/Linux x64 and Arm64 packages, tests and quality gates pass. CI uploads the already smoke-tested assets without rebuilding and generates release notes. `v1.2.3-rc.1` creates a prerelease, not the latest stable release. Relay deployment is a separate, manual [operator workflow](../README.md#deploy-to-azure-with-github-actions).
 

@@ -17,14 +17,16 @@ Read the relevant sections before changing an area. These guides are part of the
 
 ## Parallel agent workflow
 
-Everyone pushes directly to `main`. Do not create topic branches or pull requests.
+Keep work and fixes on a task branch. `main` gets **one commit per task, already green in branch CI**. Do not open pull requests or force-push, even with a lease.
 
-1. **Use a separate detached worktree for every agent.** Fetch with `git fetch --no-write-fetch-head origin main`, then `git worktree add --detach <unique-sibling-path> origin/main`. Give a reviewer its own worktree at the proposed commit instead. Work, build, test, and commit only in your worktree. Never switch, stash, clean, or reset someone else's checkout.
-2. After [independent review](#mandatory-agent-review) and [quality gates](#quality-gates), fetch again before pushing. If `origin/main` advanced, run `git rebase origin/main` in your detached worktree to replay only your unpublished commits. Preserve concurrent changes and stop for guidance if a conflict is ambiguous. Repeat review and checks on the new SHA, including clean Linux x64 coverage.
-3. Push with `git push --no-follow-tags origin HEAD:refs/heads/main`. If another push wins the race, repeat step 2 and retry. Never force-push, even with a lease.
-4. **Follow `CI` on the exact SHA you pushed** before reporting completion. Find the run with `gh run list --workflow ci.yml --branch main --event push --commit <sha>` and use `gh run watch <run-id> --exit-status`. If mutation fails, inspect the failed jobs and [reports](docs/quality.md#changed-line-mutation-feedback), fix the cause on current `main` and repeat steps 2-4 for the fix. Continue until green or genuinely blocked. Report blockers with the run link; a missing, cancelled or different run is not success.
+1. **Isolate the task.** Run `git fetch --no-write-fetch-head origin main`, record the `origin/main` SHA as `<base>`, then `git worktree add --no-track -b <task> <unique-sibling-path> <base>`. Give each reviewer a separate detached worktree at the proposed commit. Work, build, test and commit only in your worktree. Never switch, stash, clean or reset someone else's checkout.
+2. **Push a candidate.** Complete [independent review](#mandatory-agent-review) and [quality gates](#quality-gates) on the exact commit, including clean Linux x64 coverage. Push with `git push --no-follow-tags origin HEAD:refs/heads/<branch>`. Use a fresh, task-specific remote branch name for each attempt. On a new branch [CI](.github/workflows/ci.yml) compares the whole task [against the merge base](eng/GitChanges.cs), not just the last fix.
+3. **Require successful branch CI.** Find the exact run with `gh run list --workflow ci.yml --branch <branch> --event push --commit <sha>` and follow it with `gh run watch <run-id> --exit-status`. Inspect failures and [mutation reports](docs/quality.md#changed-line-mutation-feedback), fix on the task branch and repeat from step 2. A missing, cancelled or different run is not success. Report genuine blockers with the run link when available.
+4. **Fetch `main` again after green.** If it advanced, `git rebase origin/main` on the task branch, preserving concurrent changes. Resolve conflicts or stop for guidance if ambiguous. Record the new base and repeat from step 2, including branch CI, every time the base changes.
+5. **Squash only after green.** If `<base>` is already the green commit's only parent, keep that SHA. Otherwise run `git switch -c <candidate> <base>`, `git merge --squash <green-sha>` and `git commit` in your worktree. Preserve required trailers, verify `git diff --exit-code <green-sha> HEAD` and repeat from step 2 for the new commit.
+6. **Fast-forward `main`** only when the exact green SHA has the latest `origin/main` as its sole parent: `git push --no-follow-tags origin <green-sha>:refs/heads/main`. If another push wins the race, return to step 4. Never bypass branch CI. Follow the same exact-SHA CI check on `main` before reporting completion. Any repair starts on a branch, not `main`.
 
-Fetch and verify `git merge-base --is-ancestor HEAD origin/main` before removing your worktree. Remove only worktrees you created; keep unpushed work.
+After successful main CI, fetch and verify `git merge-base --is-ancestor <green-sha> origin/main`. Only then remove your worktrees and local and remote task branches. Keep unlanded work and leave other agents' refs and checkouts untouched.
 
 ## Build and test
 
@@ -74,8 +76,8 @@ There is no round limit. Only push or report completion when a review of the fin
 
 ## Quality gates
 
-Run the [pre-push checks](docs/quality.md) from the repository root. **Run mutation tests only on affected files and [estimate the full score](docs/quality.md#scoped-mutation-checks). Leave the full mutation suite to CI.** Never weaken a gate to pass. Review changes to [numeric thresholds](code-metrics-baseline.props) explicitly. Run `dotnet eng/guard.cs origin/main` before pushing and after every rebase. Refresh any SHA-keyed justifications whose commits changed.
+Run the [pre-push checks](docs/quality.md) from the repository root. **Run mutation tests only on affected files and [estimate the full score](docs/quality.md#scoped-mutation-checks). Leave the full mutation suite to CI.** Never weaken a gate to pass. Review changes to [numeric thresholds](code-metrics-baseline.props) explicitly. Run `dotnet eng/guard.cs origin/main` before pushing and after every rebase or squash. Refresh [quality justifications](docs/quality.md#change-review) for the resulting commits.
 
 **Run `dotnet eng/quality.cs coverage` on the exact commit being pushed in a clean Linux x64 checkout. Do not push unless it passes, even for Windows-only or documentation changes.** On Windows use [disposable WSLC](docs/testing.md#disposable-linux). CRAP scores WinUI methods against Linux coverage; Windows tests or Roslyn metrics alone are insufficient.
 
-**Releases:** push `main` without tags. Wait for its `CI` workflow to succeed on the exact release SHA. Only then create an annotated tag there and push only that tag. Never push the branch and release tag together. Follow the [release procedure](docs/releases.md#release-order).
+**Releases:** land the release through the [branch workflow](#parallel-agent-workflow) without tags. Wait for `CI` on `main` to succeed on the exact release SHA. Only then create an annotated tag there and push only that tag. Never push the branch and release tag together. Follow the [release procedure](docs/releases.md#release-order).
