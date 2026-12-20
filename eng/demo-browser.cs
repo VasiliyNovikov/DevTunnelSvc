@@ -1,6 +1,7 @@
 #!/usr/bin/env dotnet
 #:sdk Microsoft.NET.Sdk.Web
 #:property PublishAot=false
+#:property StaticWebAssetsEnabled=false
 #:package Microsoft.Playwright
 #:include Repository.cs
 #:include BrowserFixture.cs
@@ -18,6 +19,7 @@ if (options is not ([] or ["--capture", _]) || (windows && !OperatingSystem.IsWi
     return 2;
 }
 
+// Reuse the relay's compiled views, but serve its physical web root without a second SDK asset manifest.
 var root = Path.Combine(Repository.Source, "Relay", "wwwroot");
 var vendor = Path.Combine(root, "vendor");
 var gecko = Path.Combine(vendor, "gecko-0.0.1", "gecko.wasm.zst");
