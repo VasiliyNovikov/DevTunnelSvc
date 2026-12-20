@@ -11,15 +11,19 @@ internal static class ControlServer
     {
         using var pipe = endpoint.Listen();
         writeEvent("Control pipe ready.");
-        while (!ct.IsCancellationRequested)
+        var stopping = false;
+        while (!stopping && !ct.IsCancellationRequested)
         {
             var accepted = false;
             try
             {
                 await pipe.WaitForConnectionAsync(ct);
                 accepted = true;
-                if (await HandleAsync(pipe, execute, ct))
-                    return;
+                var request = await ReadRequestAsync(pipe, ct);
+                var reply = await ExecuteAsync(request, execute, ct);
+                // Shutdown has already closed the mappings. A lost reply must not reopen the control loop.
+                stopping = reply.Success && request.Command is "shutdown" or "shutdown-for-update" or AutoUpdates.Shutdown;
+                await WriteReplyAsync(pipe, reply, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or JsonException)
@@ -39,21 +43,17 @@ internal static class ControlServer
         return await Control.ReadAsync(pipe, ControlJson.Default.Request, deadline.Token);
     }
 
-    private static async Task<bool> HandleAsync(Stream pipe, Func<Request, CancellationToken, Task<string>> execute, CancellationToken ct)
+    private static async Task<Reply> ExecuteAsync(Request request, Func<Request, CancellationToken, Task<string>> execute, CancellationToken ct)
     {
-        var request = await ReadRequestAsync(pipe, ct);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(50));
-        Reply reply;
-        try { reply = new(Success: true, await execute(request, deadline.Token)); }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { reply = new(Success: false, "Tunnel operation timed out."); }
+        try { return new(Success: true, await execute(request, deadline.Token)); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new(Success: false, "Tunnel operation timed out."); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Return actionable errors at the IPC boundary, never serialize exceptions or request credentials.
-            reply = new(Success: false, ErrorMessage(ex));
+            return new(Success: false, ErrorMessage(ex));
         }
-        await WriteReplyAsync(pipe, reply, ct);
-        return reply.Success && request.Command is "shutdown" or "shutdown-for-update" or AutoUpdates.Shutdown;
     }
 
     internal static async Task WriteReplyAsync(Stream pipe, Reply reply, CancellationToken ct)

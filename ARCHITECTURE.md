@@ -44,6 +44,8 @@ Persist successful mappings in the per-user state directory separately from cred
 
 `stop` disposes connections but keeps mappings and credentials; `unhost` forgets one host mapping, `disconnect` one client mapping, and `logout` all mappings and the grant. Do not map CLI names mechanically to wire commands: a legacy `stop` request removes a mapping; the current shutdown request is `shutdown`.
 
+The control loop exits on a successful shutdown, even if the caller disconnects before receiving the reply. Losing a caller during any other command must not stop the service.
+
 `RelayServers` owns the ordered registrations in `relays.json`. The first entry is the default; changing it reorders the existing registrations without replacing their identities. Resolve short CLI names to `SERVER/NAME` before elevation, publication or persistence. Changing the default must never retarget a saved mapping or a login in progress. The tray and `status` cover every registration; CLI `list` selects one.
 
 `RelayTunnelProvider` opens sessions using the [WebSocket protocol](README.md#relay-protocol-v1). `HostedTunnel` serializes route changes on one `RelayHost` lease per tunnel. A reconnect restores every route; removing one doesn't interrupt the others. `RelayListener` reserves the requested loopback port, never a nearby port. `RelayStreams` cancels and awaits the TCP streams owned by each mapping.

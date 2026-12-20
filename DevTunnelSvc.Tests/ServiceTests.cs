@@ -857,6 +857,77 @@ public sealed partial class ServiceTests : IAsyncDisposable
     }
 
     [TestMethod]
+    [DataRow("host")]
+    [DataRow("shutdown")]
+    [DataRow("shutdown-for-update")]
+    public async Task LosingTheReplyDoesNotChangeTheLifetimeChosenByTheCommand(string command)
+    {
+        using var pipe = new TestPipe(10);
+        await using var service = await SignedInServiceAsync("test-account");
+        var hosting = command == "host";
+        if (!hosting) await service.ExecuteAsync(Host, pipe.Token);
+        var completed = NextEvent($"Command {command} completed.");
+        var callerGone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var server = ControlServer.RunAsync(pipe.Name, async (request, ct) =>
+        {
+            var result = await service.ExecuteAsync(request, ct);
+            await callerGone.Task.WaitAsync(ct);
+            return result;
+        }, TextWriter.Null, events.Enqueue, pipe.Token);
+        try
+        {
+            using (var client = new ControlPipe(pipe.Name).Open())
+            {
+                await client.ConnectAsync(pipe.Token);
+                var request = hosting ? Host : new Request(command, ServicePid: Environment.ProcessId);
+                await Control.WriteAsync(client, request, ControlJson.Default.Request, pipe.Token);
+                await completed.WaitAsync(pipe.Token);
+            }
+            callerGone.SetResult();
+            if (hosting) await AssertHostRunningAsync(pipe);
+            else
+            {
+                await server.WaitAsync(pipe.Token);
+                Assert.IsFalse(pipe.Token.IsCancellationRequested);
+                Assert.IsTrue(backend.Sessions.Single().Disposed);
+            }
+            AssertHostAndGrantSaved("test-account");
+        }
+        finally { callerGone.TrySetResult(); await pipe.StopAsync(server); }
+    }
+
+    [TestMethod]
+    public async Task TimedOutForwardReportsFailureAndLeavesTheExistingHostRunning()
+    {
+        await using var service = await SignedInServiceAsync("test-token", Host);
+        backend.Open = (_, _) => throw new OperationCanceledException("private timeout details");
+        using var pipe = new TestPipe(10);
+        var server = pipe.ServeAsync(service, TextWriter.Null, events.Enqueue);
+        try
+        {
+            var result = await Cli.CaptureAsync(ConnectCommand, pipe.SendAsync);
+            Assert.AreEqual(1, result.Code);
+            Assert.IsEmpty(result.Output);
+            Assert.AreEqual("Tunnel operation timed out.", result.Error.Trim());
+            await AssertHostRunningAsync(pipe);
+            AssertHostAndGrantSaved("test-token");
+        }
+        finally { await pipe.StopAsync(server); }
+    }
+
+    private async Task AssertHostRunningAsync(TestPipe pipe)
+    {
+        Assert.Contains("host:lab/blue-tunnel:8080", await pipe.SendAsync(new("status")));
+        Assert.IsFalse(backend.Sessions.Single().Disposed);
+    }
+
+    private void AssertHostAndGrantSaved(string account)
+    {
+        Assert.AreEqual(Host.OpenMapping(), mappings.Read().Single());
+        Assert.AreEqual(account, SavedAccount);
+    }
+
+    [TestMethod]
     public async Task MalformedClientCannotStopOrPoisonTheNextControlConnection()
     {
         await using var service = CreateService(backend);
