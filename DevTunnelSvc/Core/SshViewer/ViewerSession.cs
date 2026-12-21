@@ -75,6 +75,7 @@ internal sealed class ViewerShell(IViewerTerminal terminal)
 
 internal sealed class ViewerSession(IViewerTerminal terminal) : SshClientSession(ViewerAlgorithms.Create(), new TraceSource("ViewerSsh", SourceLevels.Off))
 {
+    internal const string ConnectionEnded = "SSH connection ended. Reconnect from the dashboard.";
     private readonly TaskCompletionSource authenticationReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     protected override async Task HandleMessageAsync(SshMessage message, CancellationToken cancellation)
@@ -95,7 +96,7 @@ internal sealed class ViewerSession(IViewerTerminal terminal) : SshClientSession
         }
         catch (Exception ex) when (ex is WebSocketException or IOException or OperationCanceledException)
         {
-            terminal.Failed("SSH connection ended. Reconnect from the dashboard.");
+            terminal.Failed(ConnectionEnded);
         }
     }
 

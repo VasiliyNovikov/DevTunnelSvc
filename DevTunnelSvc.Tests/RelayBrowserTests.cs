@@ -265,8 +265,10 @@ public sealed partial class RelayTests
         {
             await WithPageAsync(relay, async page =>
             {
-                await OpenSshAsync(page, relay.Origin, port, "app",
-                    message => message.Contains(fingerprint, StringComparison.Ordinal));
+                // Embedding Chromium does not imply that a native terminal is attached.
+                await page.AddInitScriptAsync("if (self === top) (window.chrome ??= {}).webview = {};");
+                await OpenSshAsync(page, relay.Origin, port, "app");
+                await DecideHostAsync(page, message => message.Contains(fingerprint, StringComparison.Ordinal));
                 await Assertions.Expect(page.Locator("body")).ToHaveAttributeAsync("data-status", "Connected", new() { Timeout = 15000 });
                 await Assertions.Expect(page.Locator("#terminal canvas.avalonia-canvas")).ToBeVisibleAsync();
                 await Assertions.Expect(page.Locator("#terminal canvas, iframe")).ToHaveCountAsync(1);
@@ -285,6 +287,31 @@ public sealed partial class RelayTests
     });
 
     [TestMethod]
+    public Task GhosttyConnectsOnlyWithAFreshLaunch() => WithViewerAssetsAsync(async (relay, vault) =>
+    {
+        var host = PublishPort(relay, "web", 22);
+        try
+        {
+            await WithPageAsync(relay, async page =>
+            {
+                // Let redemption succeed, then expire the grant before the viewer opens its socket.
+                await page.RouteAsync("**/viewer/terminal.js", async route =>
+                {
+                    relay.Clock.Advance(TimeSpan.FromMinutes(1));
+                    await route.ContinueAsync();
+                });
+                await OpenSshAsync(page, relay.Origin, 22, "app");
+                await Assertions.Expect(page.Locator("body[data-failed=true]")).ToHaveAttributeAsync("data-status",
+                    "SSH connection ended. Reconnect from the dashboard.", new() { Timeout = 30000 });
+                AssertHostRejected(relay, vault);
+                await ViewerToolAsync(page, "Reconnect");
+                await WaitForPortalAsync(page, "connect");
+            });
+        }
+        finally { relay.Registry.Release(host); }
+    });
+
+    [TestMethod]
     [DataRow("ed25519", null)]
     [DataRow("rsa", "rsa-sha2-512")]
     [DataRow("ed25519", "rsa-sha2-256")]
@@ -299,7 +326,8 @@ public sealed partial class RelayTests
         await using var route = await machine.OpenAsync(Mapping.Create(true, Tunnel, 2222, sshd.Port), relay.Token);
         await WithPageAsync(relay, async page =>
         {
-            await OpenSshAsync(page, relay.Origin, 2222, Environment.UserName, _ => false);
+            await OpenSshAsync(page, relay.Origin, 2222, Environment.UserName);
+            await DecideHostAsync(page, _ => false);
             await Assertions.Expect(page.Locator("body[data-failed=true]")).ToHaveAttributeAsync("data-status", "Host not trusted.", new() { Timeout = 30000 });
             AssertHostRejected(relay, vault);
 
@@ -389,7 +417,7 @@ public sealed partial class RelayTests
                 """, png), "The terminal did not draw distinct CJK and emoji glyphs.");
     }
 
-    private static async Task OpenSshAsync(IPage page, Uri origin, int port, string username, Func<string, bool> trust)
+    private static async Task OpenSshAsync(IPage page, Uri origin, int port, string username)
     {
         await ClickAsync(Portal(page), page.ViewportSize!.Width - 145, 23);
         await WaitForPortalAsync(page, "keys");
@@ -421,7 +449,6 @@ public sealed partial class RelayTests
             }});
             """);
         await OpenViewerAsync(page, origin);
-        await DecideHostAsync(page, trust);
     }
 
     private static async Task DecideHostAsync(IPage page, Func<string, bool> trust)

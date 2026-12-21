@@ -60,7 +60,10 @@ public sealed class WindowsUiTests
             Assert.IsTrue(input.KeyDown(new() { PhysicalKey = PhysicalKey.Enter }));
             Assert.IsTrue(input.KeyDown(new()
             {
-                PhysicalKey = PhysicalKey.C, KeyModifiers = KeyModifiers.Control, KeyText = "\u0003", AlternateKeyText = "c"
+                PhysicalKey = PhysicalKey.C,
+                KeyModifiers = KeyModifiers.Control,
+                KeyText = "\u0003",
+                AlternateKeyText = "c"
             }));
             vt.VTWrite("\u001b[?1h\u001b[?2004h"u8);
             Up();
@@ -81,7 +84,10 @@ public sealed class WindowsUiTests
     {
         var sent = CaptureInput((_, input) => Assert.IsTrue(input.KeyDown(new()
         {
-            PhysicalKey = physical, Key = key, KeyModifiers = modifiers, AlternateKeyText = alternate
+            PhysicalKey = physical,
+            Key = key,
+            KeyModifiers = modifiers,
+            AlternateKeyText = alternate
         })));
         Assert.AreEqual(expected, sent);
     }
@@ -94,7 +100,11 @@ public sealed class WindowsUiTests
         {
             Assert.IsFalse(input.KeyDown(new()
             {
-                PhysicalKey = PhysicalKey.Q, KeyModifiers = altGr, ConsumedModifiers = altGr, KeyText = "@", AlternateKeyText = "@"
+                PhysicalKey = PhysicalKey.Q,
+                KeyModifiers = altGr,
+                ConsumedModifiers = altGr,
+                KeyText = "@",
+                AlternateKeyText = "@"
             }));
             input.Text("@");
         });

@@ -2,7 +2,7 @@ const page = JSON.parse(document.body.dataset.screen);
 const ids = document.body.dataset.keys.split(',');
 const startup = document.getElementById('startup');
 const failure = startup.textContent;
-const desktop = !!window.chrome?.webview && ['connect', 'keys'].includes(page.page);
+const canAttach = !!window.chrome?.webview && ['connect', 'keys'].includes(page.page);
 let channel, timer, snapshot, refreshing = false, submitted = false;
 
 function update(kind, value) {
@@ -24,14 +24,14 @@ function post(url, fields = {}) {
     form.requestSubmit();
 }
 
-function account({ action, index, value, protocol }) {
+function account({ action, index, value, protocol }, native = false) {
     if (action === 'home') return location.assign('/');
     if (page.page === 'connect') {
         if (action === 'keys' && page.terminal) return location.assign('/keys');
         if (action !== 'connect' || typeof value !== 'string') return;
         const route = { name: page.name, port: page.port, protocol };
         if (protocol === 'ssh' && page.terminal && Number.isInteger(index) && ids[index])
-            post('/connect', { ...route, username: value, key: ids[index], native: desktop });
+            post('/connect', { ...route, username: value, key: ids[index], native });
         else if (page.preview && ['http', 'https'].includes(protocol))
             post('/connect', { ...route, address: value });
         return;
@@ -122,18 +122,25 @@ async function refresh() {
 
 function mount() {
     const frame = document.createElement('iframe');
-    function unavailable() {
-        startup.textContent = failure;
+    function unmount() {
+        clearTimeout(deadline);
+        window.removeEventListener('message', pair);
+        channel?.close();
         frame.remove();
     }
+    function unavailable() {
+        startup.textContent = failure;
+        unmount();
+    }
     const deadline = setTimeout(unavailable, 45000);
-    window.addEventListener('message', event => {
+    function pair(event) {
         if (!frame.isConnected || event.source !== frame.contentWindow || event.origin !== 'null') return;
         if (event.data === 'portal-failed') return unavailable();
         if (event.data !== 'portal-ready' || event.ports.length !== 1) return;
         channel?.close();
         channel = event.ports[0];
         channel.onmessage = ({ data }) => {
+            if (!frame.isConnected) return;
             if (data.action === 'ready') {
                 clearTimeout(deadline);
                 document.body.dataset.ready = 'true';
@@ -143,22 +150,34 @@ function mount() {
             else account(data);
         };
         channel.postMessage(document.body.dataset.screen);
-    });
+    }
+    window.addEventListener('message', pair);
     frame.title = 'DevTunnelSvc';
     frame.sandbox = 'allow-scripts';
+    if (canAttach) frame.loading = 'lazy';
     frame.src = '/vendor/ui/workspace.html';
     document.getElementById('workspace').append(frame);
+    return unmount;
 }
 
-if (desktop) {
-    // The Windows host pulls this document's display state; no web command can call into Windows.
-    const id = crypto.randomUUID();
-    window.portal = { id, page, submit: (expected, request) => {
-        if (id !== expected) return false;
-        account(request);
-        return true;
-    } };
-} else if (typeof WebAssembly !== 'undefined') {
+let unmount;
+if (typeof WebAssembly !== 'undefined') {
     startup.textContent = 'Loading DevTunnelSvc...';
-    mount();
+    unmount = mount();
+}
+if (canAttach) {
+    // WebView2 alone is not a native viewer. Only a host that takes over this document can request a ticket.
+    let id;
+    window.portal = {
+        attach() {
+            id ??= crypto.randomUUID();
+            unmount?.();
+            return { id, page };
+        },
+        submit(expected, request) {
+            if (!id || id !== expected) return false;
+            account(request, true);
+            return true;
+        }
+    };
 }

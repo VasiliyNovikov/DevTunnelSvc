@@ -68,9 +68,8 @@ internal sealed class TrayAccount
     private async Task ReadDocumentAsync(int current)
     {
         var raw = await browser.InvokeScript($$"""
-            location.origin === {{encodedOrigin}} && (window.portal
-                ? { id: window.portal.id, page: window.portal.page }
-                : { ticket: JSON.parse(document.body.dataset.ticket || 'null') })
+            location.origin === {{encodedOrigin}} && (window.portal?.attach()
+                ?? { ticket: JSON.parse(document.body.dataset.ticket || 'null') })
             """);
         if (current != navigation || string.IsNullOrEmpty(raw)) return;
         var document = JsonSerializer.Deserialize(raw, AccountJson.Default.AccountDocument);

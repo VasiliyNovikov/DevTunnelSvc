@@ -68,10 +68,17 @@ internal sealed partial class WebTerminal : IViewerTerminal
     internal static async Task RunAsync(string url)
     {
         using var socket = new ClientWebSocket();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        await socket.ConnectAsync(new Uri(url), timeout.Token);
         var terminal = current ?? throw new InvalidOperationException();
-        try { await ViewerSession.RunAsync(socket, terminal, CancellationToken.None); }
+        try
+        {
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+                await socket.ConnectAsync(new Uri(url), timeout.Token);
+            await ViewerSession.RunAsync(socket, terminal, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
+        {
+            terminal.Failed(ViewerSession.ConnectionEnded);
+        }
         finally { terminal.View.EnablePaste(enabled: false); }
     }
 
