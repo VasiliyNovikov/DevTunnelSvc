@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Avalonia.Controls;
-using Avalonia.Input.Platform;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Views;
 
@@ -15,13 +14,13 @@ internal sealed class TrayAccount
     private readonly string encodedOrigin;
     private readonly UserControl page;
     private readonly NativeWebView browser;
-    private readonly IClipboard? clipboard;
+    private readonly ViewerClipboard? clipboard;
     private readonly Action<string, DesktopTicket> start;
     private readonly ContentControl native;
     private int navigation;
     private string? pending;
 
-    internal TrayAccount(Uri address, UserControl page, NativeWebView browser, IClipboard? clipboard, Action<string, DesktopTicket> start)
+    internal TrayAccount(Uri address, UserControl page, NativeWebView browser, ViewerClipboard? clipboard, Action<string, DesktopTicket> start)
     {
         origin = address.GetLeftPart(UriPartial.Authority);
         encodedOrigin = JsonSerializer.Serialize(origin, AccountJson.Default.String);
@@ -143,7 +142,7 @@ internal sealed class TrayAccount
             await clipboard.SetTextAsync(key.PublicKey);
             form.Status("Public key copied.");
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ViewerClipboard.IsUnavailable(ex))
         {
             form.Fail("Clipboard unavailable. Select and copy the public key manually.");
         }

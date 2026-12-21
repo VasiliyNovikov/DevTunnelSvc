@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Security.Principal;
+using Avalonia.Input;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
@@ -38,24 +39,66 @@ public sealed class WindowsUiTests
         Assert.AreEqual("\u6f22", wide.Text);
     }
 
-    [TestMethod]
-    public void NativeGhosttySendsUtf8AndRespectsRemoteKeyboardAndPasteModes()
+    private static string CaptureInput(Action<Terminal, GhosttyInput> type)
     {
         using var vt = new Terminal(24, 4);
         using var input = new GhosttyInput(vt);
         var sent = new List<byte>();
         input.Ready(sent.AddRange, (_, _) => Assert.Fail("Unexpected resize."));
-        void Up() => Assert.IsTrue(input.KeyDown(new() { PhysicalKey = Avalonia.Input.PhysicalKey.ArrowUp }));
-        input.Text("\u6f22");
-        Up();
-        Assert.IsTrue(input.KeyDown(new() { PhysicalKey = Avalonia.Input.PhysicalKey.Enter }));
-        Assert.IsTrue(input.KeyDown(new() { PhysicalKey = Avalonia.Input.PhysicalKey.C, KeyModifiers = Avalonia.Input.KeyModifiers.Control }));
-        vt.VTWrite("\u001b[?1h\u001b[?2004h"u8);
-        Up();
-        input.PasteText("hello");
-        input.Disconnect();
-        input.Text("should not be sent");
-        Assert.AreEqual("\u6f22\u001b[A\r\u0003\u001bOA\u001b[200~hello\u001b[201~", System.Text.Encoding.UTF8.GetString([.. sent]));
+        type(vt, input);
+        return System.Text.Encoding.UTF8.GetString([.. sent]);
+    }
+
+    [TestMethod]
+    public void NativeGhosttySendsUtf8AndRespectsRemoteKeyboardAndPasteModes()
+    {
+        var sent = CaptureInput((vt, input) =>
+        {
+            void Up() => Assert.IsTrue(input.KeyDown(new() { PhysicalKey = PhysicalKey.ArrowUp }));
+            input.Text("\u6f22");
+            Up();
+            Assert.IsTrue(input.KeyDown(new() { PhysicalKey = PhysicalKey.Enter }));
+            Assert.IsTrue(input.KeyDown(new()
+            {
+                PhysicalKey = PhysicalKey.C, KeyModifiers = KeyModifiers.Control, KeyText = "\u0003", AlternateKeyText = "c"
+            }));
+            vt.VTWrite("\u001b[?1h\u001b[?2004h"u8);
+            Up();
+            input.PasteText("hello");
+            input.Disconnect();
+            input.Text("should not be sent");
+        });
+        Assert.AreEqual("\u6f22\u001b[A\r\u0003\u001bOA\u001b[200~hello\u001b[201~", sent);
+    }
+
+    [TestMethod]
+    [DataRow(PhysicalKey.B, Key.B, KeyModifiers.Alt, "b", "\u001bb")]
+    [DataRow(PhysicalKey.Period, Key.OemPeriod, KeyModifiers.Alt, ".", "\u001b.")]
+    [DataRow(PhysicalKey.NumPadEnter, Key.Enter, KeyModifiers.None, null, "\r")]
+    [DataRow(PhysicalKey.NumPad8, Key.Up, KeyModifiers.None, null, "\u001b[A")]
+    public void NativeGhosttyEncodesShortcutsAndKeypadKeys(PhysicalKey physical, Key key, KeyModifiers modifiers,
+        string? alternate, string expected)
+    {
+        var sent = CaptureInput((_, input) => Assert.IsTrue(input.KeyDown(new()
+        {
+            PhysicalKey = physical, Key = key, KeyModifiers = modifiers, AlternateKeyText = alternate
+        })));
+        Assert.AreEqual(expected, sent);
+    }
+
+    [TestMethod]
+    public void NativeGhosttyLeavesAltGrCharactersToTextInput()
+    {
+        const KeyModifiers altGr = KeyModifiers.Control | KeyModifiers.Alt;
+        var sent = CaptureInput((_, input) =>
+        {
+            Assert.IsFalse(input.KeyDown(new()
+            {
+                PhysicalKey = PhysicalKey.Q, KeyModifiers = altGr, ConsumedModifiers = altGr, KeyText = "@", AlternateKeyText = "@"
+            }));
+            input.Text("@");
+        });
+        Assert.AreEqual("@", sent);
     }
 
     [TestMethod]

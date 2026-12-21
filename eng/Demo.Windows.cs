@@ -328,6 +328,20 @@ internal sealed class DemoShell(IViewerTerminal terminal)
     private const string Usage = "Try: help, status, size, clear. This demo never executes commands.";
     private readonly StringBuilder line = new();
 
+    internal static async Task CheckBusyClipboardAsync()
+    {
+        const int cannotOpenClipboard = unchecked((int)0x800401D0);
+        var busy = Marshal.GetExceptionForHR(cannotOpenClipboard, -1)!;
+        var clipboard = new ViewerClipboard(_ => throw new NotSupportedException(), () => Task.FromException<string?>(busy));
+        using var viewer = new NativeTerminal("Demo", () => { }, () => { }, clipboard);
+        var sent = false;
+        viewer.Ready(_ => sent = true, (_, _) => { });
+        Invoke(viewer.Root.GetControl<Button>("Paste"));
+        await WaitFor(() => viewer.Root.GetControl<TextBlock>("Status").Text == "Clipboard unavailable.",
+            "A busy clipboard should report a viewer error without stopping the tray.");
+        Require(!sent, "A failed paste sent input.");
+    }
+
     internal static Task ConnectAsync(Uri origin, DesktopTicket ticket, IViewerTerminal terminal, CancellationToken ct)
     {
         Require(origin.IsLoopback && ticket.Proof == "demo-only", "The simulator only accepts a demo connection.");
@@ -398,6 +412,7 @@ internal static class DemoUI
             await manage.CheckHostingAsync();
             await manage.CheckRemovalAsync();
             await DemoViewer.CheckHideAsync(view, windows, icon);
+            await DemoShell.CheckBusyClipboardAsync();
             await CheckReopenAsync(view, menu, windows, icon);
             DemoPlacement.CheckConstrainedWindow();
             await CheckMenu(menu, icon, ct);

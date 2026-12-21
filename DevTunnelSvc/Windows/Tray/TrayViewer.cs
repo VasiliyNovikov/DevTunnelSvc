@@ -1,7 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Avalonia.Controls;
-using Avalonia.Input.Platform;
 using Avalonia.Platform;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.RelayClient;
@@ -16,7 +16,13 @@ namespace DevTunnelSvc.Platform;
 internal delegate Control ViewerFactory(Uri address, TrayTabs tabs);
 internal delegate Task TerminalConnection(Uri origin, DesktopTicket ticket, IViewerTerminal terminal, CancellationToken ct);
 
-internal sealed class TrayViewer(Uri address, string dataDirectory, TrayTabs tabs, TerminalConnection connect, IClipboard? clipboard)
+internal sealed record ViewerClipboard(Func<string, Task> SetTextAsync, Func<Task<string?>> TryGetTextAsync)
+{
+    internal static bool IsUnavailable(Exception error) =>
+        error is InvalidOperationException or IOException or UnauthorizedAccessException or COMException or TimeoutException;
+}
+
+internal sealed class TrayViewer(Uri address, string dataDirectory, TrayTabs tabs, TerminalConnection connect, ViewerClipboard? clipboard)
 {
     internal static Uri Address(LocalStatus local, PortChoice choice)
     {

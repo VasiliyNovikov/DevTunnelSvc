@@ -17,7 +17,8 @@ internal sealed class TrayTabs
     internal bool HasViewers => pages.Children.Count != 0;
 
     internal Action<Task> Track { get; }
-    internal IClipboard? Clipboard => window.Clipboard;
+    internal ViewerClipboard? Clipboard => window.Clipboard is { } clipboard
+        ? new(clipboard.SetTextAsync, clipboard.TryGetTextAsync) : null;
 
     internal TrayTabs(Window window, Action<Task> track)
     {

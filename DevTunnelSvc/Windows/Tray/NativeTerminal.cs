@@ -2,7 +2,6 @@ using System.Net.WebSockets;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.SshViewer;
@@ -28,7 +27,7 @@ internal sealed class NativeTerminal : IViewerTerminal, IDisposable
     public int Columns => display.Columns;
     internal UserControl Root => viewer.Root;
 
-    internal NativeTerminal(string title, Action reconnect, Action licenses, IClipboard? clipboard)
+    internal NativeTerminal(string title, Action reconnect, Action licenses, ViewerClipboard? clipboard)
     {
         vt = new Terminal(80, 24, options =>
         {
@@ -189,20 +188,20 @@ internal sealed class NativeTerminal : IViewerTerminal, IDisposable
         Invalidate();
     }
 
-    private async void Clipboard(string action, IClipboard clipboard)
+    private async void Clipboard(string action, ViewerClipboard clipboard)
     {
         try
         {
             if (action == "Copy") await CopyAsync(clipboard);
             else if (action == "Paste") await PasteAsync(clipboard);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ViewerClipboard.IsUnavailable(ex))
         {
             viewer.Status("Clipboard unavailable.", failed: true);
         }
     }
 
-    private async Task CopyAsync(IClipboard clipboard)
+    private async Task CopyAsync(ViewerClipboard clipboard)
     {
         var text = frame.Selection();
         if (text.Length == 0) viewer.Status("Select text to copy.");
@@ -213,7 +212,7 @@ internal sealed class NativeTerminal : IViewerTerminal, IDisposable
         }
     }
 
-    private async Task PasteAsync(IClipboard clipboard)
+    private async Task PasteAsync(ViewerClipboard clipboard)
     {
         var text = await clipboard.TryGetTextAsync();
         if (disposed || string.IsNullOrEmpty(text)) return;
