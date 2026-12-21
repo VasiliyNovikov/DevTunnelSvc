@@ -63,15 +63,25 @@ internal static partial class DemoCapture
 
     internal static async Task SaveViewerAsync(Window window, NativeWebView page, string output)
     {
+        await WaitForPageAsync(page, "!!document.getElementById('connection')");
+        var ssh = output.EndsWith(".terminal.png", StringComparison.Ordinal);
+        var expected = ssh ? "ssh" : "http";
+        DemoUI.Require(await page.InvokeScript($"document.getElementById('Protocol').value === '{expected}'") == "true",
+            "The viewer did not offer the expected protocol.");
+        if (ssh) await page.InvokeScript("document.getElementById('Username').value = 'demo'");
+        await SaveAsync(window, Path.ChangeExtension(output, "connect.png"));
+        await page.InvokeScript("document.querySelector('#connection button').click()");
+        await WaitForPageAsync(page, "document.body?.hasAttribute('data-ready') === true");
+        await SaveAsync(window, output);
+    }
+
+    private static async Task WaitForPageAsync(NativeWebView page, string ready)
+    {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         while (!timeout.IsCancellationRequested)
         {
             if (page.TryGetPlatformHandle() is not null &&
-                await page.InvokeScript("document.body?.hasAttribute('data-ready') === true").WaitAsync(timeout.Token) == "true")
-            {
-                await SaveAsync(window, output);
-                return;
-            }
+                await page.InvokeScript(ready).WaitAsync(timeout.Token) == "true") return;
             await Task.Delay(100, timeout.Token);
         }
         throw new TimeoutException("The loopback viewer did not render.");

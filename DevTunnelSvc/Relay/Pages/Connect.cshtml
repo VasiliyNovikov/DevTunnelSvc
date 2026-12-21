@@ -21,47 +21,7 @@
     }
     else
     {
-        <section class="connection">
-            <h1>Connect to @Model.Name:@Model.Port</h1>
-            <form method="post" id="connection">
-                <input asp-for="Name" type="hidden" />
-                <input asp-for="Port" type="hidden" />
-                <label for="Protocol">Open with</label>
-                <select asp-for="Protocol">
-                    @if (Model.Sites.Preview is not null)
-                    {
-                        <option value="http">Web browser (HTTP)</option>
-                        <option value="https">Web browser (HTTPS)</option>
-                    }
-                    @if (Model.Sites.Terminal is not null)
-                    {
-                        <option value="ssh">SSH terminal</option>
-                    }
-                </select>
-                <fieldset id="web-fields">
-                    <label for="Address">Application hostname</label>
-                    <input asp-for="Address" maxlength="253" required />
-                    <p>Only this tunnel port is reachable. Use the certificate hostname for HTTPS. HTTP traffic is visible to the relay.</p>
-                </fieldset>
-                <fieldset id="ssh-fields">
-                    <label for="Username">SSH username</label>
-                    <input asp-for="Username" maxlength="128" required autocomplete="username" />
-                    <label for="Key">SSH key</label>
-                    <select asp-for="Key" required>
-                        @foreach (var key in Model.Keys)
-                        {
-                            <option value="@key.Id">@key.Label</option>
-                        }
-                    </select>
-                    <a href="/keys">Manage SSH keys</a>
-                </fieldset>
-                @if (!ViewData.ModelState.IsValid)
-                {
-                    <div asp-validation-summary="All" role="alert"></div>
-                }
-                <button class="primary">Connect</button>
-            </form>
-        </section>
+        <partial name="_ConnectForm" model="Model" />
     }
 </main>
 <script src="/connect.js" defer></script>

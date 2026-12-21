@@ -10,14 +10,50 @@ internal sealed class TrayTabs
     private readonly TabStrip tabs;
     private readonly Grid pages;
     private readonly Button dismiss;
+    private readonly Window window;
+    private readonly Button fullscreen;
+    private WindowState restore;
     internal bool HasViewers => pages.Children.Count != 0;
 
     internal TrayTabs(Window window)
     {
+        this.window = window;
         tabs = window.GetControl<TabStrip>("Tabs");
         pages = window.GetControl<Grid>("ViewerPages");
         dismiss = window.GetControl<Button>("Dismiss");
+        fullscreen = window.GetControl<Button>("Fullscreen");
+        fullscreen.Click += (_, _) => ToggleFullscreen();
+        // Restore the pre-fullscreen state before TrayPlacement saves the window.
+        window.Closing += (_, _) => ExitFullscreen();
+        window.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Window.WindowStateProperty) UpdateFullscreenButton();
+        };
         tabs.SelectionChanged += (_, _) => SelectPage();
+    }
+
+    private void ToggleFullscreen()
+    {
+        if (window.WindowState == WindowState.FullScreen) ExitFullscreen();
+        else
+        {
+            restore = window.WindowState;
+            window.WindowState = WindowState.FullScreen;
+        }
+    }
+
+    private void ExitFullscreen()
+    {
+        if (window.WindowState == WindowState.FullScreen) window.WindowState = restore;
+    }
+
+    private void UpdateFullscreenButton()
+    {
+        var expanded = window.WindowState == WindowState.FullScreen;
+        var label = expanded ? "Exit full screen" : "Full screen";
+        ToolTip.SetTip(fullscreen, label);
+        AutomationProperties.SetName(fullscreen, label);
+        window.GetControl<TextBlock>("FullscreenIcon").Text = expanded ? "\uE73F" : "\uE740";
     }
 
     private void SelectPage()
@@ -25,6 +61,7 @@ internal sealed class TrayTabs
         // Detaching a NativeWebView destroys its adapter and its single-use viewer session.
         // Keep all pages mounted until the individual tab or the tray is closed.
         var active = (tabs.SelectedItem as TabStripItem)?.Tag as Control;
+        if (active is null) ExitFullscreen();
         pages.IsVisible = active is not null;
         foreach (var page in pages.Children) page.IsVisible = page == active;
     }

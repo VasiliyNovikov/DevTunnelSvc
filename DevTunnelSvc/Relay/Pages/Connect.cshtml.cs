@@ -12,7 +12,9 @@ public sealed class ConnectModel : DashboardModel
     [BindProperty] public string Address { get; set; } = "localhost";
     [BindProperty] public string? Username { get; set; }
     [BindProperty] public Guid Key { get; set; }
-    internal SshKey[] Keys { get; private set; } = [];
+    internal bool PreviewEnabled { get; private set; }
+    internal bool TerminalEnabled { get; private set; }
+    internal IReadOnlyList<(Guid Id, string Label)> Keys { get; private set; } = [];
     internal string? Destination { get; private set; }
     internal Guid Code { get; private set; }
 
@@ -25,15 +27,25 @@ public sealed class ConnectModel : DashboardModel
         }
         var user = RequireOwner();
         HttpContext.RequestServices.GetRequiredService<TunnelRegistry>().Capture(user, Name, Port);
-        Protocol ??= Sites switch
+        LoadChoices(user);
+        return Page();
+    }
+
+    private void LoadChoices(long user) => SetChoices(preview: Sites.Preview is not null, terminal: Sites.Terminal is not null,
+        keys: [.. Profiles.Read(user).Keys.Select(key => (key.Id, key.Label))]);
+
+    public void SetChoices(bool preview, bool terminal, IReadOnlyList<(Guid Id, string Label)> keys)
+    {
+        PreviewEnabled = preview;
+        TerminalEnabled = terminal;
+        Keys = keys;
+        Protocol ??= (preview, terminal) switch
         {
-            { Preview: null } => "ssh",
-            { Terminal: not null } when Port % 100 == 22 => "ssh",
+            (false, _) => "ssh",
+            (_, true) when Port % 100 == 22 => "ssh",
             _ when Port % 1000 == 443 => "https",
             _ => "http"
         };
-        Keys = Profiles.Read(user).Keys;
-        return Page();
     }
 
     private ChallengeResult SignInViewer()
@@ -59,7 +71,7 @@ public sealed class ConnectModel : DashboardModel
         catch (RelayError error)
         {
             Display(error);
-            Keys = Profiles.Read(user).Keys;
+            LoadChoices(user);
         }
         return Page();
     }

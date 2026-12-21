@@ -1,0 +1,34 @@
+@model string[]
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SSH keys - DevTunnelSvc Demo</title>
+    <link rel="stylesheet" href="/relay.css" />
+</head>
+<body>
+<header><a href="/">My tunnels</a><span>DevTunnelSvc Demo</span></header>
+<main>
+    <h1>SSH keys</h1>
+    <p class="notice">These are sample names only. No keys are generated or used. Changes last until the demo stops.</p>
+    <div asp-validation-summary="All" role="alert"></div>
+    <form method="post" class="key-create">
+        <label for="label">Key name</label>
+        <input name="label" id="label" required maxlength="32" pattern="[a-z0-9][a-z0-9\-]{0,31}" placeholder="work-laptop" />
+        <button class="primary">Add key</button>
+    </form>
+    @foreach (var label in Model)
+    {
+        <article class="heading">
+            <h2>@label</h2>
+            <form method="post" action="/keys/revoke" asp-antiforgery="true">
+                <input type="hidden" name="label" value="@label" />
+                <button class="delete">Revoke access</button>
+            </form>
+        </article>
+    }
+</main>
+</body>
+</html>

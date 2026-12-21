@@ -130,6 +130,8 @@ a { color: var(--accent); text-underline-offset: 3px; }
 }
 .notice { border-inline-start: 4px solid var(--accent); }
 .notice p, .connection p { margin: 4px 0 0; }
+.key-link { padding: 5px 12px; border: 1px solid var(--stroke); border-radius: 4px; background: var(--control); text-decoration: none; }
+.key-link:hover { background: var(--hover); text-decoration: underline; }
 .key-create { margin-top: 24px; }
 .public-key { display: block; padding: 12px 20px 18px; user-select: all; }
 .host-pin button { margin-left: auto; }

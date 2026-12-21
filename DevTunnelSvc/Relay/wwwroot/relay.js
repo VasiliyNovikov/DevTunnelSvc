@@ -100,11 +100,6 @@ function portRow(name, port, live) {
         number.rel = 'noopener';
         number.title = `Connect to ${name}:${port}`;
         number.setAttribute('aria-label', number.title);
-        number.addEventListener('click', event => {
-            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            window.open(number.href, '_blank', 'popup,noopener');
-        });
     }
     const usage = document.createElement('span');
     usage.className = 'port-traffic';
@@ -155,8 +150,10 @@ function render(tunnel) {
         commands.replaceChildren(command(`devtunnelsvc host azure/${name}:${ports[0] ?? 8080}`));
         for (const port of ports) commands.append(command(`devtunnelsvc connect azure/${name}:${port}`));
     }
-    const details = `TCP connections: ${connections.toLocaleString()}   /   ${traffic}   /   ${label}: ${display.length}`;
-    return { name, status, details, online: hosted, canHost: false, canDelete: !hosted, ports: display };
+    const clients = connections.toLocaleString();
+    const expires = tunnel.expiresAt ? new Date(tunnel.expiresAt).toISOString().slice(0, 16).replace('T', ' ') : '-';
+    const details = `TCP connections: ${clients}   /   ${traffic}   /   ${label}: ${display.length}`;
+    return { name, status, details, clients, traffic, expires, online: hosted, canHost: false, canDelete: !hosted, ports: display };
 }
 
 async function refresh() {

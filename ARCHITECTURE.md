@@ -28,7 +28,9 @@ The last column names files in `DevTunnelSvc.Tests` without the `.cs` suffix. So
 
 The catalog sandbox is not a viewer. Each viewer remains a top-level isolated document with its own single-use grant and exact socket policy. Windows opens `/connect` at the selected registration's HTTPS origin using a persistent WebView2 profile per user and origin. It reuses the dashboard cookie, never the launch grant. It exposes neither service credentials nor a native command bridge. Ghostty supplies VT state and input encoding; Avalonia draws styled runs in the same .NET runtime as the SSH client. Gecko owns its own canvas in the preview's single `NativeControlHost`. Browser-native login, SSH key forms, clipboard and fullscreen controls stay outside the shared catalog.
 
-The dashboard opens a separate browsing context from a live catalog link. Windows hosts each viewer in a closable tab beside the fixed Tunnels and Servers tabs. `TrayTabs` changes visibility without detaching WebView2: recreating a document would end its session and the grant cannot be replayed. Dismissing Manage with viewers open hides the window; closing a tab or exiting the tray releases its native views. The relay and synthetic demo render the same `_ViewerTools.cshtml` partial.
+The dashboard opens a normal new-tab link for a live port. The relay and synthetic demo share `ConnectModel` protocol selection, `_ConnectForm.cshtml` and `_ViewerTools.cshtml`. Only the relay issues viewer grants or uses real SSH keys.
+
+Windows hosts each viewer in a closable tab beside the fixed Tunnels and Servers tabs. `TrayTabs` changes visibility without detaching WebView2: recreating a document would end its session and the grant cannot be replayed. Dismissing Manage with viewers open hides the window; closing a tab or exiting the tray releases its native views. The native tab bar owns desktop fullscreen. The web page has no command channel to control the host window.
 
 ## Identity and lifetime
 

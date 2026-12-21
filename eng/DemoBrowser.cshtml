@@ -1,4 +1,4 @@
-@model (int? Port, string? Name)
+@model (string Name, int Port, string? Address, string Protocol)?
 @addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
 <!doctype html>
 <html lang="en">
@@ -12,22 +12,20 @@
         #app { position: relative; width: 100%; height: 100%; overflow: hidden; }
         [hidden] { display: none !important; }
         #surface { min-height: 0; }
-        #home { color: inherit; text-decoration: none; }
-        #home:hover { text-decoration: underline; }
     </style>
 </head>
-<body class="@(Model.Port is null ? null : "viewer")">
+<body class="@(Model is null ? null : "viewer")">
     <header>
-        @if (Model.Port is int port)
+        @if (Model is { } viewer)
         {
-            var address = port % 100 == 22 ? null : $"demo://localhost:{port}/";
-            var reconnect = "/connect" + Context.Request.QueryString;
-            <strong><a href="/" id="home" title="All tunnels">@(Model.Name ?? "Demo"):@port</a></strong>
-            <partial name="/Pages/_ViewerTools.cshtml" model="(Address: address, Reconnect: reconnect)" />
+            var reconnect = Url.Action("Connect", new { viewer.Name, viewer.Port, viewer.Protocol });
+            <strong>@viewer.Name:@viewer.Port</strong>
+            <partial name="/Pages/_ViewerTools.cshtml" model="(viewer.Address, Reconnect: reconnect)" />
         }
         else
         {
             <strong>DevTunnelSvc Demo</strong>
+            <a class="key-link" href="/keys">SSH keys</a>
             <span role="status" class="viewer-status">Loading...</span>
         }
     </header>

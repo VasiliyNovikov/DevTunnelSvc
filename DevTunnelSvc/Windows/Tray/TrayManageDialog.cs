@@ -23,10 +23,10 @@ internal sealed class TrayManageDialog
     {
         this.change = change;
         Window.GetControl<ContentControl>("Catalog").Content = Catalog.Root;
-        TrayWindowHost.Prepare(Window, 960, 720, resizable: true);
+        TrayWindowHost.Prepare(Window, 1080, 800, resizable: true);
         Window.ShowInTaskbar = Window.CanMinimize = true;
-        new TrayPlacement(layout, Window).Attach();
         tabs = new(Window);
+        new TrayPlacement(layout, Window).Attach();
         registration = new(login, Activity, Window.GetControl<Button>("CancelLogin"), ApplyAsync);
         tables = new(Catalog, Mappings);
         var lifetime = new CancellationTokenSource();

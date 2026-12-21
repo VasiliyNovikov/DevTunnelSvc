@@ -1,15 +1,11 @@
 <UserControl xmlns="https://github.com/avaloniaui">
     <Grid RowDefinitions="Auto,*">
-        <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="6" Margin="12,2,12,6">
+        <Grid Name="Setup" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" Margin="12,2,12,6">
             <Button Classes="icon" Name="Back" ToolTip.Tip="Back" AutomationProperties.Name="Back">
                 <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE72B;" FontSize="16" />
             </Button>
             <TextBlock Grid.Column="1" Name="Origin" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-            <Button Grid.Column="2" Classes="icon" Name="Dashboard" AutomationProperties.Name="Dashboard"
-                    ToolTip.Tip="Dashboard - manage keys or sign out of this relay">
-                <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE80F;" FontSize="16" />
-            </Button>
-            <Button Grid.Column="3" Classes="icon" Name="Connect" AutomationProperties.Name="Open connection" ToolTip.Tip="Open connection">
+            <Button Grid.Column="2" Classes="icon" Name="Connect" AutomationProperties.Name="Open connection" ToolTip.Tip="Open connection">
                 <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE71B;" FontSize="16" />
             </Button>
         </Grid>

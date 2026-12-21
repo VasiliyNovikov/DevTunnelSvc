@@ -52,19 +52,29 @@ internal sealed class TrayViewer(Uri address, string dataDirectory, Action<strin
 
     private void BindNavigation(UserControl page, NativeWebView browser, TextBlock status)
     {
+        var setup = page.GetControl<Grid>("Setup");
         var back = page.GetControl<Button>("Back");
         back.IsEnabled = false;
         back.Click += (_, _) => browser.GoBack();
-        page.GetControl<Button>("Dashboard").Click += (_, _) => Navigate(browser, new Uri(address, "/"), "Dashboard");
-        page.GetControl<Button>("Connect").Click += (_, _) => Navigate(browser, address, "Connection");
-        browser.NavigationStarted += (_, e) => CheckNavigation(e, status);
+        page.GetControl<Button>("Connect").Click += (_, _) => browser.Navigate(address);
+        browser.NavigationStarted += (_, e) =>
+        {
+            setup.IsVisible = true;
+            CheckNavigation(e, status);
+        };
         browser.NavigationCompleted += (_, e) =>
         {
-            back.IsEnabled = browser.CanGoBack && !Viewing(browser);
+            var viewing = e.IsSuccess && Viewing(browser);
+            setup.IsVisible = !viewing;
+            back.IsEnabled = browser.CanGoBack && !viewing;
             if (!e.IsSuccess) status.Text = "Could not load the viewer. Check the relay and WebView2 runtime.";
         };
         browser.NewWindowRequested += (_, e) => OpenInCurrentProfile(e);
-        browser.ProcessTerminated += (_, _) => status.Text = "The viewer stopped. Close this tab and reconnect.";
+        browser.ProcessTerminated += (_, _) =>
+        {
+            setup.IsVisible = true;
+            status.Text = "The viewer stopped. Close this tab and reconnect.";
+        };
     }
 
     private void CheckNavigation(WebViewNavigationStartingEventArgs request, TextBlock status)
@@ -79,12 +89,6 @@ internal sealed class TrayViewer(Uri address, string dataDirectory, Action<strin
 
     private static bool Viewing(NativeWebView browser) =>
         string.Equals(browser.Source?.AbsolutePath, "/Viewer", StringComparison.OrdinalIgnoreCase);
-
-    private void Navigate(NativeWebView browser, Uri target, string title)
-    {
-        if (Viewing(browser)) show(title, CreatePage(target));
-        else browser.Navigate(target);
-    }
 
     private void OpenInCurrentProfile(WebViewNewWindowRequestedEventArgs args)
     {

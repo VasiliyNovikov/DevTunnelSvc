@@ -2,28 +2,38 @@ import { run } from '/vendor/ui/client.js';
 import { enableZoom, report } from '/viewer/shared.js';
 
 const tunnels = new Map([
-    ['atlas-web', [8080]], ['demo-api', [443, 8443]], ['lab-tools', [22, 3000]], ['sandbox', []]
+    ['atlas-web', { clients: '2', traffic: '4.13 KB', ports: [[8080, '4.13 KB']] }],
+    ['demo-api', { clients: '1', traffic: '10.83 MB', ports: [[443, '825 KB'], [8443, '10 MB']] }],
+    ['lab-tools', { clients: '3', traffic: '202.63 MB', ports: [[22, '202.63 MB'], [2222, '0 bytes'], [3000, '0 bytes']] }],
+    ['sandbox', { clients: '0', traffic: '0 bytes', ports: [], last: [[12345, '0 bytes']] }]
 ]);
 
 async function workspace() {
     let refresh;
     function render() {
-        const rows = [...tunnels].map(([name, ports]) => ({
-            name, status: ports.length ? 'Online' : 'Offline', online: !!ports.length,
-            canHost: false, canDelete: !ports.length,
-            details: ports.length ? `Published ports: ${ports.length}` : 'Reserved name',
-            ports: ports.map(number => ({
-                number, tunnel: name, label: `Open ${name}:${number}`,
-                enabled: true, showViewer: false, traffic: number === 22 ? 'SSH terminal' : 'Web preview'
-            }))
-        }));
+        const rows = [...tunnels].map(([name, { clients, traffic, ports, last }]) => {
+            const online = ports.length > 0;
+            return {
+                name, clients, traffic, status: online ? 'Online' : 'Offline', online,
+                canHost: false, canDelete: !online, expires: online ? '-' : '2027-03-15 14:30',
+                details: `TCP connections: ${clients}   /   ${traffic}`,
+                ports: (last ?? ports).map(([number, usage]) => ({
+                    number, tunnel: name, label: `${name}:${number}`,
+                    enabled: online, showViewer: false, traffic: usage
+                }))
+            };
+        });
         refresh(JSON.stringify(rows));
     }
     await run('catalog', {
         subscribe(update) { refresh = update; },
         request(action, name, number) {
             if (action === 'connect') {
-                window.open(`/connect?${new URLSearchParams({ name, port: number })}`, '_blank', 'popup,noopener');
+                const link = document.createElement('a');
+                link.href = `/connect?${new URLSearchParams({ name, port: number })}`;
+                link.target = '_blank';
+                link.rel = 'noopener';
+                link.click();
                 return;
             }
             if (action === 'create') {
@@ -31,14 +41,14 @@ async function workspace() {
                 if (!value) return;
                 if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(value) || tunnels.has(value))
                     return report('Enter a unique lowercase tunnel name.', true);
-                tunnels.set(value, []);
+                tunnels.set(value, { clients: '0', traffic: '0 bytes', ports: [] });
             }
-            if (action === 'delete' && tunnels.get(name)?.length === 0) tunnels.delete(name);
+            if (action === 'delete' && tunnels.get(name)?.ports.length === 0) tunnels.delete(name);
             render();
         }
     });
     render();
-    report('Synthetic catalog | Choose 22 for SSH or 8080 for Gecko');
+    report('Synthetic catalog | Choose a port to connect');
 }
 
 async function terminal() {

@@ -13,9 +13,11 @@ internal sealed record PortChoice(string Tunnel, int Number, string Label, bool 
 }
 
 internal sealed record TunnelRow(string Name, string Status, string Details, bool Online, bool CanHost, bool CanDelete, PortChoice[] Ports,
-    string? Clients = null, string? Expires = null)
+    string? Clients = null, string? Expires = null, string? Traffic = null)
 {
     public string HostLabel => $"Host a port on {Name}";
+    public string DeleteLabel => $"Delete tunnel {Name}";
+    public string State => !Online && Ports.Length > 0 ? $"{Status} - last known ports" : Status;
 }
 
 internal static class Ui
@@ -62,7 +64,7 @@ internal sealed class Workspace
         Root.Classes.Set("desktop", desktop);
         Root.SizeChanged += (_, e) =>
         {
-            Root.Classes.Set("table", desktop && e.NewSize.Width >= 700);
+            Root.Classes.Set("table", e.NewSize.Width >= 800);
             Root.Classes.Set("compact", e.NewSize.Width < 560);
         };
     }

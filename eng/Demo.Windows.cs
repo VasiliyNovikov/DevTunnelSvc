@@ -107,11 +107,18 @@ internal sealed class DemoCatalog(bool empty)
         new(false, Api, 443, 5443, "Connected"), new(false, Tools, 22, 8422, "Restoring")];
     // The desktop query pipe reads a snapshot independently of the serialized control pipe.
     private volatile TunnelSummary[] cloud = empty ? [] : [Tunnel(Web, 2, 8080), Tunnel(Api, 1, 443, 8443),
-        Tunnel(Tools, 0, 22, 3000), Tunnel("demo/sandbox", 0)];
+        Tunnel(Tools, 3, 22, 2222, 3000), Tunnel("demo/sandbox", 0) with { PortTraffic = new Dictionary<int, long> { [12345] = 0 } }];
 
-    private static TunnelSummary Tunnel(string name, ulong clients, params int[] ports) => ports.Length == 0
-        ? new(name, 0, 0, new DateTime(2027, 3, 15, 14, 30, 0, DateTimeKind.Utc), [])
-        : new(name, 1, clients, null, ports);
+    private static TunnelSummary Tunnel(string name, ulong clients, params int[] ports)
+    {
+        var counts = ports.ToDictionary(port => port, port => port switch
+        {
+            22 => 202_630_000L, 8080 => 4_130L, 443 => 825_000L, 8443 => 10_000_000L, _ => 0L
+        });
+        return ports.Length == 0
+            ? new(name, 0, 0, new DateTime(2027, 3, 15, 14, 30, 0, DateTimeKind.Utc), [], 0)
+            : new(name, 1, clients, null, ports, counts.Values.Sum(), counts);
+    }
 
     internal TunnelListing List() => new(cloud);
 
@@ -263,18 +270,35 @@ internal sealed class DemoViewer(string[] args)
 
     internal static async Task CheckSessionAsync(Window window, TabStrip tabs, NativeWebView web)
     {
+        Require(!window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Name == "Origin" && t.IsEffectivelyVisible),
+            "The live viewer has a second navigation row.");
+        await web.InvokeScript("document.body.dataset.live = 'yes'");
+        await CheckFullscreenAsync(window, web);
         var destroyed = false;
         web.AdapterDestroyed += (_, _) => destroyed = true;
-        await web.InvokeScript("document.body.dataset.live = 'yes'; document.querySelector('#licenses').click()");
+        await web.InvokeScript("document.querySelector('#licenses').click()");
         await CheckLinkedTabAsync(tabs, web, "Licenses");
-        Invoke(window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "Dashboard"));
-        await CheckLinkedTabAsync(tabs, web, "Dashboard");
         window.Close();
         Require(!window.IsVisible && !destroyed, "Hiding Manage ended the active viewer.");
         TrayWindowHost.Present(window);
         Require(await web.InvokeScript("document.body.dataset.live === 'yes'") == "true", "The viewer document was replaced.");
         Invoke(CloseButton(tabs));
         await WaitFor(() => destroyed && tabs.SelectedIndex == 0, "Closing the viewer did not release WebView2 and return to Tunnels.");
+    }
+
+    private static async Task CheckFullscreenAsync(Window window, NativeWebView web)
+    {
+        var previous = window.WindowState;
+        var display = (window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary!).Bounds;
+        var button = window.GetControl<Button>("Fullscreen");
+        Require(button.IsEffectivelyVisible && await web.InvokeScript("!document.querySelector('#fullscreen')") == "true",
+            "Only the native fullscreen button should be visible.");
+        Invoke(button);
+        await WaitFor(() => window.WindowState == WindowState.FullScreen && TrayFrame.Bounds(window).Contains(display),
+            "The host window did not cover the display.");
+        Require(button.IsEffectivelyVisible && AutomationProperties.GetName(button) == "Exit full screen", "No way to exit fullscreen.");
+        Invoke(button);
+        await WaitFor(() => window.WindowState == previous, "Leaving full screen did not restore the window state.");
     }
 
     private static async Task CheckLinkedTabAsync(TabStrip tabs, NativeWebView web, string title)
@@ -467,13 +491,23 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
     private ItemsControl Mappings => view.Mappings;
     private LocalMappingStatus MappingAt(int index) => ((MappingRow)Mappings.Items[index]!).Mapping;
 
-    internal async Task CheckMappingsAsync()
+    private async Task CheckCatalogAsync()
     {
         Require(Tabs is { ItemCount: 2, SelectedIndex: 0 } && !Elements(Tabs).OfType<Button>().Any(b => b.Name == "CloseTab"),
             "Tunnels and Servers must be fixed tabs.");
-        await WaitFor(() => HasLabel(DemoCatalog.Web, "This PC") && HasLabel("demo/demo-api", "Remote") && HasLabel("demo/sandbox", "Offline"),
+        await WaitFor(() => HasLabel(DemoCatalog.Web, "This PC") && HasLabel("demo/demo-api", "Remote") &&
+            HasLabel("demo/sandbox", "Offline - last known ports"),
             "Host ownership should distinguish a local host from a client and an offline allocation.");
+        Require(Elements(Cloud).OfType<TextBlock>().Any(t => t is { DataContext: PortChoice { Number: 22 }, IsEffectivelyVisible: true }
+            && t.Text?.EndsWith(" MB", StringComparison.Ordinal) == true), "Missing per-port desktop traffic.");
+        Require(!PortButton("demo/sandbox", 12345).IsEnabled && !PortButton("demo/sandbox", 12345, "View").IsVisible,
+            "A historical traffic counter offered an offline connection.");
         CheckIcon(DisconnectButton(0), "Disconnect Host demo/atlas-web:8080");
+    }
+
+    internal async Task CheckMappingsAsync()
+    {
+        await CheckCatalogAsync();
         var dialog = await OpenEditorAsync(PortButton(DemoCatalog.Web, 8080));
         var listener = Field<TextBox>(dialog, "LocalPort");
         Require(listener.Text == "8080", "A connection should default to the published port.");

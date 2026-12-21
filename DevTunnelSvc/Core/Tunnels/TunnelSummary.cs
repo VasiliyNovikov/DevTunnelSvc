@@ -3,7 +3,7 @@ using System.Globalization;
 namespace DevTunnelSvc.Tunnels;
 
 internal sealed record TunnelSummary(string Tunnel, ulong? HostConnections, ulong? ClientConnections,
-    DateTime? Expiration, IReadOnlyList<int> TunnelPorts)
+    DateTime? Expiration, IReadOnlyList<int> TunnelPorts, long? Bytes = null, IReadOnlyDictionary<int, long>? PortTraffic = null)
 {
     private static readonly string[] Header = ["TUNNEL", "HOSTS", "CLIENTS", "EXPIRES", "PORTS"];
 

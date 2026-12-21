@@ -57,11 +57,37 @@ internal sealed class TrayTables(Workspace workspace, ItemsControl mappings)
 
     private TunnelRow Row(TunnelSummary tunnel)
     {
-        var clients = tunnel.ClientConnections?.ToString(CultureInfo.CurrentCulture) ?? "-";
+        var clients = tunnel.ClientConnections is ulong count ? count.ToString(CultureInfo.CurrentCulture) : "-";
         var expires = tunnel.Expiration?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-        var info = expires is null ? $"Clients: {clients}" : $"Clients: {clients}   /   Expires {expires} UTC";
-        return new(tunnel.Tunnel, Owner(tunnel), info, Online: tunnel.HostConnections > 0, CanHost: Servers.Length > 0, CanDelete: false,
-            [.. tunnel.TunnelPorts.Order().Select(port => Choice(tunnel, port))], clients, expires ?? "-");
+        var traffic = tunnel.Bytes is long bytes ? FormatTraffic(bytes) : "-";
+        return new(tunnel.Tunnel, Owner(tunnel), Details(clients, traffic, expires), Online: tunnel.HostConnections > 0,
+            CanHost: Servers.Length > 0, CanDelete: false, Ports(tunnel), clients, expires, traffic);
+    }
+
+    private static string Details(string clients, string traffic, string? expires)
+    {
+        var info = $"TCP connections: {clients}   /   {traffic}";
+        return expires is null ? info : $"{info}   /   Expires {expires} UTC";
+    }
+
+    private PortChoice[] Ports(TunnelSummary tunnel)
+    {
+        // Offline counters describe history, not ports the service can connect to.
+        var ports = tunnel.HostConnections == 0 && tunnel.PortTraffic is { } history ? history.Keys : tunnel.TunnelPorts;
+        return [.. ports.Order().Select(port => Choice(tunnel, port))];
+    }
+
+    private static string FormatTraffic(long count)
+    {
+        decimal amount = count;
+        var unit = count == 1 ? "byte" : "bytes";
+        foreach (var next in new[] { "KB", "MB", "GB" })
+        {
+            if (amount < 1000) break;
+            amount /= 1000;
+            unit = next;
+        }
+        return $"{amount:#,0.##} {unit}";
     }
 
     private string Owner(TunnelSummary tunnel) => tunnel.HostConnections switch
@@ -73,8 +99,14 @@ internal sealed class TrayTables(Workspace workspace, ItemsControl mappings)
 
     private PortChoice Choice(TunnelSummary tunnel, int port)
     {
+        var traffic = PortTraffic(tunnel, port);
+        if (tunnel.HostConnections is not > 0)
+            return new(tunnel.Tunnel, port, $"Last known port {port} (offline)", Enabled: false, ShowViewer: false, Traffic: traffic);
         var mapped = listeners.TryGetValue((tunnel.Tunnel, port), out var listener);
         var label = mapped ? $"Already listening on localhost:{listener}" : $"Connect to {tunnel.Tunnel}:{port}";
-        return new(tunnel.Tunnel, port, label, Enabled: !mapped && tunnel.HostConnections > 0, ShowViewer: tunnel.HostConnections > 0);
+        return new(tunnel.Tunnel, port, label, Enabled: !mapped, ShowViewer: true, Traffic: traffic);
     }
+
+    private static string? PortTraffic(TunnelSummary tunnel, int port) =>
+        tunnel.PortTraffic?.TryGetValue(port, out var bytes) == true ? FormatTraffic(bytes) : null;
 }

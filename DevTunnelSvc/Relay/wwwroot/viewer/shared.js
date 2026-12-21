@@ -26,7 +26,9 @@ export function enableZoom(apply) {
 }
 
 const fullscreen = document.querySelector('#fullscreen');
-if (fullscreen) {
+// Embedded WebView2 does not own the top-level window. The desktop tab bar does.
+if (fullscreen && window.chrome?.webview) fullscreen.remove();
+else if (fullscreen) {
     document.addEventListener('fullscreenchange', () => {
         fullscreen.title = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
         fullscreen.setAttribute('aria-label', fullscreen.title);

@@ -130,23 +130,27 @@ public sealed partial class RelayTests
                     const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
                     const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
                     const ctx = document.createElement('canvas').getContext('2d');
-                    ctx.drawImage(image, 0, 0, image.width / devicePixelRatio, image.height / devicePixelRatio);
+                    ctx.canvas.width = image.width;
+                    ctx.canvas.height = image.height;
+                    ctx.drawImage(image, 0, 0);
                     image.close();
-                    // Sample heading, tunnel name and secondary text separately, away from icons and buttons.
+                    // Keep the original device pixels: downsampling blends smaller status glyphs into the background.
                     function hasInk(x, y, w, h) {
-                        const pixels = ctx.getImageData(x, y, w, h).data;
+                        const scale = devicePixelRatio;
+                        const pixels = ctx.getImageData(x * scale, y * scale, w * scale, h * scale).data;
                         let foreground = 0, background = 0;
                         for (let i = 0; i < pixels.length; i += 4) {
                             const value = (pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3;
                             if (dark ? value > 165 : value < 105) foreground++;
                             if (dark ? value < 70 : value > 215) background++;
                         }
-                        return foreground > 25 && background > w * h * .6;
+                        return foreground > 25 * scale * scale && background > w * h * scale * scale * .6;
                     }
-                    return hasInk(84, 12, 96, 50) && hasInk(36, 74, 84, 24) && hasInk(36, 100, 116, 20);
+                    return hasInk(84, 12, 96, 50) && hasInk(36, 99, 100, 20)
+                        && hasInk(36, 119, 175, 20) && hasInk(285, 106, 85, 24);
                 }
                 """, new { png, dark = scheme == ColorScheme.Dark }),
-            $"The {scheme} catalog did not render contrasting headings and row labels.");
+            $"The {scheme} catalog did not render contrasting headings, row labels and port traffic.");
     }
 
     private static async Task OpenPublishedPortAsync(IPage page)
@@ -154,7 +158,7 @@ public sealed partial class RelayTests
         await page.Locator("#view-toggle").ClickAsync();
         var view = page.FrameLocator("#workspace iframe").Locator("#app");
         var connection = await page.Context.RunAndWaitForPageAsync(() =>
-            view.ClickAsync(new() { Position = new() { X = 65, Y = 138 } }));
+            view.ClickAsync(new() { Position = new() { X = 255, Y = 121 } }));
         try
         {
             await Assertions.Expect(connection.Locator("#Port")).ToHaveValueAsync("8080");

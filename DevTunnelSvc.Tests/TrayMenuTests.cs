@@ -38,9 +38,14 @@ public sealed class TrayMenuTests
             var listing = client.Queries.ListTunnels(pipe.Token);
             await entered.Task.WaitAsync(pipe.Token);
             Assert.AreEqual("status", await pipe.SendAsync(new("status")));
-            pendingList.SetResult(new([new("lab/web", 1, 0, null, [443, 8080])], "Another relay is offline."));
+            var counts = new Dictionary<int, long> { [443] = 202_630_000, [8080] = 0 };
+            pendingList.SetResult(new([new("lab/web", 1, 0, null, [443, 8080], 202_634_130, counts)], "Another relay is offline."));
             var report = await listing;
-            Assert.IsTrue(report.Tunnels.Single().TunnelPorts.SequenceEqual([443, 8080]));
+            var tunnel = report.Tunnels.Single();
+            Assert.IsTrue(tunnel.TunnelPorts.SequenceEqual([443, 8080]));
+            Assert.AreEqual(202_634_130, tunnel.Bytes);
+            Assert.AreEqual(202_630_000, tunnel.PortTraffic![443]);
+            Assert.AreEqual(0, tunnel.PortTraffic[8080]);
             Assert.AreEqual("Another relay is offline.", report.Error);
             await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Control.SendAsync(new("shutdown"), pipe.Name + "-desktop", pipe.Token));
             Assert.IsFalse(serving.IsCompleted);

@@ -196,9 +196,9 @@ The dashboard stays signed in for seven days from sign-in, including across brow
 
 #### Connect from the dashboard
 
-The dashboard and Windows **Manage** share the same Avalonia XAML tunnel list. Choose **Text view & CLI commands** for accessible HTML links, machine setup and copyable commands, including when WebAssembly is unavailable.
+The dashboard and Windows **Manage** share a tunnel list with traffic beside each port, a tunnel total and the current client count. Last-known ports stay visible while offline but cannot be opened. Choose **Text view & CLI commands** on the dashboard for accessible HTML links, machine setup and copyable commands, including when WebAssembly is unavailable.
 
-If the operator [enables browser access](#enable-browser-access), click a published port. The connection opens in a separate browser window (or tab, depending on your browser settings), leaving the dashboard open. **Open with** suggests SSH for ports ending in `22` (like `2222`), HTTPS for ports ending in `443` (like `8443`), and HTTP for all others, including `80` and `8080`. You can change the protocol before connecting. These are **tunnel ports**, not necessarily the application's local ports. Only the host needs DevTunnelSvc installed.
+If the operator [enables browser access](#enable-browser-access), click a published port to open the connection form in a new tab. **Open with** suggests SSH for ports ending in `22` (like `2222`), HTTPS for ports ending in `443` (like `8443`), and HTTP for all others, including `80` and `8080`. You can change the protocol before connecting. These are **tunnel ports**, not necessarily the application's local ports. Only the host needs DevTunnelSvc installed.
 
 In either viewer, use **-** and **+** to zoom out or in. Click the percentage to reset to 100% without reconnecting.
 
@@ -361,7 +361,8 @@ For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` pr
 - Use **+** beside the published ports to host a **Port**, a fixed **App** or an **SSH** server. The local port defaults to the tunnel port. For an app, enter a full executable path or a name on `PATH`. Its working folder defaults to the executable's folder. [App](#forward-an-interactive-cli-app-over-ssh) and [SSH](#host-an-ssh-server-for-remote-commands) require the per-user service. Check `authorized_keys` first: SSH grants full shell and file access. Verify the fingerprint with `devtunnelsvc status`.
 - **Tunnels** shows who is hosting each tunnel: **This PC**, **Remote** or **Offline**. Click the port number, keep or change the **Local listen port** and choose **Connect**. Already mapped ports are disabled.
 - Choose the **open viewer icon** beside a live port for an SSH terminal or Gecko web preview, even if a listener already exists. Each click opens the selected relay's [browser connection flow](#connect-from-the-dashboard) in a new WebView2 tab, not a new local mapping. The operator must enable the viewer.
-- Check the displayed origin and sign in separately. Each relay has its own WebView2 profile for your Windows account. The dashboard sign-in lasts up to seven days across restarts, independent of CLI `logout`. Use the **Dashboard** (home) icon and **Sign out** to end it. **Open connection** (link) returns to the selected port, for example after setting up an SSH key.
+- Check the displayed origin and sign in separately. Each relay has its own WebView2 profile for your Windows account. The dashboard sign-in lasts up to seven days across restarts, independent of CLI `logout`. On the connection form, choose **My tunnels** then **Sign out** to end it. **Open connection** (link) returns to the selected port, for example after setting up an SSH key.
+- The setup row disappears when a session starts. Use **Full screen** at the right of the tab strip to expand the desktop window, and the same button to restore it.
 - The **×** on a local row disconnects and forgets just that mapping, even if the relay list is unavailable. The **×** on a viewer tab ends only that session. With viewer tabs open, closing **Manage** hides it to the tray without disconnecting them. Double-click the tray icon to return. **Exit** closes all viewer tabs.
 
 **About** shows the version. **Exit** stops the default sign-in service; in [Windows Service mode](#optional-windows-service), it closes only the tray.
@@ -377,7 +378,7 @@ dotnet eng\relay-assets.cs --terminal --preview
 dotnet eng\demo-browser.cs --windows
 ```
 
-Open the printed loopback URL. Choose `22` for the simulated shell (`help`, `size`, `status`, `clear`) or `8080` for an interactive local page rendered by Gecko. On Windows use the adjacent open-in-new-window icons. No GitHub login, keys, real shell or tunnel is used. Exit the demo tray to stop both. Omit `--windows` to run the browser demo alone, or add `--capture artifacts\showcase` to save screenshots and exit.
+Open the printed loopback URL. Choose a port (the adjacent viewer icon on Windows), review **Open with**, then choose **Connect**. Try `22` or `2222` with username `demo` for the simulated shell (`help`, `size`, `status`, `clear`), or `8080` for an interactive local page rendered by Gecko. **SSH keys** manages temporary sample labels only. No GitHub login, real keys, shell or tunnel is used. Exit the demo tray to stop both. Omit `--windows` to run the browser demo alone, or add `--capture artifacts\showcase` to save screenshots and exit.
 
 ### Updates
 

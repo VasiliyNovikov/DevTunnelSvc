@@ -401,6 +401,10 @@ public sealed partial class RelayTests
             await VerifyAsync(app, local, ct);
             await WaitForConnectionsAsync(relay);
             Assert.AreEqual(6L, relay.Registry.List(42).Single().Bytes);
+            var live = (await machine.ListAsync(ct)).Single();
+            Assert.AreEqual(6L, live.Bytes);
+            Assert.AreEqual(6L, live.PortTraffic![80]);
+            Assert.AreEqual(0L, live.PortTraffic[8080]);
         }
         await relay.WaitForUnhostedAsync();
         await relay.RestartAsync();
@@ -412,6 +416,11 @@ public sealed partial class RelayTests
         var last = offline.GetProperty("portTraffic").EnumerateArray().Single();
         Assert.AreEqual(8080, last.GetProperty("port").GetInt32());
         Assert.AreEqual(0L, last.GetProperty("bytes").GetInt64());
+        var desktop = (await machine.ListAsync(ct)).Single();
+        Assert.IsEmpty(desktop.TunnelPorts);
+        Assert.AreEqual(6L, desktop.Bytes);
+        Assert.AreEqual(0L, desktop.PortTraffic![8080]);
+        Assert.IsFalse(desktop.PortTraffic.ContainsKey(80));
         Assert.ThrowsExactly<RelayError>(() => relay.Registry.Capture(42, "web", 8080));
         await using var resumed = await machine.OpenAsync(Host(app, 80), ct);
         var next = Client(relay, 80);

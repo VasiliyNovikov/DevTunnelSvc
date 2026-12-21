@@ -11,20 +11,26 @@
         </Style>
     </Window.Styles>
     <Grid RowDefinitions="Auto,*,Auto">
-        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="12,4,12,0">
-            <TabStrip Name="Tabs" SelectedIndex="0" AutoScrollToSelectedItem="True">
-                <TabStripItem Name="Tunnels" Content="Tunnels">
-                    <TabStripItem.Icon>
-                        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE753;" FontSize="16" />
-                    </TabStripItem.Icon>
-                </TabStripItem>
-                <TabStripItem Name="Servers" Content="Servers">
-                    <TabStripItem.Icon>
-                        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE839;" FontSize="16" />
-                    </TabStripItem.Icon>
-                </TabStripItem>
-            </TabStrip>
-        </ScrollViewer>
+        <Grid ColumnDefinitions="*,Auto" Margin="12,4,12,0">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <TabStrip Name="Tabs" SelectedIndex="0" AutoScrollToSelectedItem="True">
+                    <TabStripItem Name="Tunnels" Content="Tunnels">
+                        <TabStripItem.Icon>
+                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE753;" FontSize="16" />
+                        </TabStripItem.Icon>
+                    </TabStripItem>
+                    <TabStripItem Name="Servers" Content="Servers">
+                        <TabStripItem.Icon>
+                            <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE839;" FontSize="16" />
+                        </TabStripItem.Icon>
+                    </TabStripItem>
+                </TabStrip>
+            </ScrollViewer>
+            <Button Grid.Column="1" Classes="icon" Name="Fullscreen" IsVisible="{Binding #ViewerPages.IsVisible}"
+                    AutomationProperties.Name="Full screen" ToolTip.Tip="Full screen">
+                <TextBlock Name="FullscreenIcon" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE740;" FontSize="16" />
+            </Button>
+        </Grid>
         <Grid Grid.Row="1" Name="Panels" RowDefinitions="*,18,*" Margin="16,8,16,0" IsVisible="{Binding #Tunnels.IsSelected}">
             <ContentControl Name="Catalog" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
             <GridSplitter Grid.Row="1" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" KeyboardIncrement="20"

@@ -21,7 +21,7 @@
             <span>@User.Identity.Name</span>
             @if (Model.Sites.Terminal is not null)
             {
-                <a href="/keys">SSH keys</a>
+                <a class="key-link" href="/keys">SSH keys</a>
             }
             <button>Sign out</button>
         </form>
