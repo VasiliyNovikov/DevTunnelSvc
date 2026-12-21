@@ -1,0 +1,24 @@
+<ScrollViewer xmlns="https://github.com/avaloniaui" VerticalScrollBarVisibility="Auto">
+    <Border Classes="card" MaxWidth="480" Margin="16,44,16,16" Padding="22"
+            VerticalAlignment="Top">
+        <StackPanel Spacing="12">
+            <TextBlock Name="Title" Classes="heading" TextWrapping="Wrap" Margin="0,0,0,8" />
+            <TextBlock Text="Open with" />
+            <ComboBox Name="Protocol" AutomationProperties.Name="Open with" HorizontalAlignment="Stretch" />
+            <StackPanel Name="Web" Spacing="10">
+                <TextBlock Text="Application hostname" />
+                <TextBox Name="Address" AutomationProperties.Name="Application hostname" MaxLength="253" />
+                <TextBlock Name="AddressHint" Classes="secondary" TextWrapping="Wrap"
+                           Text="Only this tunnel port is reachable. Use the certificate hostname for HTTPS. HTTP traffic is visible to the relay." />
+            </StackPanel>
+            <StackPanel Name="Ssh" Spacing="10">
+                <TextBlock Text="SSH username" />
+                <TextBox Name="Username" AutomationProperties.Name="SSH username" MaxLength="128" />
+                <TextBlock Text="SSH key" />
+                <ComboBox Name="Key" AutomationProperties.Name="SSH key" HorizontalAlignment="Stretch" />
+                <Button Name="ManageKeys" Content="Manage SSH keys" HorizontalAlignment="Left" />
+            </StackPanel>
+            <Button Name="Connect" Content="Connect" Classes="accent" HorizontalAlignment="Stretch" Margin="0,6,0,0" />
+        </StackPanel>
+    </Border>
+</ScrollViewer>

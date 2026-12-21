@@ -1,10 +1,7 @@
 using System.Diagnostics;
 using System.Net.WebSockets;
-using System.Runtime.InteropServices.JavaScript;
-using System.Runtime.Versioning;
 using System.Security.Claims;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using DevTunnelSvc.Protocol;
@@ -14,63 +11,51 @@ using Microsoft.DevTunnels.Ssh.Events;
 using Microsoft.DevTunnels.Ssh.IO;
 using Microsoft.DevTunnels.Ssh.Messages;
 
-[assembly: SupportedOSPlatform("browser")]
+namespace DevTunnelSvc.SshViewer;
 
-namespace DevTunnelSvc.BrowserSsh;
-
-internal static partial class Terminal
+internal interface IViewerTerminal
 {
-    [JSImport("verify", "terminal")]
-    internal static partial bool Verify(string expected, string actual);
+    int Rows { get; }
+    int Columns { get; }
+    void Ready(Action<byte[]> send, Action<int, int> resize);
+    void Write(byte[] bytes);
+    void Failed(string message);
+    Task<bool> TrustAsync(string fingerprint, CancellationToken ct);
+}
 
-    [JSImport("failed", "terminal")]
-    internal static partial void Failed(string message);
-
-    [JSImport("write", "terminal")]
-    private static partial void Write(byte[] bytes);
-
-    [JSImport("rows", "terminal")]
-    private static partial int Rows();
-
-    [JSImport("cols", "terminal")]
-    private static partial int Columns();
-
-    [JSImport("ready", "terminal")]
-    private static partial void Ready(
-        [JSMarshalAs<JSType.Function<JSType.String>>] Action<string> write,
-        [JSMarshalAs<JSType.Function<JSType.Number, JSType.Number>>] Action<int, int> resize);
-
-    internal static async Task ShellAsync(SshChannel channel, CancellationTokenSource lifetime)
+internal sealed class ViewerShell(IViewerTerminal terminal)
+{
+    internal async Task ShellAsync(SshChannel channel, CancellationTokenSource lifetime)
     {
         var ct = lifetime.Token;
         var input = Channel.CreateBounded<Func<Task>>(64);
         channel.Closed += (_, close) => input.Writer.TryComplete(close.Exception);
         channel.DataReceived += (_, data) =>
         {
-            Write(data.ToArray());
+            terminal.Write(data.ToArray());
             channel.AdjustWindow((uint)data.Count);
         };
-        var terminal = new TerminalRequestMessage
+        var pty = new TerminalRequestMessage
         {
             Term = "xterm-256color",
-            Rows = (uint)Rows(),
-            Columns = (uint)Columns(),
+            Rows = (uint)terminal.Rows,
+            Columns = (uint)terminal.Columns,
             WantReply = true
         };
-        if (!await channel.RequestAsync(terminal, ct) ||
+        if (!await channel.RequestAsync(pty, ct) ||
             !await channel.RequestAsync(new ChannelRequestMessage { RequestType = ChannelRequestTypes.Shell, WantReply = true }, ct))
         {
-            Failed("The SSH server refused an interactive shell.");
+            terminal.Failed("The SSH server refused an interactive shell.");
             return;
         }
         lifetime.CancelAfter(Timeout.InfiniteTimeSpan);
         void Enqueue(Func<Task> request)
         {
             if (input.Writer.TryWrite(request)) return;
-            Failed("Terminal input buffer full.");
+            terminal.Failed("Terminal input buffer full.");
             lifetime.Cancel();
         }
-        Ready(text => Enqueue(() => channel.SendAsync(Encoding.UTF8.GetBytes(text), ct)),
+        terminal.Ready(bytes => Enqueue(() => channel.SendAsync(bytes, ct)),
             (rows, columns) => Enqueue(() => channel.RequestAsync(new Resize(rows, columns) { RequestType = "window-change" }, ct)));
         await foreach (var request in input.Reader.ReadAllAsync(ct)) await request();
     }
@@ -88,7 +73,7 @@ internal static partial class Terminal
     }
 }
 
-internal sealed partial class BrowserSession() : SshClientSession(BrowserAlgorithms.Create(), new TraceSource("BrowserSsh", SourceLevels.Off))
+internal sealed class ViewerSession(IViewerTerminal terminal) : SshClientSession(ViewerAlgorithms.Create(), new TraceSource("ViewerSsh", SourceLevels.Off))
 {
     private readonly TaskCompletionSource authenticationReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -99,45 +84,46 @@ internal sealed partial class BrowserSession() : SshClientSession(BrowserAlgorit
         if (message is ServiceAcceptMessage { ServiceName: "ssh-userauth" }) authenticationReady.TrySetResult();
     }
 
-    [JSExport]
-    internal static async Task RunAsync(string socket)
+    internal static async Task RunAsync(ClientWebSocket socket, IViewerTerminal terminal, CancellationToken ct)
     {
-        try { await ConnectAsync(new Uri(socket)); }
-        catch (SshConnectionException ex) { Terminal.Failed($"SSH connection failed ({ex.DisconnectReason})."); }
+        try { await ConnectAsync(socket, terminal, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { /* The viewer was closed. */ }
+        catch (SshConnectionException ex) { terminal.Failed($"SSH connection failed ({ex.DisconnectReason})."); }
         catch (Exception ex) when (ex is CryptographicException or JsonException or InvalidDataException)
         {
-            Terminal.Failed("The SSH login could not be verified.");
+            terminal.Failed("The SSH login could not be verified.");
         }
         catch (Exception ex) when (ex is WebSocketException or IOException or OperationCanceledException)
         {
-            Terminal.Failed("SSH connection ended. Reconnect from the dashboard.");
+            terminal.Failed("SSH connection ended. Reconnect from the dashboard.");
         }
     }
 
-    private static async Task ConnectAsync(Uri url)
+    private static async Task ConnectAsync(ClientWebSocket socket, IViewerTerminal terminal, CancellationToken cancellation)
     {
-        using var lifetime = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        lifetime.CancelAfter(TimeSpan.FromMinutes(2));
         var ct = lifetime.Token;
-        using var stream = new RelayStream();
-        var greeting = await stream.ConnectAsync(url, ct);
-        using var session = new BrowserSession();
+        using var stream = new RelayStream(socket);
+        var greeting = await stream.ReadGreetingAsync(ct);
+        using var session = new ViewerSession(terminal);
         session.Closed += (_, _) => lifetime.Cancel();
         await session.ConnectAsync(stream, ct);
-        var host = await VerifyHostAsync(session, greeting.Fingerprint, ct);
+        var host = await session.VerifyHostAsync(greeting.Fingerprint, ct);
         if (!await session.SignInAsync(stream, greeting, host, ct))
         {
-            Terminal.Failed("SSH sign-in failed. Check the username and authorized public key.");
+            terminal.Failed("SSH sign-in failed. Check the username and authorized public key.");
             return;
         }
         try
         {
             using var channel = await session.OpenChannelAsync(SshChannel.SessionChannelType, ct);
-            await Terminal.ShellAsync(channel, lifetime);
+            await new ViewerShell(terminal).ShellAsync(channel, lifetime);
         }
-        catch (SshChannelException) { Terminal.Failed("The SSH server refused a terminal session."); }
+        catch (SshChannelException) { terminal.Failed("The SSH server refused a terminal session."); }
     }
 
-    private static async Task<string> VerifyHostAsync(SshClientSession session, string expected, CancellationToken ct)
+    private async Task<string> VerifyHostAsync(string expected, CancellationToken ct)
     {
         string? trusted = null;
         void CheckHost(object? sender, SshAuthenticatingEventArgs e)
@@ -145,17 +131,33 @@ internal sealed partial class BrowserSession() : SshClientSession(BrowserAlgorit
             if (e.AuthenticationType != SshAuthenticationType.ServerPublicKey || e.PublicKey is null) return;
             var digest = SHA256.HashData(e.PublicKey.GetPublicKeyBytes().Span);
             var fingerprint = "SHA256:" + Convert.ToBase64String(digest).TrimEnd('=');
-            if (!Terminal.Verify(expected, fingerprint)) return;
-            trusted = fingerprint;
-            e.AuthenticationTask = Task.FromResult<ClaimsPrincipal?>(new ClaimsPrincipal());
+            e.AuthenticationTask = ApproveAsync(fingerprint);
         }
-        session.Authenticating += CheckHost;
+        async Task<ClaimsPrincipal?> ApproveAsync(string fingerprint)
+        {
+            if (expected != fingerprint)
+            {
+                if (expected.Length != 0)
+                {
+                    terminal.Failed("SSH host key changed. Check the fingerprint with the administrator.");
+                    return null;
+                }
+                if (!await terminal.TrustAsync(fingerprint, ct))
+                {
+                    terminal.Failed("Host not trusted.");
+                    return null;
+                }
+            }
+            trusted = fingerprint;
+            return new ClaimsPrincipal();
+        }
+        Authenticating += CheckHost;
         try
         {
-            if (!await session.AuthenticateServerAsync(ct) || trusted is null) throw new CryptographicException("SSH host not verified.");
+            if (!await AuthenticateServerAsync(ct) || trusted is null) throw new CryptographicException("SSH host not verified.");
             return trusted;
         }
-        finally { session.Authenticating -= CheckHost; }
+        finally { Authenticating -= CheckHost; }
     }
 
     private async Task<bool> SignInAsync(RelayStream stream, SshGreeting greeting, string host, CancellationToken ct)
@@ -172,17 +174,17 @@ internal sealed partial class BrowserSession() : SshClientSession(BrowserAlgorit
     private async Task<IKeyPair?> SignLoginAsync(RelayStream stream, VaultRsa.Key key, string host, CancellationToken ct)
     {
         await authenticationReady.Task.WaitAsync(ct);
-        var algorithm = BrowserAlgorithms.SelectLoginAlgorithm(this);
+        var algorithm = ViewerAlgorithms.SelectLoginAlgorithm(this);
         if (algorithm is null)
         {
-            Terminal.Failed("The SSH server does not support RSA SHA-2 login signatures.");
+            terminal.Failed("The SSH server does not support RSA SHA-2 login signatures.");
             return null;
         }
         var id = SessionId ?? throw new CryptographicException("Missing SSH session ID.");
         var reply = await stream.SignAsync(new(id, host, algorithm.Name), ct);
         if (reply is not { Error: null, Signature: { } signature })
         {
-            Terminal.Failed(reply.Error ?? "Missing SSH login signature.");
+            terminal.Failed(reply.Error ?? "Missing SSH login signature.");
             return null;
         }
         key.LoginSignature = signature;

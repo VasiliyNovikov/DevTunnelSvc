@@ -1,4 +1,4 @@
-import { enableZoom, report, socketUrl } from './shared.js';
+import { bind, enableZoom, report, socketUrl, tools } from './shared.js';
 
 async function run() {
     report('Loading terminal...');
@@ -7,15 +7,13 @@ async function run() {
     ]);
     const screen = await createScreen();
     window.addEventListener('pagehide', () => screen.dispose(), { once: true });
-    const copy = document.querySelector('#copy');
-    const paste = document.querySelector('#paste');
-    copy.addEventListener('click', async () => {
+    bind('Copy', async () => {
         const text = screen.selection();
         if (!text) return report('Select text to copy.');
         try { await navigator.clipboard.writeText(text); report('Copied.'); }
         catch { report('Clipboard unavailable.', true); }
     });
-    paste.addEventListener('click', async () => {
+    bind('Paste', async () => {
         try { screen.paste(await navigator.clipboard.readText()); }
         catch { report('Use the keyboard to paste.', true); }
     });
@@ -27,15 +25,13 @@ async function run() {
     globalThis.relayTerminal = screen;
     try {
         const connect = await client.run('terminal', {
-            verify(expected, actual) {
-                if (expected === actual) return true;
-                if (expected) failure('SSH host key changed. Check the fingerprint with the administrator.');
-                else if (confirm(`First connection. Verify the SSH host fingerprint with the administrator:\n\n${actual}\n\nTrust this host?`))
-                    return true;
-                else failure('Host not trusted.');
-                return false;
-            },
+            tools,
             failed: failure,
+            trustPrompt(fingerprint) {
+                const app = document.querySelector('#app');
+                if (fingerprint) app.setAttribute('aria-label', `Trust this SSH host? ${fingerprint}`);
+                else app.removeAttribute('aria-label');
+            },
             ready(write, resize) { screen.ready(write, resize); report('Connected'); },
             write: screen.write,
             attach: screen.attach,
@@ -51,7 +47,6 @@ async function run() {
     } finally {
         screen.detach();
         delete globalThis.relayTerminal;
-        paste.disabled = true;
     }
 }
 

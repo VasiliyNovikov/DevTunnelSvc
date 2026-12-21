@@ -6,12 +6,58 @@ using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 using DevTunnelSvc.Views;
+using Ghostty.Vt;
 
 namespace DevTunnelSvc.Tests;
 
 [TestClass]
 public sealed class WindowsUiTests
 {
+    [TestMethod]
+    public void NativeGhosttyDrawsStyledCellsAndSelectsTextAcrossWideGlyphs()
+    {
+        using var vt = new Terminal(20, 3);
+        using var state = new RenderState();
+        var frame = new GhosttyFrame();
+        vt.VTWrite("\u001b[?25l\u001b[1;38;2;73;161;197mABC\u001b[0m\u6f22!\r\nsecond"u8);
+        state.Update(vt);
+        var runs = frame.Read(state, 20, anchor: 25, caret: 1);
+        var first = runs.First();
+        Assert.AreEqual(0x49a1c5, first.Ink);
+        Assert.IsTrue(first.Style.HasFlag(TerminalStyle.Bold));
+        var wide = runs.Single(r => r.Text == "\u6f22");
+        Assert.AreEqual(2, wide.Cells);
+        Assert.AreEqual(3, wide.X);
+        Assert.AreNotEqual(first.Paper, wide.Paper);
+        Assert.AreEqual($"BC\u6f22!{Environment.NewLine}second", frame.Selection());
+        vt.VTWrite("\u001b[2J\u001b[Hnew"u8);
+        state.Update(vt);
+        var next = frame.Read(state, 20, anchor: -1, caret: -1);
+        Assert.IsEmpty(frame.Selection());
+        Assert.StartsWith("new", string.Concat(next.Select(run => run.Text)));
+        Assert.AreEqual("\u6f22", wide.Text);
+    }
+
+    [TestMethod]
+    public void NativeGhosttySendsUtf8AndRespectsRemoteKeyboardAndPasteModes()
+    {
+        using var vt = new Terminal(24, 4);
+        using var input = new GhosttyInput(vt);
+        var sent = new List<byte>();
+        input.Ready(sent.AddRange, (_, _) => Assert.Fail("Unexpected resize."));
+        void Up() => Assert.IsTrue(input.KeyDown(new() { PhysicalKey = Avalonia.Input.PhysicalKey.ArrowUp }));
+        input.Text("\u6f22");
+        Up();
+        Assert.IsTrue(input.KeyDown(new() { PhysicalKey = Avalonia.Input.PhysicalKey.Enter }));
+        Assert.IsTrue(input.KeyDown(new() { PhysicalKey = Avalonia.Input.PhysicalKey.C, KeyModifiers = Avalonia.Input.KeyModifiers.Control }));
+        vt.VTWrite("\u001b[?1h\u001b[?2004h"u8);
+        Up();
+        input.PasteText("hello");
+        input.Disconnect();
+        input.Text("should not be sent");
+        Assert.AreEqual("\u6f22\u001b[A\r\u0003\u001bOA\u001b[200~hello\u001b[201~", System.Text.Encoding.UTF8.GetString([.. sent]));
+    }
+
     [TestMethod]
     public void CleanupWaitsForThePrivateWindowsImageToBeReleased()
     {

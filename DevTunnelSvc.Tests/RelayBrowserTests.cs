@@ -1,18 +1,16 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Authentication;
 using System.Text;
-using DevTunnelSvc.Apps;
 using DevTunnelSvc.Relay;
-using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Playwright;
+using static BrowserFixture;
 
 namespace DevTunnelSvc.Tests;
 
@@ -37,7 +35,9 @@ public sealed partial class RelayTests
         page.RequestFailed += (_, request) => diagnostics.Enqueue(request.Failure ?? "Request failed.");
         page.Response += (_, response) => { if (!response.Ok) diagnostics.Enqueue($"{response.Status} {new Uri(response.Url).AbsolutePath}"); };
         page.Console += (_, line) => { if (line.Type == "error") diagnostics.Enqueue(line.Text); };
+        await WatchCatalogAsync(page);
         await page.GotoAsync(relay.Origin.AbsoluteUri);
+        await WaitForPortalAsync(page, "dashboard");
         try { await test(page); }
         catch
         {
@@ -65,36 +65,32 @@ public sealed partial class RelayTests
         {
             await CheckWorkspaceAsync(page);
             string[] expected = ["0 bytes", "1 byte", "999 bytes", "1 KB", "1 MB", "9.86 MB", "1 GB"];
-            await Assertions.Expect(page.Locator(".traffic")).ToHaveTextAsync(expected);
-            await Assertions.Expect(page.Locator(".port-traffic")).ToHaveTextAsync(expected);
-            var card = page.Locator("article").First;
-            await Assertions.Expect(card.Locator(".port-label")).ToHaveTextAsync("Last known ports");
-            await Assertions.Expect(page.Locator(".ports a")).ToHaveCountAsync(0);
+            CollectionAssert.AreEqual(expected, await page.EvaluateAsync<string[]>("catalog.rows.map(r => r.traffic)"));
+            CollectionAssert.AreEqual(expected, await page.EvaluateAsync<string[]>("catalog.rows.flatMap(r => r.ports.map(p => p.traffic))"));
+            Assert.IsTrue(await page.EvaluateAsync<bool>("catalog.rows.every(r => !r.online && r.ports.every(p => !p.enabled))"));
             var host = relay.Registry.Claim(session, "web-0");
             try
             {
                 relay.Registry.Publish(session, host.Id, 8080);
-                var link = card.Locator(".ports a");
-                await Assertions.Expect(link).ToHaveTextAsync("8080", new() { Timeout = 15000 });
-                await Assertions.Expect(card.Locator(".commands code"))
-                    .ToHaveTextAsync(["devtunnelsvc host azure/web-0:8080", "devtunnelsvc connect azure/web-0:8080"]);
+                await page.WaitForFunctionAsync("() => catalog.rows[0].ports[0].enabled");
+                string[] commands = ["devtunnelsvc host azure/web-0:8080", "devtunnelsvc connect azure/web-0:8080"];
+                CollectionAssert.AreEqual(commands, await page.EvaluateAsync<string[]>("catalog.commands.filter(c => c.includes('azure/web-0:'))"));
                 await OpenPublishedPortAsync(page);
                 var pair = relay.Registry.Begin(42, "web-0", 8080);
                 pair.CountToClient(2000);
                 relay.Registry.End(pair);
-                await Assertions.Expect(card.Locator(".port-traffic")).ToHaveTextAsync("2 KB", new() { Timeout = 15000 });
+                await page.WaitForFunctionAsync("() => catalog.rows[0].ports[0].traffic === '2 KB'");
             }
             finally { relay.Registry.Release(host); }
-            await Assertions.Expect(card.Locator(".ports a")).ToHaveCountAsync(0, new() { Timeout = 15000 });
-            await Assertions.Expect(card.Locator(".ports")).ToContainTextAsync("8080");
-            await Assertions.Expect(card.Locator(".commands")).Not.ToContainTextAsync("devtunnelsvc connect");
+            await page.WaitForFunctionAsync("() => !catalog.rows[0].ports[0].enabled");
+            Assert.AreEqual(8080, await page.EvaluateAsync<int>("catalog.rows[0].ports[0].number"));
+            Assert.IsFalse(await page.EvaluateAsync<bool>("catalog.commands.some(c => c.startsWith('devtunnelsvc connect '))"));
         }, displayScale: 2);
     });
 
     private static async Task CheckWorkspaceAsync(IPage page)
     {
-        var frame = page.FrameLocator("#workspace iframe");
-        var canvas = frame.Locator("#app canvas");
+        var canvas = Portal(page).Locator("canvas");
         await Assertions.Expect(canvas).ToBeVisibleAsync(new() { Timeout = 45000 });
         Assert.IsTrue(await canvas.EvaluateAsync<bool>("c => c.width === c.clientWidth * devicePixelRatio"));
         Assert.IsTrue(await canvas.EvaluateAsync<bool>("() => self.origin === 'null'"));
@@ -104,11 +100,11 @@ public sealed partial class RelayTests
         // The canvas has no HTML buttons. Click the center of the right-aligned Create action.
         var bounds = await canvas.BoundingBoxAsync();
         Assert.IsNotNull(bounds);
-        await frame.Locator("#app").ClickAsync(new() { Position = new() { X = bounds.Width - 96, Y = 45 } });
-        await Assertions.Expect(page.Locator("#create")).ToBeVisibleAsync();
+        await ClickAsync(Portal(page), bounds.Width - 96, 131);
+        await Assertions.Expect(Portal(page).Locator("input:focus,textarea:focus")).ToHaveCountAsync(1);
         await page.Keyboard.PressAsync("Escape");
-        await page.GetByRole(AriaRole.Button, new() { Name = "Text view & CLI commands" }).ClickAsync();
-        await Assertions.Expect(page.Locator("#text-view")).ToBeVisibleAsync();
+        await Assertions.Expect(Portal(page).Locator("input:focus,textarea:focus")).ToHaveCountAsync(0);
+        await Assertions.Expect(page.Locator("button,form:visible")).ToHaveCountAsync(0);
     }
 
     private static async Task WaitForPixelsAsync(ILocator canvas, Func<string, Task<bool>> check, string failure)
@@ -146,8 +142,8 @@ public sealed partial class RelayTests
                         }
                         return foreground > 25 * scale * scale && background > w * h * scale * scale * .6;
                     }
-                    return hasInk(84, 12, 96, 50) && hasInk(36, 99, 100, 20)
-                        && hasInk(36, 119, 175, 20) && hasInk(285, 106, 85, 24);
+                    return hasInk(84, 110, 120, 40) && hasInk(36, 186, 100, 20)
+                        && hasInk(36, 206, 175, 20) && hasInk(285, 193, 85, 24);
                 }
                 """, new { png, dark = scheme == ColorScheme.Dark }),
             $"The {scheme} catalog did not render contrasting headings, row labels and port traffic.");
@@ -155,18 +151,18 @@ public sealed partial class RelayTests
 
     private static async Task OpenPublishedPortAsync(IPage page)
     {
-        await page.Locator("#view-toggle").ClickAsync();
-        var view = page.FrameLocator("#workspace iframe").Locator("#app");
-        var connection = await page.Context.RunAndWaitForPageAsync(() =>
-            view.ClickAsync(new() { Position = new() { X = 255, Y = 121 } }));
+        await PaintAsync(Portal(page));
+        var connection = await OpenPortAsync(page, 204);
         try
         {
-            await Assertions.Expect(connection.Locator("#Port")).ToHaveValueAsync("8080");
-            await Assertions.Expect(connection.Locator("#Name")).ToHaveValueAsync("web-0");
+            await WaitForPortalAsync(connection, "connect");
+            var form = Screen(await connection.ContentAsync());
+            Assert.AreEqual(8080, form.Port);
+            Assert.AreEqual("web-0", form.Name);
             Assert.IsTrue(await connection.EvaluateAsync<bool>("window.opener === null"));
+            await Assertions.Expect(Portal(page).Locator("canvas")).ToBeVisibleAsync();
         }
         finally { await connection.CloseAsync(); }
-        await page.Locator("#view-toggle").ClickAsync();
     }
 
     [TestMethod]
@@ -196,7 +192,7 @@ public sealed partial class RelayTests
         {
             await SelectViewerAsync(page, relay.Origin, 5173, "http");
             await OpenViewerAsync(page, relay.Origin);
-            await Task.WhenAny(connected.Task, page.Locator(".viewer-status.error").WaitForAsync(new() { Timeout = 50000 }));
+            await Task.WhenAny(connected.Task, page.Locator("body[data-failed=true]").WaitForAsync(new() { Timeout = 50000 }));
             Assert.IsTrue(connected.Task.IsCompletedSuccessfully, "The embedded app did not reach its WebSocket.");
             await Assertions.Expect(page.Locator("#app .avalonia-native-host #screen")).ToBeVisibleAsync();
             await Assertions.Expect(page.Locator("iframe")).ToHaveCountAsync(0);
@@ -207,7 +203,7 @@ public sealed partial class RelayTests
                     return canvas.width / canvas.getBoundingClientRect().width;
                 }
                 """);
-            await page.GetByRole(AriaRole.Button, new() { Name = "Refresh" }).ClickAsync();
+            await ClickAsync(page.Locator("#app"), 178, 23);
         });
     });
 
@@ -265,26 +261,13 @@ public sealed partial class RelayTests
     [TestMethod]
     public Task GhosttyConnectsToHostedAppWithItsPublishedFingerprint() => WithViewerAssetsAsync(async (relay, vault) =>
     {
-        var home = Directory.CreateTempSubdirectory("dts-browser-app-");
-        try
+        await WithHostedViewerAsync(relay, vault, async (port, fingerprint) =>
         {
-            var folder = Path.Combine(home.FullName, ".ssh");
-            StateFile.EnsureDirectory(folder);
-            StateFile.WriteAtomically(Path.Combine(folder, "authorized_keys"),
-                Encoding.ASCII.GetBytes($"ssh-rsa {Convert.ToBase64String(vault.PublicKey)}\n"));
-            var access = new AppAccess(home.FullName, new(home.FullName), Cli.Credentials);
-            var app = HostedApp.FromCli(OperatingSystem.IsWindows()
-                ? [Path.Combine(Environment.SystemDirectory, "choice.exe"), "/M", "Hosted app"]
-                : ["/usr/bin/cat", "-n"]);
-            var map = Mapping.Create(true, Tunnel, 8022, relay.Ports.Reserve());
-            var machine = await relay.MachineAsync();
-            await using var route = await AppTunnel.OpenAsync(map, machine.OpenAsync, new AppEndpoint(app, access), Console.WriteLine, relay.Token);
-            var fingerprint = ((AppTunnel)route).Fingerprint;
             await WithPageAsync(relay, async page =>
             {
-                await OpenSshAsync(page, relay.Origin, map.TunnelPort, "app",
+                await OpenSshAsync(page, relay.Origin, port, "app",
                     message => message.Contains(fingerprint, StringComparison.Ordinal));
-                await Assertions.Expect(page.Locator(".viewer-status")).ToHaveTextAsync("Connected", new() { Timeout = 15000 });
+                await Assertions.Expect(page.Locator("body")).ToHaveAttributeAsync("data-status", "Connected", new() { Timeout = 15000 });
                 await Assertions.Expect(page.Locator("#terminal canvas.avalonia-canvas")).ToBeVisibleAsync();
                 await Assertions.Expect(page.Locator("#terminal canvas, iframe")).ToHaveCountAsync(1);
                 if (OperatingSystem.IsWindows())
@@ -296,11 +279,9 @@ public sealed partial class RelayTests
                 }
                 await CheckAlternateScreenAsync(page);
                 await CheckWideGlyphsAsync(page);
-                Assert.AreEqual(fingerprint, relay.Profiles.Read(42).Fingerprint("web", map.TunnelPort));
-                Assert.AreEqual(1, vault.Signatures);
+                AssertHostTrusted(relay, vault, port, fingerprint);
             });
-        }
-        finally { home.Delete(true); }
+        });
     });
 
     [TestMethod]
@@ -318,22 +299,21 @@ public sealed partial class RelayTests
         await using var route = await machine.OpenAsync(Mapping.Create(true, Tunnel, 2222, sshd.Port), relay.Token);
         await WithPageAsync(relay, async page =>
         {
-            var trust = false;
-            await OpenSshAsync(page, relay.Origin, 2222, Environment.UserName, _ => trust);
-            await Assertions.Expect(page.Locator(".viewer-status.error")).ToHaveTextAsync("Host not trusted.", new() { Timeout = 30000 });
-            Assert.AreEqual(0, vault.Signatures);
-            Assert.IsEmpty(relay.Profiles.Read(42).Hosts);
+            await OpenSshAsync(page, relay.Origin, 2222, Environment.UserName, _ => false);
+            await Assertions.Expect(page.Locator("body[data-failed=true]")).ToHaveAttributeAsync("data-status", "Host not trusted.", new() { Timeout = 30000 });
+            AssertHostRejected(relay, vault);
 
-            async Task ReconnectAsync()
+            async Task ReconnectAsync(bool firstTrust)
             {
-                await page.GetByRole(AriaRole.Link, new() { Name = "Reconnect" }).ClickAsync();
-                await page.Locator("#Username").FillAsync(Environment.UserName);
+                await ViewerToolAsync(page, "Reconnect");
+                await WaitForPortalAsync(page, "connect");
+                await LoginAsync(page, Environment.UserName);
                 await OpenViewerAsync(page, relay.Origin);
+                if (firstTrust) await DecideHostAsync(page, _ => true);
                 await page.WaitForFunctionAsync("() => window.received?.includes('Terminal ready')");
             }
 
-            trust = true;
-            await ReconnectAsync();
+            await ReconnectAsync(firstTrust: true);
             await CheckZoomAsync(page, "window.relayTerminal.cols");
             var previous = await page.EvaluateAsync<int>("window.relayTerminal.cols");
             await page.SetViewportSizeAsync(930, 520);
@@ -349,8 +329,7 @@ public sealed partial class RelayTests
             Assert.AreEqual(1, vault.Signatures);
 
             // A new session must negotiate the login signature again, even with a pinned host.
-            trust = false;
-            await ReconnectAsync();
+            await ReconnectAsync(firstTrust: false);
             Assert.AreEqual(2, vault.Signatures);
         });
     });
@@ -399,9 +378,10 @@ public sealed partial class RelayTests
                     image.src = 'data:image/png;base64,' + png;
                     await image.decode();
                     const w = 2 * Math.round(image.width / window.relayTerminal.cols);
-                    const h = Math.round(image.height / window.relayTerminal.rows);
+                    const top = window.relayTerminal.top;
+                    const h = Math.round((image.height - top) / window.relayTerminal.rows);
                     const context = document.createElement('canvas').getContext('2d');
-                    context.drawImage(image, 0, 0);
+                    context.drawImage(image, 0, -top);
                     const glyphs = [0, 1, 2, 3].map(i => context.getImageData(i * w, 0, w, h).data.filter((_, n) => n % 4 === 0));
                     const changed = i => glyphs[i].some((pixel, n) => pixel !== glyphs[i + 1][n]);
                     return changed(0) && changed(2) && glyphs.every(glyph => glyph.some(pixel => pixel > 64));
@@ -411,13 +391,19 @@ public sealed partial class RelayTests
 
     private static async Task OpenSshAsync(IPage page, Uri origin, int port, string username, Func<string, bool> trust)
     {
-        await page.Locator("a[href='/keys']").ClickAsync();
-        await page.Locator("#label").FillAsync("browser");
-        await page.Locator(".key-create button").ClickAsync();
-        await Assertions.Expect(page.Locator(".public-key")).ToContainTextAsync("ssh-rsa ");
+        await ClickAsync(Portal(page), page.ViewportSize!.Width - 145, 23);
+        await WaitForPortalAsync(page, "keys");
+        await ClickAsync(Portal(page), 230, 260);
+        await page.Keyboard.TypeAsync("browser");
+        await page.Keyboard.PressAsync("Tab");
+        await page.Keyboard.PressAsync("Tab");
+        await page.Keyboard.PressAsync("Enter");
+        await page.WaitForFunctionAsync("() => document.body?.dataset.ready && JSON.parse(document.body.dataset.screen).keys.length === 1");
+        Assert.StartsWith("ssh-rsa ", Screen(await page.ContentAsync()).Keys.Single().PublicKey!);
         await page.GotoAsync(origin.AbsoluteUri);
+        await WaitForPortalAsync(page, "dashboard");
         await SelectViewerAsync(page, origin, port, "ssh");
-        await page.Locator("#Username").FillAsync(username);
+        await LoginAsync(page, username);
         await page.AddInitScriptAsync("""
             Object.defineProperty(window, 'relayTerminal', { configurable: true, set(ui) {
                 window.received = '';
@@ -433,19 +419,29 @@ public sealed partial class RelayTests
                 Object.defineProperty(window, 'relayTerminal', { configurable: true, value: ui });
             }});
             """);
-        page.Dialog += async (_, dialog) => await (trust(dialog.Message) ? dialog.AcceptAsync() : dialog.DismissAsync());
         await OpenViewerAsync(page, origin);
+        await DecideHostAsync(page, trust);
+    }
+
+    private static async Task DecideHostAsync(IPage page, Func<string, bool> trust)
+    {
+        var prompt = page.Locator("#app[aria-label^='Trust this SSH host? SHA256:']");
+        await prompt.WaitForAsync();
+        var message = await prompt.GetAttributeAsync("aria-label");
+        Assert.IsNotNull(message);
+        await PaintAsync(prompt);
+        var size = page.ViewportSize!;
+        await ClickAsync(prompt, size.Width / 2 + (trust(message) ? 135 : 217), size.Height / 2 + 68);
     }
 
     private static async Task SelectViewerAsync(IPage page, Uri origin, int port, string protocol)
     {
-        var number = port.ToString(CultureInfo.InvariantCulture);
-        var link = page.Locator(".ports a");
-        await Assertions.Expect(link).ToHaveTextAsync([number]);
-        var address = await link.GetAttributeAsync("href");
-        await page.GotoAsync(new Uri(origin, address).AbsoluteUri);
-        await Assertions.Expect(page.Locator("#Protocol")).ToHaveValueAsync(protocol);
-        await Assertions.Expect(page.Locator("#Port")).ToHaveValueAsync(number);
+        Assert.AreEqual(port, await page.EvaluateAsync<int>("catalog.rows[0].ports.find(p => p.enabled).number"));
+        await page.GotoAsync(new Uri(origin, $"/connect?name=web&port={port}").AbsoluteUri);
+        await WaitForPortalAsync(page, "connect");
+        var form = Screen(await page.ContentAsync());
+        Assert.AreEqual(protocol, form.SelectedProtocol);
+        Assert.AreEqual(port, form.Port);
     }
 
     private static async Task CheckZoomAsync(IPage page, string logicalWidth)
@@ -454,19 +450,22 @@ public sealed partial class RelayTests
         var baseline = await WidthAsync();
         async Task<double> ZoomAndResetAsync(string action)
         {
-            await page.GetByRole(AriaRole.Button, new() { Name = action }).ClickAsync();
+            await ViewerToolAsync(page, action);
+            await page.WaitForFunctionAsync("() => document.body.dataset.zoom !== '1'");
             var width = await WidthAsync();
-            await page.GetByRole(AriaRole.Button, new() { Name = "Reset zoom" }).ClickAsync();
+            await ViewerToolAsync(page, "Reset");
+            await page.WaitForFunctionAsync("() => document.body.dataset.zoom === '1'");
             Assert.AreEqual(baseline, await WidthAsync());
             return width;
         }
-        Assert.IsLessThan(baseline, await ZoomAndResetAsync("Zoom in"));
-        Assert.IsGreaterThan(baseline, await ZoomAndResetAsync("Zoom out"));
+        Assert.IsLessThan(baseline, await ZoomAndResetAsync("ZoomIn"));
+        Assert.IsGreaterThan(baseline, await ZoomAndResetAsync("ZoomOut"));
     }
 
     private static async Task OpenViewerAsync(IPage page, Uri origin)
     {
-        await page.Locator("#connection button").ClickAsync();
+        var ssh = Screen(await page.ContentAsync()).SelectedProtocol == "ssh";
+        await ClickAsync(Portal(page), page.ViewportSize!.Width / 2, ssh ? 432 : 367);
         await page.WaitForURLAsync(new Uri(origin, "/Viewer").AbsoluteUri);
         Assert.IsTrue(await page.EvaluateAsync<bool>("crossOriginIsolated"));
         Assert.IsTrue(await page.EvaluateAsync<bool>("() => fetch('/?handler=Catalog').then(() => false, () => true)"));

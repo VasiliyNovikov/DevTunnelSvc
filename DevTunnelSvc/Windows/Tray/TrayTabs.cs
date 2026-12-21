@@ -1,6 +1,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input.Platform;
 using DevTunnelSvc.Views;
 
 namespace DevTunnelSvc.Platform;
@@ -15,9 +16,13 @@ internal sealed class TrayTabs
     private WindowState restore;
     internal bool HasViewers => pages.Children.Count != 0;
 
-    internal TrayTabs(Window window)
+    internal Action<Task> Track { get; }
+    internal IClipboard? Clipboard => window.Clipboard;
+
+    internal TrayTabs(Window window, Action<Task> track)
     {
         this.window = window;
+        Track = track;
         tabs = window.GetControl<TabStrip>("Tabs");
         pages = window.GetControl<Grid>("ViewerPages");
         dismiss = window.GetControl<Button>("Dismiss");
@@ -25,6 +30,7 @@ internal sealed class TrayTabs
         fullscreen.Click += (_, _) => ToggleFullscreen();
         // Restore the pre-fullscreen state before TrayPlacement saves the window.
         window.Closing += (_, _) => ExitFullscreen();
+        window.Closed += (_, _) => pages.Children.Clear();
         window.PropertyChanged += (_, e) =>
         {
             if (e.Property == Window.WindowStateProperty) UpdateFullscreenButton();

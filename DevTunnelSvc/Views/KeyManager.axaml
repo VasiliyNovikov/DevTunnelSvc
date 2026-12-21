@@ -1,0 +1,61 @@
+<ScrollViewer xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              xmlns:p="using:DevTunnelSvc.Protocol" VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="20" MaxWidth="980" Spacing="14">
+        <TextBlock Text="SSH keys" FontSize="26" FontWeight="SemiBold" />
+        <Border Classes="card" Padding="14">
+            <StackPanel Spacing="6">
+                <TextBlock Name="NoticeTitle" FontWeight="SemiBold" Text="Security notice" />
+                <TextBlock Name="Notice" TextWrapping="Wrap"
+                           Text="Anyone with access to your signed-in session can use your SSH keys. The relay can request authentication signatures from Azure Key Vault. Use dedicated SSH keys and sign out on shared devices." />
+            </StackPanel>
+        </Border>
+        <TextBlock Text="Key name" />
+        <WrapPanel>
+            <TextBox Name="Label" AutomationProperties.Name="Key name" Width="220" MaxLength="32"
+                     PlaceholderText="work-laptop" Margin="0,0,10,6" />
+            <ComboBox Name="Source" AutomationProperties.Name="Key source" MaxWidth="270" Margin="0,0,10,6" />
+            <Button Name="Add" Classes="accent" Content="Add key" />
+        </WrapPanel>
+        <TextBlock Name="Instructions" Classes="secondary" TextWrapping="Wrap"
+                   Text="Copy the public key to your SSH account's authorized_keys file. Private keys stay in Key Vault." />
+        <ItemsControl Name="Keys" AutomationProperties.Name="Registered SSH keys">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="p:PortalKey">
+                    <Border Classes="card" Margin="0,0,0,8" Padding="14">
+                        <StackPanel Spacing="8">
+                            <WrapPanel>
+                                <TextBlock Text="{Binding Label}" Margin="0,0,16,0" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <Button Name="Copy" Content="Copy public key" Margin="0,0,8,0"
+                                        IsVisible="{Binding PublicKey, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                <Button Name="Revoke" Content="Revoke access" />
+                            </WrapPanel>
+                            <SelectableTextBlock Text="{Binding PublicKey}" TextWrapping="Wrap" FontSize="13"
+                                                 IsVisible="{Binding PublicKey, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBlock Name="Revocation" Classes="secondary" TextWrapping="Wrap"
+                   Text="Revoking disconnects sessions and removes the key from your relay profile. It does not delete the vault key. Remove the public key from your SSH server to revoke it there." />
+        <StackPanel Name="Trusted" Spacing="10">
+            <TextBlock Classes="heading" Text="Trusted SSH hosts" />
+            <TextBlock TextWrapping="Wrap" Text="Forget a fingerprint only after verifying a host key change with the administrator." />
+            <ItemsControl Name="Hosts">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="p:PortalHost">
+                        <Border Classes="card" Padding="14" Margin="0,0,0,8">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                                    <SelectableTextBlock Text="{Binding Fingerprint}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button Grid.Column="1" Name="Forget" Content="Forget" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+    </StackPanel>
+</ScrollViewer>

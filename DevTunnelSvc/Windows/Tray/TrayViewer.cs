@@ -1,18 +1,22 @@
 using System.Security.Cryptography;
 using System.Text;
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Platform;
+using DevTunnelSvc.Protocol;
 using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
+using DevTunnelSvc.SshViewer;
 using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Views;
 using Control = Avalonia.Controls.Control;
 
 namespace DevTunnelSvc.Platform;
 
-internal delegate Control ViewerFactory(Uri address, Action<string, Control> show);
+internal delegate Control ViewerFactory(Uri address, TrayTabs tabs);
+internal delegate Task TerminalConnection(Uri origin, DesktopTicket ticket, IViewerTerminal terminal, CancellationToken ct);
 
-internal sealed class TrayViewer(Uri address, string dataDirectory, Action<string, Control> show)
+internal sealed class TrayViewer(Uri address, string dataDirectory, TrayTabs tabs, TerminalConnection connect, IClipboard? clipboard)
 {
     internal static Uri Address(LocalStatus local, PortChoice choice)
     {
@@ -22,11 +26,11 @@ internal sealed class TrayViewer(Uri address, string dataDirectory, Action<strin
         return new Uri(origin, FormattableString.Invariant($"/connect?name={key.Id}&port={choice.Number}&desktop=1"));
     }
 
-    internal static Control Create(Uri address, Action<string, Control> show)
+    internal static Control Create(Uri address, TrayTabs tabs)
     {
         if (!WebViewAdapterInfo.GetAdapterInfo(WebViewAdapterType.WebView2).IsInstalled)
             return TrayEditor.Hint("Install the Microsoft Edge WebView2 Runtime to use SSH and web previews.");
-        return new TrayViewer(address, Path.Combine(InstanceLease.DefaultDirectory, "viewer"), show).CreatePage(address);
+        return new TrayViewer(address, Path.Combine(InstanceLease.DefaultDirectory, "viewer"), tabs, DesktopSsh.ConnectAsync, tabs.Clipboard).CreatePage(address);
     }
 
     internal UserControl CreatePage(Uri target)
@@ -52,6 +56,7 @@ internal sealed class TrayViewer(Uri address, string dataDirectory, Action<strin
 
     private void BindNavigation(UserControl page, NativeWebView browser, TextBlock status)
     {
+        var account = new TrayAccount(address, page, browser, clipboard, (title, ticket) => StartTerminal(page, title, ticket));
         var setup = page.GetControl<Grid>("Setup");
         var back = page.GetControl<Button>("Back");
         back.IsEnabled = false;
@@ -59,22 +64,33 @@ internal sealed class TrayViewer(Uri address, string dataDirectory, Action<strin
         page.GetControl<Button>("Connect").Click += (_, _) => browser.Navigate(address);
         browser.NavigationStarted += (_, e) =>
         {
+            account.Navigating();
             setup.IsVisible = true;
             CheckNavigation(e, status);
         };
-        browser.NavigationCompleted += (_, e) =>
+        browser.NavigationCompleted += async (_, e) =>
         {
             var viewing = e.IsSuccess && Viewing(browser);
             setup.IsVisible = !viewing;
-            back.IsEnabled = browser.CanGoBack && !viewing;
+            back.IsEnabled = browser.CanGoBack;
             if (!e.IsSuccess) status.Text = "Could not load the viewer. Check the relay and WebView2 runtime.";
+            if (!viewing) await account.ShowAsync();
         };
         browser.NewWindowRequested += (_, e) => OpenInCurrentProfile(e);
-        browser.ProcessTerminated += (_, _) =>
-        {
-            setup.IsVisible = true;
-            status.Text = "The viewer stopped. Close this tab and reconnect.";
-        };
+        browser.ProcessTerminated += (_, _) => account.Terminated();
+    }
+
+    private void StartTerminal(UserControl page, string title, DesktopTicket ticket)
+    {
+        void Open(string caption, Uri uri) => tabs.Add(caption, CreatePage(uri));
+        var session = new NativeTerminal(title, () => Open(title, address),
+            () => Open("Licenses", new Uri(address, "/viewer/notices.txt")), clipboard);
+        page.GetControl<Grid>("Setup").IsVisible = false;
+        page.GetControl<ContentControl>("Page").Content = null;
+        var native = page.GetControl<ContentControl>("Native");
+        native.Content = session.Root;
+        native.IsVisible = true;
+        tabs.Track(session.RunAsync(address, ticket, connect));
     }
 
     private void CheckNavigation(WebViewNavigationStartingEventArgs request, TextBlock status)
@@ -96,7 +112,7 @@ internal sealed class TrayViewer(Uri address, string dataDirectory, Action<strin
         // disconnect the session, and Back cannot redeem that launch code again.
         args.Handled = true;
         if (args.Request is { IsAbsoluteUri: true } target && CanNavigate(address, target))
-            show(target.AbsolutePath == "/viewer/notices.txt" ? "Licenses" : target.Authority, CreatePage(target));
+            tabs.Add(target.AbsolutePath == "/viewer/notices.txt" ? "Licenses" : target.Authority, CreatePage(target));
     }
 
     internal static bool CanNavigate(Uri origin, Uri next) =>

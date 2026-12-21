@@ -1,159 +1,100 @@
-const list = document.querySelector('#tunnels');
-const statusLine = document.querySelector('#status');
-const cards = new Map();
-const trafficNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const workspace = document.querySelector('#workspace');
-const textView = document.querySelector('#text-view');
-const toggle = document.querySelector('#view-toggle');
-const create = document.querySelector('#create');
-let catalog, snapshot, timer, refreshing = false;
+const page = JSON.parse(document.body.dataset.screen);
+const ids = document.body.dataset.keys.split(',');
+const startup = document.getElementById('startup');
+const failure = startup.textContent;
+const desktop = !!window.chrome?.webview && ['connect', 'keys'].includes(page.page);
+let channel, timer, snapshot, refreshing = false, submitted = false;
 
-function changeView(text) {
-    textView.hidden = !text;
-    workspace.hidden = text;
-    toggle.textContent = text ? 'Tunnel workspace' : 'Text view & CLI commands';
+function update(kind, value) {
+    channel?.postMessage({ kind, value });
 }
 
-function handleAction({ data: { action, name, number } }) {
-    if (workspace.hidden) return;
-    if (action === 'create') return create.showModal();
+function post(url, fields = {}) {
+    if (submitted) return;
+    const form = document.getElementById('post');
+    form.action = url;
+    for (const [name, value] of Object.entries(fields)) {
+        const field = document.createElement('input');
+        field.type = 'hidden';
+        field.name = name;
+        field.value = value;
+        form.append(field);
+    }
+    submitted = true;
+    form.requestSubmit();
+}
+
+function account({ action, index, value, protocol }) {
+    if (action === 'home') return location.assign('/');
+    if (page.page === 'connect') {
+        if (action === 'keys' && page.terminal) return location.assign('/keys');
+        if (action !== 'connect' || typeof value !== 'string') return;
+        const route = { name: page.name, port: page.port, protocol };
+        if (protocol === 'ssh' && page.terminal && Number.isInteger(index) && ids[index])
+            post('/connect', { ...route, username: value, key: ids[index], native: desktop });
+        else if (page.preview && ['http', 'https'].includes(protocol))
+            post('/connect', { ...route, address: value });
+        return;
+    }
+    if (page.page !== 'keys' || !Number.isInteger(index)) return;
+    if (action === 'add' && typeof value === 'string' && (index === -1 || page.imports[index]))
+        post('/keys?handler=Add', { label: value, import: page.imports[index] ?? '' });
+    if (action === 'revoke' && ids[index]) post('/keys?handler=Revoke', { id: ids[index] });
+    if (action === 'copy' && page.keys[index]?.publicKey) copy(page.keys[index].publicKey);
+    if (action === 'forget' && page.hosts[index]) {
+        const { name, port } = page.hosts[index];
+        post('/keys?handler=Forget', { name, port });
+    }
+}
+
+async function copy(text) {
+    try { await navigator.clipboard.writeText(text); update('status', 'Copied.'); }
+    catch { update('error', 'Clipboard unavailable. Select and copy manually.'); }
+}
+
+function dashboard({ action, value, index }) {
+    if (action === 'keys' && page.terminal) return location.assign('/keys');
+    if (action === 'logout' && !page.demo) return post('/?handler=Logout');
     if (action === 'refresh') return refresh();
-    const card = cards.get(name);
-    if (!card) return;
-    // Only use links and forms from the current authenticated catalog. The
-    // sandbox cannot supply a destination, antiforgery token or arbitrary POST.
-    if (action === 'connect') {
-        const link = [...card.querySelectorAll('.ports a')].find(a => a.textContent === String(number));
-        if (link) link.click();
-    } else if (action === 'delete' && !card.querySelector('form').hidden && confirm(`Delete ${name} and its history?`)) {
-        card.querySelector('form').requestSubmit();
+    if (action === 'create' && typeof value === 'string') return post('/?handler=Create', { name: value });
+    if (!snapshot) return;
+    if (action === 'copy-command' && snapshot.commands.includes(value)) return copy(value);
+    const row = snapshot.rows.find(t => t.name === value);
+    if (!row) return;
+    if (action === 'delete' && row.canDelete) post('/?handler=Delete', { name: row.name });
+    if (action === 'open' && row.ports.some(p => p.enabled && p.number === index)) {
+        const link = document.createElement('a');
+        link.href = `/connect?${new URLSearchParams({ name: row.name, port: index })}`;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.click();
     }
 }
 
-function mountWorkspace() {
-    const frame = document.createElement('iframe');
-    function unavailable() {
-        changeView(true);
-        toggle.disabled = true;
-        toggle.textContent = 'Workspace unavailable - using text view';
-        frame.remove();
-    }
-    const deadline = setTimeout(unavailable, 45000);
-    window.addEventListener('message', event => {
-        if (!frame.isConnected || event.source !== frame.contentWindow || event.origin !== 'null') return;
-        if (event.data === 'catalog-failed') {
-            clearTimeout(deadline);
-            unavailable();
-        } else if (event.data === 'catalog-ready' && event.ports.length === 1) {
-            clearTimeout(deadline);
-            catalog?.close();
-            catalog = event.ports[0];
-            catalog.onmessage = handleAction;
-            if (snapshot) catalog.postMessage(snapshot);
-        }
-    });
-    toggle.addEventListener('click', () => changeView(textView.hidden));
-    frame.title = 'Tunnel workspace';
-    frame.sandbox = 'allow-scripts';
-    frame.src = '/vendor/ui/workspace.html';
-    workspace.append(frame);
-}
-if (toggle) mountWorkspace();
-document.querySelector('#add').addEventListener('click', () => create.showModal());
-
-function formatTraffic(bytes) {
-    let amount = bytes;
+const trafficNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+function traffic(bytes) {
     let unit = bytes === 1 ? 'byte' : 'bytes';
-    for (const nextUnit of ['KB', 'MB', 'GB']) {
-        if (amount < 1000) break;
-        amount /= 1000;
-        unit = nextUnit;
+    for (const next of ['KB', 'MB', 'GB']) {
+        if (bytes < 1000) break;
+        bytes /= 1000;
+        unit = next;
     }
-    return `${trafficNumber.format(amount)} ${unit}`;
+    return `${trafficNumber.format(bytes)} ${unit}`;
 }
 
-function command(text) {
-    const row = document.createElement('div');
-    const code = document.createElement('code');
-    const copy = document.createElement('button');
-    code.textContent = text;
-    copy.textContent = 'Copy';
-    copy.addEventListener('click', async () => {
-        try {
-            await navigator.clipboard.writeText(text);
-            copy.textContent = 'Copied';
-        } catch {
-            copy.textContent = 'Select and copy manually';
-        }
-    });
-    row.append(code, copy);
-    return row;
-}
-
-function portRow(name, port, live) {
-    const row = document.createElement('span');
-    const number = document.createElement(live && list.dataset.browser === 'true' ? 'a' : 'span');
-    number.textContent = port;
-    if (number.tagName === 'A') {
-        number.href = `/connect?${new URLSearchParams({ name, port })}`;
-        number.target = '_blank';
-        number.rel = 'noopener';
-        number.title = `Connect to ${name}:${port}`;
-        number.setAttribute('aria-label', number.title);
-    }
-    const usage = document.createElement('span');
-    usage.className = 'port-traffic';
-    row.append(number, usage);
-    return row;
-}
-
-function showPorts(container, { name, hosted, ports }, display) {
-    const key = `${hosted}:${ports.join(',')}:${display.map(item => item.number).join(',')}`;
-    const changed = container.dataset.published !== key;
-    if (changed) {
-        container.dataset.published = key;
-        container.replaceChildren(...display.map(({ number, enabled }) => portRow(name, number, enabled)));
-        if (!display.length) container.textContent = 'None';
-    }
-    display.forEach(({ traffic }, index) => {
-        container.children[index].querySelector('.port-traffic').textContent = traffic;
-    });
-    return changed;
-}
-
-function render(tunnel) {
-    const { name, hosted, ports, connections, bytes } = tunnel;
-    if (!cards.has(name)) {
-        const card = document.querySelector('#tunnel').content.firstElementChild.cloneNode(true);
-        card.querySelector('h2').textContent = name;
-        card.querySelector('input').value = name;
-        cards.set(name, card);
-        list.append(card);
-    }
-    const card = cards.get(name);
-    const status = hosted ? 'Online' : 'Offline';
-    const label = hosted ? 'Published ports' : 'Last known ports';
-    const traffic = formatTraffic(bytes);
-    const display = (tunnel.portTraffic ?? ports.map(port => ({ port }))).map(item => ({
-        tunnel: name, number: item.port, label: `${name}:${item.port}`,
-        traffic: item.bytes == null ? '' : formatTraffic(item.bytes),
-        enabled: hosted && ports.includes(item.port) && list.dataset.browser === 'true', showViewer: false
-    }));
-    card.querySelector('.state').textContent = status;
-    card.querySelector('.port-label').textContent = label;
-    card.classList.toggle('active', hosted);
-    card.querySelector('form').hidden = hosted;
-    card.querySelector('.connections').textContent = connections.toLocaleString();
-    card.querySelector('.traffic').textContent = traffic;
-    if (showPorts(card.querySelector('.ports'), tunnel, display)) {
-        const commands = card.querySelector('.commands');
-        commands.replaceChildren(command(`devtunnelsvc host azure/${name}:${ports[0] ?? 8080}`));
-        for (const port of ports) commands.append(command(`devtunnelsvc connect azure/${name}:${port}`));
-    }
+function row({ name, hosted, ports, portTraffic, connections, bytes, expiresAt }) {
+    const total = traffic(bytes);
     const clients = connections.toLocaleString();
-    const expires = tunnel.expiresAt ? new Date(tunnel.expiresAt).toISOString().slice(0, 16).replace('T', ' ') : '-';
-    const details = `TCP connections: ${clients}   /   ${traffic}   /   ${label}: ${display.length}`;
-    return { name, status, details, clients, traffic, expires, online: hosted, canHost: false, canDelete: !hosted, ports: display };
+    const expires = expiresAt ? new Date(expiresAt).toISOString().slice(0, 16).replace('T', ' ') : '-';
+    return {
+        name, status: hosted ? 'Online' : 'Offline', online: hosted, clients, expires, traffic: total,
+        canDelete: !hosted, canHost: false, details: `TCP connections: ${clients}   /   ${total}`,
+        ports: (portTraffic ?? ports.map(port => ({ port }))).map(item => ({
+            tunnel: name, number: item.port, label: `${name}:${item.port}`,
+            traffic: item.bytes == null ? '' : traffic(item.bytes),
+            enabled: hosted && ports.includes(item.port) && (page.preview || page.terminal), showViewer: false
+        }))
+    };
 }
 
 async function refresh() {
@@ -162,26 +103,62 @@ async function refresh() {
     refreshing = true;
     try {
         const response = await fetch('/?handler=Catalog', { cache: 'no-store' });
-        if (response.status === 401) {
-            location.replace('/');
-            return;
-        }
+        if (response.status === 401) return location.replace('/');
         if (!response.ok) throw new Error();
         const tunnels = await response.json();
-        for (const [name, card] of cards) {
-            if (!tunnels.some(t => t.name === name)) {
-                cards.delete(name);
-                card.remove();
-            }
+        const commands = page.command ? [page.command] : [];
+        for (const { name, ports } of tunnels) {
+            commands.push(`devtunnelsvc host azure/${name}:${ports[0] ?? 8080}`);
+            for (const port of ports) commands.push(`devtunnelsvc connect azure/${name}:${port}`);
         }
-        const next = JSON.stringify(tunnels.map(render));
-        if (next !== snapshot) catalog?.postMessage(next);
+        const next = { rows: tunnels.map(row), commands };
+        const serialized = JSON.stringify(next);
+        if (serialized !== JSON.stringify(snapshot)) update('rows', serialized);
         snapshot = next;
-        statusLine.textContent = tunnels.length ? `Live | ${tunnels.length} total` : 'No tunnels yet';
-    } catch {
-        statusLine.textContent = 'Could not refresh. Retrying...';
-    } finally { refreshing = false; }
-    timer = setTimeout(refresh, 5000);
+        update('status', page.demo ? 'Synthetic catalog | Choose a port to connect' : `Live | ${tunnels.length} total`);
+    } catch { update('status', 'Could not refresh. Retrying...'); }
+    finally { refreshing = false; timer = setTimeout(refresh, 5000); }
 }
 
-refresh();
+function mount() {
+    const frame = document.createElement('iframe');
+    function unavailable() {
+        startup.textContent = failure;
+        frame.remove();
+    }
+    const deadline = setTimeout(unavailable, 45000);
+    window.addEventListener('message', event => {
+        if (!frame.isConnected || event.source !== frame.contentWindow || event.origin !== 'null') return;
+        if (event.data === 'portal-failed') return unavailable();
+        if (event.data !== 'portal-ready' || event.ports.length !== 1) return;
+        channel?.close();
+        channel = event.ports[0];
+        channel.onmessage = ({ data }) => {
+            if (data.action === 'ready') {
+                clearTimeout(deadline);
+                document.body.dataset.ready = 'true';
+                if (page.page === 'dashboard') refresh();
+            } else if (page.page === 'welcome' && data.action === 'login') location.assign('/login');
+            else if (page.page === 'dashboard') dashboard(data);
+            else account(data);
+        };
+        channel.postMessage(document.body.dataset.screen);
+    });
+    frame.title = 'DevTunnelSvc';
+    frame.sandbox = 'allow-scripts';
+    frame.src = '/vendor/ui/workspace.html';
+    document.getElementById('workspace').append(frame);
+}
+
+if (desktop) {
+    // The Windows host pulls this document's display state; no web command can call into Windows.
+    const id = crypto.randomUUID();
+    window.portal = { id, page, submit: (expected, request) => {
+        if (id !== expected) return false;
+        account(request);
+        return true;
+    } };
+} else if (typeof WebAssembly !== 'undefined') {
+    startup.textContent = 'Loading DevTunnelSvc...';
+    mount();
+}

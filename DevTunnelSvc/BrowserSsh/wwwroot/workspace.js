@@ -1,17 +1,18 @@
-// Only the embedding dashboard holds a login and can submit antiforgery-protected forms.
+// The opaque iframe receives only display data. It never gets a cookie, form token or launch grant.
 const channel = new MessageChannel();
 const port = channel.port1;
 const origin = new URL(location.href).origin;
 try {
     const { run } = await import('./client.js');
-    await run('catalog', {
-        subscribe(update) {
-            port.onmessage = event => update(event.data);
-            parent.postMessage('catalog-ready', origin, [channel.port2]);
-        },
-        request(action, name, number) { port.postMessage({ action, name, number }); }
+    const initial = new Promise(resolve => { port.onmessage = event => resolve(event.data); });
+    parent.postMessage('portal-ready', origin, [channel.port2]);
+    const screen = await initial;
+    await run('portal', {
+        screen: () => screen,
+        subscribe(update) { port.onmessage = ({ data }) => update(data.kind, data.value); },
+        request(json) { port.postMessage(JSON.parse(json)); }
     });
+    requestAnimationFrame(() => requestAnimationFrame(() => port.postMessage({ action: 'ready' })));
 } catch {
-    parent.postMessage('catalog-failed', origin);
-    document.body.textContent = 'The workspace could not start. Use the text view.';
+    parent.postMessage('portal-failed', origin);
 }

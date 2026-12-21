@@ -196,7 +196,7 @@ The dashboard stays signed in for seven days from sign-in, including across brow
 
 #### Connect from the dashboard
 
-The dashboard and Windows **Manage** share a tunnel list with traffic beside each port, a tunnel total and the current client count. Last-known ports stay visible while offline but cannot be opened. Choose **Text view & CLI commands** on the dashboard for accessible HTML links, machine setup and copyable commands, including when WebAssembly is unavailable.
+The dashboard and Windows **Manage** share an Avalonia tunnel list with traffic beside each port, a tunnel total and the current client count. Last-known ports stay visible while offline but cannot be opened. Choose **CLI commands** on the dashboard for machine setup and copyable commands. The dashboard requires WebAssembly; the CLI does not.
 
 If the operator [enables browser access](#enable-browser-access), click a published port to open the connection form in a new tab. **Open with** suggests SSH for ports ending in `22` (like `2222`), HTTPS for ports ending in `443` (like `8443`), and HTTP for all others, including `80` and `8080`. You can change the protocol before connecting. These are **tunnel ports**, not necessarily the application's local ports. Only the host needs DevTunnelSvc installed.
 
@@ -266,7 +266,7 @@ dotnet eng/relay-assets.cs
 dotnet publish DevTunnelSvc/Relay -c Release -o artifacts/relay
 ```
 
-Add `--preview` and/or `--terminal` to the asset command for [enabled viewers](#enable-browser-access). Deploy a ZIP of the **contents** of `artifacts/relay`. Without the UI bundle the dashboard uses the text view.
+Add `--preview` and/or `--terminal` to the asset command for [enabled viewers](#enable-browser-access). Deploy a ZIP of the **contents** of `artifacts/relay`. Include the UI bundle even if neither viewer is enabled.
 
 #### Relay metrics
 
@@ -360,8 +360,9 @@ For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` pr
 - **Create tunnel** reserves a name on a signed-in server. Leave the name blank to generate one.
 - Use **+** beside the published ports to host a **Port**, a fixed **App** or an **SSH** server. The local port defaults to the tunnel port. For an app, enter a full executable path or a name on `PATH`. Its working folder defaults to the executable's folder. [App](#forward-an-interactive-cli-app-over-ssh) and [SSH](#host-an-ssh-server-for-remote-commands) require the per-user service. Check `authorized_keys` first: SSH grants full shell and file access. Verify the fingerprint with `devtunnelsvc status`.
 - **Tunnels** shows who is hosting each tunnel: **This PC**, **Remote** or **Offline**. Click the port number, keep or change the **Local listen port** and choose **Connect**. Already mapped ports are disabled.
-- Choose the **open viewer icon** beside a live port for an SSH terminal or Gecko web preview, even if a listener already exists. Each click opens the selected relay's [browser connection flow](#connect-from-the-dashboard) in a new WebView2 tab, not a new local mapping. The operator must enable the viewer.
+- Choose the **open viewer icon** beside a live port for an SSH terminal or Gecko web preview, even if a listener already exists. Each click opens the selected relay's [connection form](#connect-from-the-dashboard) in a new tab, not a new local mapping. The operator must enable the viewer.
 - Check the displayed origin and sign in separately. Each relay has its own WebView2 profile for your Windows account. The dashboard sign-in lasts up to seven days across restarts, independent of CLI `logout`. On the connection form, choose **My tunnels** then **Sign out** to end it. **Open connection** (link) returns to the selected port, for example after setting up an SSH key.
+- **Manage SSH keys** uses the same relay account and Key Vault keys as the browser, not your Windows SSH files. Once connected, the Windows SSH tab releases WebView2 and uses native [libghostty-vt](https://github.com/ghostty-org/ghostty) and Avalonia. The browser uses Ghostty WASM with the same C# SSH client, terminal renderer and toolbar. Gecko previews still use WebView2 on Windows.
 - The setup row disappears when a session starts. Use **Full screen** at the right of the tab strip to expand the desktop window, and the same button to restore it.
 - The **×** on a local row disconnects and forgets just that mapping, even if the relay list is unavailable. The **×** on a viewer tab ends only that session. With viewer tabs open, closing **Manage** hides it to the tray without disconnecting them. Double-click the tray icon to return. **Exit** closes all viewer tabs.
 

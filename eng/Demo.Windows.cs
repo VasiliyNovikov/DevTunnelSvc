@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Automation;
@@ -11,8 +12,10 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.Protocol;
 using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
+using DevTunnelSvc.SshViewer;
 using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
 using DevTunnelSvc.Views;
@@ -231,7 +234,7 @@ internal static class DemoUpdate
 
 internal sealed class DemoViewer(string[] args)
 {
-    internal Control Create(Uri link, Action<string, Control> show)
+    internal Control Create(Uri link, TrayTabs tabs)
     {
         if (args is ["--test"])
         {
@@ -244,7 +247,7 @@ internal sealed class DemoViewer(string[] args)
             var page = new Uri(new Uri(origin), link.PathAndQuery);
             var session = args.Length == 6 ? args[3] : Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var profile = Path.Combine(AppContext.BaseDirectory, "demo-viewer", session);
-            return new TrayViewer(page, profile, show).CreatePage(page);
+            return new TrayViewer(page, profile, tabs, DemoShell.ConnectAsync, clipboard: null).CreatePage(page);
         }
         return TrayEditor.Hint("Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.");
     }
@@ -268,30 +271,39 @@ internal sealed class DemoViewer(string[] args)
         await WaitFor(() => detached && tabs.ItemCount == 2 && view.Catalog.Root.IsEffectivelyVisible, "Only the viewer should close.");
     }
 
-    internal static async Task CheckSessionAsync(Window window, TabStrip tabs, NativeWebView web)
+    internal static async Task CheckSessionAsync(Window window, TabStrip tabs, Control viewer)
     {
         Require(!window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Name == "Origin" && t.IsEffectivelyVisible),
             "The live viewer has a second navigation row.");
-        await web.InvokeScript("document.body.dataset.live = 'yes'");
-        await CheckFullscreenAsync(window, web);
-        var destroyed = false;
-        web.AdapterDestroyed += (_, _) => destroyed = true;
-        await web.InvokeScript("document.querySelector('#licenses').click()");
-        await CheckLinkedTabAsync(tabs, web, "Licenses");
+        await CheckFullscreenAsync(window);
+        var closed = false;
+        if (viewer is NativeWebView web)
+        {
+            web.AdapterDestroyed += (_, _) => closed = true;
+            await web.InvokeScript("document.body.dataset.live = 'yes'; import('/viewer/shared.js').then(m => m.tools.invoke('Licenses'))");
+        }
+        else
+        {
+            Require(!window.GetVisualDescendants().OfType<NativeWebView>().Any(), "The SSH terminal still contains WebView2.");
+            viewer.DetachedFromVisualTree += (_, _) => closed = true;
+            Invoke(viewer.GetControl<Button>("Licenses"));
+        }
+        await CheckLinkedTabAsync(tabs, viewer, "Licenses");
         window.Close();
-        Require(!window.IsVisible && !destroyed, "Hiding Manage ended the active viewer.");
+        Require(!window.IsVisible && !closed, "Hiding Manage ended the active viewer.");
         TrayWindowHost.Present(window);
-        Require(await web.InvokeScript("document.body.dataset.live === 'yes'") == "true", "The viewer document was replaced.");
+        if (viewer is NativeWebView restored)
+            Require(await restored.InvokeScript("document.body.dataset.live === 'yes'") == "true", "The viewer document was replaced.");
         Invoke(CloseButton(tabs));
-        await WaitFor(() => destroyed && tabs.SelectedIndex == 0, "Closing the viewer did not release WebView2 and return to Tunnels.");
+        await WaitFor(() => closed && tabs.SelectedIndex == 0, "Closing the viewer did not release its surface and return to Tunnels.");
     }
 
-    private static async Task CheckFullscreenAsync(Window window, NativeWebView web)
+    private static async Task CheckFullscreenAsync(Window window)
     {
         var previous = window.WindowState;
         var display = (window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary!).Bounds;
         var button = window.GetControl<Button>("Fullscreen");
-        Require(button.IsEffectivelyVisible && await web.InvokeScript("!document.querySelector('#fullscreen')") == "true",
+        Require(window.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "Fullscreen" && b.IsEffectivelyVisible) == button,
             "Only the native fullscreen button should be visible.");
         Invoke(button);
         await WaitFor(() => window.WindowState == WindowState.FullScreen && TrayFrame.Bounds(window).Contains(display),
@@ -301,13 +313,62 @@ internal sealed class DemoViewer(string[] args)
         await WaitFor(() => window.WindowState == previous, "Leaving full screen did not restore the window state.");
     }
 
-    private static async Task CheckLinkedTabAsync(TabStrip tabs, NativeWebView web, string title)
+    private static async Task CheckLinkedTabAsync(TabStrip tabs, Control viewer, string title)
     {
         await WaitFor(() => tabs.ItemCount == 4 && tabs.SelectedItem is TabStripItem tab &&
-            AutomationProperties.GetName(tab) == title && !web.IsEffectivelyVisible, $"{title} did not open in another tab.");
+            AutomationProperties.GetName(tab) == title && !viewer.IsEffectivelyVisible, $"{title} did not open in another tab.");
         Invoke(CloseButton(tabs));
-        await WaitFor(() => tabs.ItemCount == 3 && web.IsEffectivelyVisible, $"Closing {title} did not return to the viewer.");
+        await WaitFor(() => tabs.ItemCount == 3 && viewer.IsEffectivelyVisible, $"Closing {title} did not return to the viewer.");
     }
+}
+
+internal sealed class DemoShell(IViewerTerminal terminal)
+{
+    private const string Prompt = "\u001b[38;5;80mdemo@lab-tools\u001b[0m:\u001b[94m~\u001b[0m$ ";
+    private const string Usage = "Try: help, status, size, clear. This demo never executes commands.";
+    private readonly StringBuilder line = new();
+
+    internal static Task ConnectAsync(Uri origin, DesktopTicket ticket, IViewerTerminal terminal, CancellationToken ct)
+    {
+        Require(origin.IsLoopback && ticket.Proof == "demo-only", "The simulator only accepts a demo connection.");
+        var shell = new DemoShell(terminal);
+        terminal.Ready(shell.Read, (_, _) => { });
+        shell.Write($"\u001b[1;96mDevTunnelSvc  /  Ghostty terminal\u001b[0m\r\n{Usage}\r\n\r\n{Prompt}status\r\n");
+        shell.Write($"{shell.Reply("status")}\r\n\r\nWide characters: \u6f22\u5b57 \U0001f680\U0001f642\r\n\r\n{Prompt}");
+        return Task.Delay(Timeout.InfiniteTimeSpan, ct);
+    }
+
+    private void Read(byte[] bytes)
+    {
+        var text = Encoding.UTF8.GetString(bytes);
+        if (text is "\r" or "\n")
+        {
+            Write($"\r\n{Reply(line.ToString().Trim())}\r\n{Prompt}");
+            line.Clear();
+        }
+        else if (text == "\u007f" && line.Length != 0)
+        {
+            line.Length--;
+            Write("\b \b");
+        }
+        else if (line.Length + text.Length <= 256 && !text.Any(char.IsControl))
+        {
+            line.Append(text);
+            Write(text);
+        }
+    }
+
+    private void Write(string text) => terminal.Write(Encoding.UTF8.GetBytes(text));
+
+    private string Reply(string text) => text switch
+    {
+        "help" => Usage,
+        "status" => "atlas-web:8080    \u001b[92monline\u001b[0m\r\nlab-tools:22      \u001b[92monline\u001b[0m",
+        "size" => $"{terminal.Columns} columns, {terminal.Rows} rows",
+        "clear" => "\u001b[2J\u001b[H",
+        "" => "",
+        _ => "Unknown demo command. Type help."
+    };
 }
 
 internal static class DemoUI
@@ -568,11 +629,10 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
         var button = PortButton(name, port, "View");
         button.BringIntoView();
         Invoke(button);
-        await WaitFor(() => Tabs.SelectedIndex == 2 && Elements(view.Window).OfType<NativeWebView>().Any(w => w.IsEffectivelyVisible),
-            "Viewer tab did not render a WebView.");
-        var web = Elements(view.Window).OfType<NativeWebView>().Single();
-        await DemoCapture.SaveViewerAsync(view.Window, web, Path.ChangeExtension(path, viewer + ".png"));
-        await DemoViewer.CheckSessionAsync(view.Window, Tabs, web);
+        await WaitFor(() => Tabs.SelectedIndex == 2, "Viewer tab did not open.");
+        var page = (UserControl)((TabStripItem)Tabs.SelectedItem!).Tag!;
+        var surface = await DemoViewerCapture.SaveViewerAsync(view.Window, page, Path.ChangeExtension(path, viewer + ".png"));
+        await DemoViewer.CheckSessionAsync(view.Window, Tabs, surface);
     }
 
     internal async Task CheckHostingAsync()

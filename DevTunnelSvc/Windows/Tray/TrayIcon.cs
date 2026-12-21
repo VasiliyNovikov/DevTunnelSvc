@@ -30,7 +30,7 @@ internal sealed class TrayIcon : IDisposable
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pump = TrayApplication.RunAsync(async () =>
         {
-            using var windows = new TrayWindows(title, login, createViewer, allowApps: pipe is not ManagedPipe, new TrayLayoutFile(layoutDirectory, log));
+            await using var windows = new TrayWindows(title, login, createViewer, allowApps: pipe is not ManagedPipe, new TrayLayoutFile(layoutDirectory, log));
             using var flyout = new TrayFlyout();
             using var icon = new NotificationArea(flyout, title, tryShowToast, shutdown.Token);
             using var actions = new TrayMenu(pipe, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, icon.NotifyUpToDate, log);
@@ -146,9 +146,10 @@ internal sealed class TrayPopup
     }
 }
 
-internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory createViewer, bool allowApps, TrayLayoutFile layout) : IDisposable
+internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory createViewer, bool allowApps, TrayLayoutFile layout) : IAsyncDisposable
 {
     private readonly Dictionary<string, TrayDialog> notices = new(StringComparer.Ordinal);
+    private readonly List<Task> sessions = [];
     private TrayManageDialog? manage;
     internal TrayManageDialog? Manage => manage;
 
@@ -156,7 +157,7 @@ internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory c
     {
         if (manage is null)
         {
-            manage = new(change, login, createViewer, allowApps, layout);
+            manage = new(change, login, createViewer, allowApps, layout, Track);
             manage.Window.Title = $"{title} Manage";
             manage.Window.Closed += (_, _) => manage = null;
         }
@@ -176,9 +177,16 @@ internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory c
         TrayWindowHost.Present(dialog.Window);
     }
 
-    public void Dispose()
+    private void Track(Task session)
+    {
+        sessions.RemoveAll(task => task.IsCompletedSuccessfully);
+        sessions.Add(session);
+    }
+
+    public async ValueTask DisposeAsync()
     {
         foreach (var dialog in notices.Values.ToArray()) dialog.Window.Close();
         manage?.CloseForExit();
+        await Task.WhenAll(sessions);
     }
 }

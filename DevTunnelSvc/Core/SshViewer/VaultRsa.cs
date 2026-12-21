@@ -6,7 +6,7 @@ using Org.BouncyCastle.Crypto.Signers;
 using Org.BouncyCastle.Crypto.Utilities;
 using Buffer = Microsoft.DevTunnels.Ssh.Buffer;
 
-namespace DevTunnelSvc.BrowserSsh;
+namespace DevTunnelSvc.SshViewer;
 
 internal sealed class VaultRsa : PublicKeyAlgorithm
 {

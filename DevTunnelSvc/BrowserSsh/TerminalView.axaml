@@ -1,3 +1,0 @@
-<Grid xmlns="https://github.com/avaloniaui" Background="Black" ClipToBounds="True">
-    <Image Name="Display" Stretch="Fill" AutomationProperties.Name="SSH terminal" />
-</Grid>

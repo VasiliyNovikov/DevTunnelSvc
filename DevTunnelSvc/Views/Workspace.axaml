@@ -1,21 +1,21 @@
 <UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:DevTunnelSvc.Views"
-             FontFamily="{DynamicResource ContentControlThemeFontFamily}" FontSize="14"
+             Name="WorkspaceView" FontFamily="{DynamicResource ContentControlThemeFontFamily}" FontSize="14"
              Foreground="{DynamicResource TextFillColorPrimaryBrush}" Background="{DynamicResource ApplicationPageBackgroundThemeBrush}">
     <UserControl.Styles>
-        <Style Selector="UserControl:not(.desktop) Border.card"><Setter Property="Margin" Value="16" /></Style>
-        <Style Selector="UserControl.compact Border.card"><Setter Property="Margin" Value="4" /></Style>
+        <Style Selector="UserControl#WorkspaceView:not(.desktop) Border.card"><Setter Property="Margin" Value="16" /></Style>
+        <Style Selector="UserControl#WorkspaceView.compact Border.card"><Setter Property="Margin" Value="4" /></Style>
         <Style Selector="TextBlock.title"><Setter Property="Text" Value="Available tunnels" /></Style>
         <Style Selector="UserControl.compact TextBlock.title"><Setter Property="Text" Value="Tunnels" /></Style>
         <Style Selector="UserControl.compact TextBlock#Summary, UserControl.compact AccessText.createLabel">
             <Setter Property="IsVisible" Value="False" />
         </Style>
-        <Style Selector="UserControl:not(.table) Grid.header, UserControl:not(.table) TextBlock.metric, UserControl.table TextBlock.details">
+        <Style Selector="UserControl#WorkspaceView:not(.table) Grid.header, UserControl#WorkspaceView:not(.table) TextBlock.metric, UserControl.table TextBlock.details">
             <Setter Property="IsVisible" Value="False" />
         </Style>
-        <Style Selector="UserControl:not(.table) StackPanel.identity"><Setter Property="Grid.ColumnSpan" Value="5" /></Style>
+        <Style Selector="UserControl#WorkspaceView:not(.table) StackPanel.identity"><Setter Property="Grid.ColumnSpan" Value="5" /></Style>
         <Style Selector="UserControl.table Grid.ports"><Setter Property="Grid.Column" Value="1" /></Style>
-        <Style Selector="UserControl:not(.table) Grid.ports">
+        <Style Selector="UserControl#WorkspaceView:not(.table) Grid.ports">
             <Setter Property="Grid.ColumnSpan" Value="5" />
             <Setter Property="Grid.Row" Value="1" />
             <Setter Property="Margin" Value="0,5,0,3" />

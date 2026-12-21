@@ -3,20 +3,17 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Net.WebSockets;
-using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Relay;
-using DevTunnelSvc.Relay.Pages;
 using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.Net.Http.Headers;
 using OpenTelemetry;
@@ -683,7 +680,7 @@ public sealed partial class RelayTests
     {
         using var catalog = await relay.Http.GetAsync("/?handler=Catalog", relay.Token);
         Assert.AreEqual(HttpStatusCode.Unauthorized, catalog.StatusCode);
-        Assert.Contains("Sign in with GitHub", await relay.Http.GetStringAsync("/", relay.Token));
+        Assert.AreEqual("welcome", Screen(await relay.Http.GetStringAsync("/", relay.Token)).Page);
     }
 
     [TestMethod]
@@ -719,14 +716,14 @@ public sealed partial class RelayTests
         await using var relay = await LoopbackRelay.StartAsync("42");
         var browser = relay.Http;
         var ct = relay.Token;
-        Assert.Contains("Sign in with GitHub", await browser.GetStringAsync("/", ct));
+        Assert.AreEqual("welcome", Screen(await browser.GetStringAsync("/", ct)).Page);
         await SignInBrowserAsync(relay);
         var dashboard = await browser.GetStringAsync("/", ct);
-        Assert.Contains("test-user", dashboard);
-        Assert.Contains($"devtunnelsvc server add azure https://{relay.Origin.Authority}", dashboard);
+        Assert.AreEqual("test-user", Screen(dashboard).User);
+        Assert.AreEqual($"devtunnelsvc server add azure https://{relay.Origin.Authority}", Screen(dashboard).Command);
         Assert.DoesNotContain("devtunnelsvc login --server", dashboard);
         Assert.DoesNotContain("test-only", dashboard);
-        Assert.DoesNotContain("role=\"alert\"", dashboard);
+        Assert.IsNull(Screen(dashboard).Error);
         using var denied = await browser.GetAsync(RelayApi.Tunnels, ct);
         Assert.AreEqual(HttpStatusCode.Unauthorized, denied.StatusCode);
         using var forged = await browser.PostAsync("/?handler=Create", null, ct);
@@ -741,8 +738,7 @@ public sealed partial class RelayTests
         }
         await Submit("Create");
         var duplicate = await Submit("Create", HttpStatusCode.Conflict);
-        Assert.Contains("role=\"alert\"", duplicate);
-        Assert.Contains("This tunnel already exists.", duplicate);
+        Assert.AreEqual("This tunnel already exists.", Screen(duplicate).Error);
         Assert.Contains("dash", await browser.GetStringAsync("/?handler=Catalog", ct));
         await Submit("Delete");
         Assert.IsEmpty(relay.Registry.List(42));
@@ -751,29 +747,22 @@ public sealed partial class RelayTests
     }
 
     [TestMethod]
-    public void DashboardCannotDeleteAnotherAccountsTunnelOrAnActiveHost()
+    public async Task DashboardCannotDeleteAnotherAccountsTunnelOrAnActiveHost()
     {
-        using var meter = new Meter(nameof(DashboardCannotDeleteAnotherAccountsTunnelOrAnActiveHost));
-        var registry = new TunnelRegistry(TimeProvider.System, meter);
-        IndexModel Dashboard(string id)
-        {
-            var principal = new ClaimsPrincipal(new ClaimsIdentity([new(ClaimTypes.NameIdentifier, id), new(ClaimTypes.Name, "same-handle")], "test"));
-            return new(registry) { PageContext = new PageContext { HttpContext = new DefaultHttpContext { User = principal } } };
-        }
-        var owner = Dashboard("42");
-        var stranger = Dashboard("73");
-        owner.OnPostCreate("web");
-        stranger.OnPostDelete("web");
-        Assert.AreEqual(404, stranger.Response.StatusCode);
-        using var session = new RelaySession(42, DateTimeOffset.UtcNow.AddMinutes(15));
-        var host = registry.Claim(session, "web");
-        owner.OnPostDelete("web");
-        Assert.AreEqual(409, owner.Response.StatusCode);
-        Assert.Contains("Unhost", owner.ModelState.Values.Single().Errors.Single().ErrorMessage);
-        registry.Release(host);
-        owner.OnPostDelete("web");
-        Assert.IsEmpty(registry.List(42));
-        Assert.IsTrue(owner.OnPostLogout() is Microsoft.AspNetCore.Mvc.SignOutResult { Properties.RedirectUri: "/" });
+        await using var relay = await LoopbackRelay.StartAsync();
+        await SignInBrowserAsync(relay);
+        relay.Registry.Allocate(73, "web", ensure: false);
+        await SubmitAsync(relay, "/?handler=Delete", new() { ["name"] = "web" }, HttpStatusCode.NotFound);
+        Assert.HasCount(1, relay.Registry.List(73));
+        await SubmitAsync(relay, "/?handler=Create", new() { ["name"] = "web" });
+        using var session = new RelaySession(42, relay.Clock.GetUtcNow().AddMinutes(15));
+        var host = relay.Registry.Claim(session, "web");
+        var conflict = await SubmitAsync(relay, "/?handler=Delete", new() { ["name"] = "web" }, HttpStatusCode.Conflict);
+        Assert.Contains("Unhost", Screen(conflict).Error!);
+        relay.Registry.Release(host);
+        await SubmitAsync(relay, "/?handler=Delete", new() { ["name"] = "web" });
+        Assert.IsEmpty(relay.Registry.List(42));
+        Assert.HasCount(1, relay.Registry.List(73));
     }
 
     [TestMethod]

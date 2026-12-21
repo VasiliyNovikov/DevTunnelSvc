@@ -17,9 +17,9 @@ using Org.BouncyCastle.Security;
 using Buffer = Microsoft.DevTunnels.Ssh.Buffer;
 using SshEcdsa = Microsoft.DevTunnels.Ssh.Algorithms.ECDsa;
 
-namespace DevTunnelSvc.BrowserSsh;
+namespace DevTunnelSvc.SshViewer;
 
-internal static class BrowserAlgorithms
+internal static class ViewerAlgorithms
 {
     private static readonly ECDomainParameters Curve = new(CustomNamedCurves.GetByName("secp256r1"));
 

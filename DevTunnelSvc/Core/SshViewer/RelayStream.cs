@@ -2,20 +2,18 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using DevTunnelSvc.Protocol;
 
-namespace DevTunnelSvc.BrowserSsh;
+namespace DevTunnelSvc.SshViewer;
 
 // The SSH SDK reads one byte stream. The relay also sends a greeting and a single signing reply as text frames.
-internal sealed class RelayStream : Stream
+internal sealed class RelayStream(ClientWebSocket socket) : Stream
 {
-    private readonly ClientWebSocket socket = new();
     private readonly SemaphoreSlim writer = new(1, 1);
     private readonly byte[] block = new byte[RelayWire.BlockSize];
     private ReadOnlyMemory<byte> pending;
     private TaskCompletionSource<SshReply>? signing;
 
-    internal async Task<SshGreeting> ConnectAsync(Uri url, CancellationToken ct)
+    internal async Task<SshGreeting> ReadGreetingAsync(CancellationToken ct)
     {
-        await socket.ConnectAsync(url, ct);
         var length = await RelayWire.ReadMessageAsync(socket, block, WebSocketMessageType.Text, ct);
         return JsonSerializer.Deserialize(block.AsSpan(0, length), TerminalJson.Default.SshGreeting)
             ?? throw new InvalidDataException("Missing SSH greeting.");
@@ -77,7 +75,6 @@ internal sealed class RelayStream : Stream
         if (disposing)
         {
             signing?.TrySetCanceled();
-            socket.Dispose();
             writer.Dispose();
         }
         base.Dispose(disposing);

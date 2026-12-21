@@ -10,5 +10,6 @@
             </Button>
         </Grid>
         <ContentControl Grid.Row="1" Name="Page" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <ContentControl Grid.Row="1" Name="Native" IsVisible="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
     </Grid>
 </UserControl>

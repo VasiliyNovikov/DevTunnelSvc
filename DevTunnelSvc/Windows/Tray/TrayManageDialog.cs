@@ -19,13 +19,13 @@ internal sealed class TrayManageDialog
     internal Window? Editor { get; private set; }
     private bool busy;
 
-    internal TrayManageDialog(TrayChange change, TrayLogin login, ViewerFactory createViewer, bool allowApps, TrayLayoutFile layout)
+    internal TrayManageDialog(TrayChange change, TrayLogin login, ViewerFactory createViewer, bool allowApps, TrayLayoutFile layout, Action<Task> track)
     {
         this.change = change;
         Window.GetControl<ContentControl>("Catalog").Content = Catalog.Root;
         TrayWindowHost.Prepare(Window, 1080, 800, resizable: true);
         Window.ShowInTaskbar = Window.CanMinimize = true;
-        tabs = new(Window);
+        tabs = new(Window, track);
         new TrayPlacement(layout, Window).Attach();
         registration = new(login, Activity, Window.GetControl<Button>("CancelLogin"), ApplyAsync);
         tables = new(Catalog, Mappings);
@@ -69,7 +69,7 @@ internal sealed class TrayManageDialog
     {
         try
         {
-            var page = createViewer(TrayViewer.Address(tables.Local, port), tabs.Add);
+            var page = createViewer(TrayViewer.Address(tables.Local, port), tabs);
             tabs.Add($"{port.Tunnel}:{port.Number}", page);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)

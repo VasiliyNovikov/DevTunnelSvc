@@ -51,7 +51,7 @@ export async function createScreen() {
     const vt = ghostty.createTerminal(80, 24, { scrollbackLimit: 5000 });
     const lifetime = new AbortController();
     const options = { signal: lifetime.signal };
-    let offset = 0, cols = 80, rows = 24, width, height;
+    let offset = 0, cols = 80, rows = 24, width, height, top = 0;
     let paint, scale, send, resize, frame, keyboard;
     let anchor = -1, end = -1;
     const selection = {
@@ -68,11 +68,11 @@ export async function createScreen() {
     function cellAt(e) {
         const box = output.getBoundingClientRect();
         const x = Math.min(cols - 1, Math.max(0, Math.floor((e.clientX - box.left) / width)));
-        const y = Math.min(rows - 1, Math.max(0, Math.floor((e.clientY - box.top) / height)));
+        const y = Math.min(rows - 1, Math.max(0, Math.floor((e.clientY - box.top - top) / height)));
         return y * cols + x;
     }
     output.addEventListener('pointerdown', e => {
-        if (e.button !== 0 || !paint) return;
+        if (e.button !== 0 || !keyboard || e.clientY < output.getBoundingClientRect().top + top) return;
         output.setPointerCapture(e.pointerId);
         anchor = end = cellAt(e);
         input.focus({ preventScroll: true });
@@ -84,6 +84,7 @@ export async function createScreen() {
         invalidate();
     }, options);
     output.addEventListener('pointerup', e => {
+        if (!output.hasPointerCapture(e.pointerId)) return;
         if (anchor === end) clear();
         input.focus({ preventScroll: true });
         invalidate();
@@ -118,8 +119,10 @@ export async function createScreen() {
     return {
         get cols() { return cols; },
         get rows() { return rows; },
+        get top() { return top; },
         attach(draw, zoom) { paint = draw; scale = zoom; },
-        fit(columns, lines, cellWidth, cellHeight) {
+        fit(columns, lines, cellWidth, cellHeight, surfaceHeight) {
+            top = output.clientHeight - surfaceHeight;
             width = cellWidth;
             height = cellHeight;
             if (cols !== columns || rows !== lines) {

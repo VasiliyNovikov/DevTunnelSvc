@@ -35,7 +35,7 @@ internal static class RelayApplication
         ConfigureCatalog(builder, clock);
         builder.Services.AddSingleton<RelaySockets>();
         builder.Services.AddHostedService<ExpiryWorker>();
-        builder.Services.AddRazorPages();
+        builder.Services.AddControllersWithViews();
         builder.Services.AddOpenApi(RelayApi.Version, RelayDocument.Configure);
         RelayPolicy.ConfigureLimits(builder);
         var app = builder.Build();
@@ -105,7 +105,7 @@ internal static class RelayRoutes
         app.UseAuthentication();
         app.UseAuthorization();
         BrowserSites.AddStaticFiles(app);
-        app.MapRazorPages();
+        app.MapControllers().ExcludeFromDescription();
         app.MapGet("/login", BrowserLogin.Login).ExcludeFromDescription();
         app.MapGet("/healthz", () => Results.Ok()).ExcludeFromDescription();
         app.MapOpenApi();

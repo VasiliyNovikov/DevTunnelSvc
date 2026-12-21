@@ -1,0 +1,39 @@
+<Grid xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      RowDefinitions="Auto,*,Auto">
+    <Button Name="Commands" Content="CLI commands" Margin="16,10,16,0" />
+    <ContentControl Grid.Row="1" Name="Workspace" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+    <ScrollViewer Grid.Row="1" Name="Setup" Margin="16" IsVisible="False">
+        <StackPanel Spacing="10">
+            <TextBlock Classes="heading" Text="Set up a machine" />
+            <TextBlock TextWrapping="Wrap" Text="Run this command on each machine. Approve the GitHub sign-in, then use the commands below with your tunnel name." />
+            <ItemsControl Name="Examples">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                        <Border Classes="card" Margin="0,0,0,8">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <SelectableTextBlock Text="{Binding}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Content="Copy" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+    </ScrollViewer>
+    <TextBlock Name="Expiry" Grid.Row="2" Margin="16,0,16,6" Classes="secondary" TextWrapping="Wrap"
+               Text="Offline tunnels expire after 14 days. Total traffic includes previously published ports." />
+    <Grid Grid.RowSpan="3" Name="Dialog" Background="#64000000" IsVisible="False">
+        <Border Classes="card" Background="{DynamicResource ApplicationPageBackgroundThemeBrush}"
+                MaxWidth="450" Margin="16" Padding="22" VerticalAlignment="Center">
+            <StackPanel Spacing="14">
+                <TextBlock Name="Question" Classes="heading" TextWrapping="Wrap" />
+                <TextBox Name="Name" PlaceholderText="Tunnel name" AutomationProperties.Name="Tunnel name" MaxLength="32" />
+                <TextBlock Name="Hint" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+                    <Button Name="Accept" Classes="accent" MinWidth="84" />
+                    <Button Name="Cancel" Content="Cancel" MinWidth="84" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Grid>

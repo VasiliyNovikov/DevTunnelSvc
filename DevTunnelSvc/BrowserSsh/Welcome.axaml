@@ -1,0 +1,11 @@
+<ScrollViewer xmlns="https://github.com/avaloniaui">
+    <Border Classes="card" MaxWidth="450" Margin="16,60,16,16" Padding="24" VerticalAlignment="Top">
+        <StackPanel Spacing="16">
+            <TextBlock Text="Connect your machines" Classes="heading" TextWrapping="Wrap" />
+            <TextBlock Text="Use the same GitHub account on both machines. Only you can see and connect to your tunnels." TextWrapping="Wrap" />
+            <TextBlock Classes="secondary" TextWrapping="Wrap"
+                       Text="You'll stay signed in on this browser for seven days unless you sign out. Sign out on shared devices." />
+            <Button Classes="accent" Name="Login" Content="Sign in with GitHub" HorizontalAlignment="Right" />
+        </StackPanel>
+    </Border>
+</ScrollViewer>

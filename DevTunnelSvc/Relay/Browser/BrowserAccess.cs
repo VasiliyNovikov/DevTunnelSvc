@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Text;
+using DevTunnelSvc.Protocol;
 using Microsoft.AspNetCore.Authentication.Cookies;
 
 namespace DevTunnelSvc.Relay;
@@ -16,6 +18,7 @@ internal sealed class ViewerGrant(BrowserRoute route, ViewerTarget target, Brows
     internal Guid Id { get; } = Guid.NewGuid();
     internal string Cookie => "__Host-view-" + Id.ToString("N");
     internal string? Proof { get; set; }
+    internal bool Desktop { get; init; }
     internal CancellationToken Ended => lifetime.Ended;
     internal string? HostFingerprint { get; set; }
     public void Dispose() => lifetime.Dispose();
@@ -56,7 +59,17 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
         Remove(v => v.Login.Id == id);
     }
 
-    internal Guid Issue(ClaimsPrincipal principal, string tunnel, int port, ViewerTarget target)
+    internal Guid Issue(ClaimsPrincipal principal, string tunnel, int port, ViewerTarget target) =>
+        Issue(principal, tunnel, port, target, desktop: false).Id;
+
+    internal DesktopTicket IssueDesktop(ClaimsPrincipal principal, string tunnel, int port, ViewerTarget target)
+    {
+        if (target.Protocol != "ssh") throw RelayError.Missing();
+        var grant = Issue(principal, tunnel, port, target, desktop: true);
+        return new(grant.Id, grant.Proof!);
+    }
+
+    private ViewerGrant Issue(ClaimsPrincipal principal, string tunnel, int port, ViewerTarget target, bool desktop)
     {
         var user = BrowserLogin.AccountId(principal) ?? throw RelayError.Missing();
         allowed.Require(user);
@@ -71,9 +84,13 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
             if (target.Protocol == "ssh") profile.Key(target.KeyId);
             if (viewers.Count >= 512 || viewers.Values.Count(v => v.Route.User == user) >= 16) throw RelayError.Full();
             var grant = new ViewerGrant(registry.Capture(user, tunnel, port), target, login, now.AddMinutes(1))
-            { HostFingerprint = profile.Fingerprint(tunnel, port) };
+            {
+                HostFingerprint = profile.Fingerprint(tunnel, port),
+                Desktop = desktop,
+                Proof = desktop ? RandomNumberGenerator.GetHexString(64) : null
+            };
             viewers.Add(grant.Id, grant);
-            return grant.Id;
+            return grant;
         }
     }
 
@@ -103,8 +120,8 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
         lock (gate)
         {
             var request = context.Request;
-            var grant = Require(id, context, request.Host.Host);
-            if (grant.Proof is not { Length: 64 } proof || request.Cookies[grant.Cookie] != proof)
+            var grant = request.Headers.Authorization.Count == 0 ? Require(id, context, request.Host.Host) : RequireDesktop(id, context);
+            if (grant.Proof is not { Length: 64 } proof || (!grant.Desktop && request.Cookies[grant.Cookie] != proof))
                 throw RelayError.Missing();
             grant.Proof = "";
             grant.Deadline = grant.Login.Expires;
@@ -112,12 +129,25 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
         }
     }
 
+    // The signed-in dashboard already approved this SSH session. Only the native
+    // client can present its single-use proof; the dashboard cookie stays in WebView2.
+    private ViewerGrant RequireDesktop(Guid id, HttpContext context)
+    {
+        sites.RequireDashboard(context.Request);
+        if (context.Request.Headers.ContainsKey("Origin") || !viewers.TryGetValue(id, out var grant) ||
+            !grant.Desktop || Expired(grant) || grant.Proof is not { Length: 64 } proof) throw RelayError.Missing();
+        var header = context.Request.Headers.Authorization.ToString();
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(header), Encoding.UTF8.GetBytes("Viewer " + proof)))
+            throw RelayError.Missing();
+        return grant;
+    }
+
     private ViewerGrant Require(Guid id, HttpContext context, string? origin)
     {
         var request = context.Request;
         if (origin is null || request.Headers.Origin.ToString() != BrowserSites.Origin(request, origin))
             throw new RelayError(403, "Unexpected viewer origin.");
-        if (!viewers.TryGetValue(id, out var grant) || Expired(grant) ||
+        if (!viewers.TryGetValue(id, out var grant) || grant.Desktop || Expired(grant) ||
             !sites.Site(grant.Target.Protocol).Equals(request.Host.Host, StringComparison.OrdinalIgnoreCase))
             throw RelayError.Missing();
         // When the login cookie is present by design, require the very same
