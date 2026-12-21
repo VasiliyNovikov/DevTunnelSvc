@@ -393,13 +393,14 @@ public sealed partial class RelayTests
     {
         await ClickAsync(Portal(page), page.ViewportSize!.Width - 145, 23);
         await WaitForPortalAsync(page, "keys");
-        await ClickAsync(Portal(page), 230, 260);
-        await page.Keyboard.TypeAsync("browser");
-        await page.Keyboard.PressAsync("Tab");
-        await page.Keyboard.PressAsync("Tab");
-        await page.Keyboard.PressAsync("Enter");
+        await TypeInPortalAsync(page, 230, 260, "browser");
+        var add = await page.RunAndWaitForResponseAsync(() => page.Keyboard.PressAsync("Enter"),
+            new Uri(origin, "/keys?handler=Add").AbsoluteUri);
+        Assert.AreEqual((int)HttpStatusCode.Redirect, add.Status);
         await page.WaitForFunctionAsync("() => document.body?.dataset.ready && JSON.parse(document.body.dataset.screen).keys.length === 1");
-        Assert.StartsWith("ssh-rsa ", Screen(await page.ContentAsync()).Keys.Single().PublicKey!);
+        var key = Screen(await page.ContentAsync()).Keys.Single();
+        Assert.AreEqual("browser", key.Label);
+        Assert.StartsWith("ssh-rsa ", key.PublicKey!);
         await page.GotoAsync(origin.AbsoluteUri);
         await WaitForPortalAsync(page, "dashboard");
         await SelectViewerAsync(page, origin, port, "ssh");

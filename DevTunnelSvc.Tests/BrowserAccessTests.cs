@@ -171,9 +171,7 @@ public sealed partial class RelayTests
 
         async Task Rejected(DesktopTicket ticket, string? host = null, string? origin = null)
         {
-            using var socket = new ClientWebSocket();
-            socket.Options.CollectHttpResponseDetails = true;
-            socket.Options.SetRequestHeader("Authorization", "Viewer " + ticket.Proof);
+            using var socket = AuthorizedSocket("Viewer " + ticket.Proof);
             if (host is not null) socket.Options.SetRequestHeader("Host", host);
             if (origin is not null) socket.Options.SetRequestHeader("Origin", origin);
             var target = new Viewer(relay.Origin.Authority, ticket.Id, "");

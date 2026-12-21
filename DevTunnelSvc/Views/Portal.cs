@@ -37,6 +37,17 @@ internal sealed class Portal
 
     private void Submit(PortalRequest request) => Requested?.Invoke(request);
 
+    internal static void BindSubmit(Control form, Button button, Action submit)
+    {
+        button.Click += (_, _) => submit();
+        form.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter || e.Source is not TextBox || !button.IsEffectivelyEnabled) return;
+            e.Handled = true;
+            submit();
+        };
+    }
+
     internal void Show(Control content) => Root.GetControl<ContentControl>("Content").Content = content;
 
     internal void Fail(string text)
@@ -92,19 +103,8 @@ internal sealed class Connection
         protocol.SelectedIndex = Math.Max(0, names.IndexOf(page.SelectedProtocol));
         protocol.SelectionChanged += (_, _) => SelectProtocol();
         SelectProtocol();
-        BindActions(submit, fail);
-    }
-
-    private void BindActions(Action<PortalRequest> submit, Action<string> fail)
-    {
         Root.GetControl<Button>("ManageKeys").Click += (_, _) => submit(new("keys"));
-        connect.Click += (_, _) => Connect(submit, fail);
-        Root.KeyDown += (_, e) =>
-        {
-            if (e.Key != Key.Enter || e.Source is not TextBox || !connect.IsEnabled) return;
-            e.Handled = true;
-            Connect(submit, fail);
-        };
+        Portal.BindSubmit(Root, connect, () => Connect(submit, fail));
     }
 
     private static List<string> EnabledProtocols(PortalPage page)
@@ -152,9 +152,9 @@ internal static class KeyManager
         if (page.Demo) ShowDemo(root, source);
         var label = root.GetControl<TextBox>("Label");
         var add = root.GetControl<Button>("Add");
-        add.Click += (_, _) => submit(new("add", label.Text, source.SelectedIndex - 1));
         add.IsEnabled = false;
-        label.TextChanged += (_, _) => add.IsEnabled = !string.IsNullOrWhiteSpace(label.Text);
+        label.TextChanging += (_, _) => add.IsEnabled = !string.IsNullOrWhiteSpace(label.Text);
+        Portal.BindSubmit(root, add, () => submit(new("add", label.Text, source.SelectedIndex - 1)));
         root.AddHandler(Button.ClickEvent, (_, e) =>
         {
             if (e.Source is Button button) RowAction(page, button, submit);

@@ -29,6 +29,14 @@ public sealed partial class RelayTests
         Mapping.Create(true, Tunnel, port, ((IPEndPoint)app.LocalEndpoint).Port);
     private static Mapping Client(LoopbackRelay relay, int port = 8080) => Mapping.Create(false, Tunnel, port, relay.Ports.Reserve());
 
+    private static ClientWebSocket AuthorizedSocket(string authorization)
+    {
+        var socket = new ClientWebSocket();
+        socket.Options.CollectHttpResponseDetails = true;
+        socket.Options.SetRequestHeader("Authorization", authorization);
+        return socket;
+    }
+
     private static async Task<TcpClient> CallAsync(Mapping listener, CancellationToken ct)
     {
         var caller = new TcpClient();
@@ -405,9 +413,7 @@ public sealed partial class RelayTests
         Assert.AreEqual(HttpStatusCode.Forbidden, rejected.StatusCode);
         using var catalog = await relay.RequestAsync(HttpMethod.Get, RelayApi.Tunnels, previous.Token);
         Assert.AreEqual(HttpStatusCode.Forbidden, catalog.StatusCode);
-        using var socket = new ClientWebSocket();
-        socket.Options.CollectHttpResponseDetails = true;
-        socket.Options.SetRequestHeader("Authorization", $"Bearer {previous.Token}");
+        using var socket = AuthorizedSocket($"Bearer {previous.Token}");
         var host = new UriBuilder(relay.Origin) { Scheme = "wss", Path = $"{RelayApi.Tunnels}/web/host" };
         await Assert.ThrowsAsync<WebSocketException>(() => socket.ConnectAsync(host.Uri, relay.Transport, ct));
         Assert.AreEqual(HttpStatusCode.Forbidden, socket.HttpStatusCode);

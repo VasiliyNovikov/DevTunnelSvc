@@ -161,8 +161,7 @@ internal static class DemoBrowser
 
         await ClickAsync(Portal(page), 1060, 24);
         await CaptureKeysAsync("keys.png");
-        await ClickAsync(Portal(page), 184, 243);
-        await page.Keyboard.TypeAsync("test-key");
+        await TypeInPortalAsync(page, 184, 243, "test-key");
         await ClickAsync(Portal(page), 340, 245);
         await WaitForKeyAsync(page, true);
         await page.GotoAsync(origin + "/connect?name=lab-tools&port=2222");

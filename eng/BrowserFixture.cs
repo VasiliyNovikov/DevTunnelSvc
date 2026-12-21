@@ -52,12 +52,17 @@ internal static class BrowserFixture
     internal static Task<IPage> OpenPortAsync(IPage catalog, float y) =>
         catalog.Context.RunAndWaitForPageAsync(() => ClickAsync(Portal(catalog), 251, y), new() { Timeout = 10000 });
 
-    internal static async Task LoginAsync(IPage page, string username)
+    internal static async Task TypeInPortalAsync(IPage page, float x, float y, string text)
     {
-        await ClickAsync(Portal(page), page.ViewportSize!.Width / 2, 274);
-        await page.Keyboard.TypeAsync(username);
-        await PaintAsync(Portal(page));
+        var portal = Portal(page);
+        await ClickAsync(portal, x, y);
+        await Assertions.Expect(portal.Locator("input:focus,textarea:focus")).ToHaveCountAsync(1);
+        await page.Keyboard.TypeAsync(text);
+        await PaintAsync(portal);
     }
+
+    internal static Task LoginAsync(IPage page, string username) =>
+        TypeInPortalAsync(page, page.ViewportSize!.Width / 2, 274, username);
 
     internal static Task ViewerToolAsync(IPage page, string name)
     {
