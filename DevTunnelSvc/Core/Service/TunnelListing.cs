@@ -5,12 +5,19 @@ namespace DevTunnelSvc.Service;
 
 internal sealed record TunnelListing(IReadOnlyList<TunnelSummary> Tunnels, string? Error = null)
 {
+    internal const string Command = "tray-catalog";
+    public Dictionary<string, string> Accounts { get; init; } = [];
+
     internal static async Task<TunnelListing> ReadAsync(IReadOnlyList<RelayTunnelProvider> relays, CancellationToken ct)
     {
         if (relays.Count == 0) return new([], RelayServers.NoneRegistered);
         var results = await Task.WhenAll(relays.Select(relay => ReadRelayAsync(relay, ct)));
         var errors = results.Select(r => r.Error).OfType<string>().ToArray();
-        return new([.. results.SelectMany(r => r.Tunnels)], errors.Length == 0 ? null : string.Join(Environment.NewLine, errors));
+        var listing = new TunnelListing([.. results.SelectMany(r => r.Tunnels)], errors.Length == 0 ? null : string.Join(Environment.NewLine, errors));
+        // The first listing after a restart also exchanges the saved grant, even for an empty catalog.
+        foreach (var relay in relays)
+            if (relay.Login.Account is { } account) listing.Accounts.Add(relay.Server.Name, account);
+        return listing;
     }
 
     private static async Task<TunnelListing> ReadRelayAsync(RelayTunnelProvider relay, CancellationToken ct)

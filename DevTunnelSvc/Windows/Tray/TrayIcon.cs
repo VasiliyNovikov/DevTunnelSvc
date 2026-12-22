@@ -16,24 +16,24 @@ internal sealed class TrayIcon : IDisposable
     private int disposed;
 
     internal TrayIcon(string pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped, Action requirePublished)
-        : this(pipe, log, queries, stopped, "DevTunnelSvc", tag =>
+        : this(pipe, Service.Control.SendAsync, log, queries, stopped, "DevTunnelSvc", tag =>
         {
             requirePublished();
             return TrayMenu.StartWorker(ServiceLifetime.ApplicationExecutable(), Environment.ProcessId, tag, Process.Start);
         }, ShellIconData.TryShowToast, WindowsPlatform.SignInFromTrayAsync, TrayViewer.Create, InstanceLease.DefaultDirectory, (icon, _, _) => icon.Show())
     { }
 
-    internal TrayIcon(ControlPipe pipe, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
+    internal TrayIcon(ControlPipe pipe, TraySend send, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
         string title, Func<string, Process> launchUpdate, Func<ShellIconData, string, string, bool> tryShowToast,
         TrayLogin login, ViewerFactory createViewer, string? layoutDirectory, Action<NotificationArea, TrayMenu, TrayWindows> initialize)
     {
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pump = TrayApplication.RunAsync(async () =>
         {
-            using var windows = new TrayWindows(title, login, createViewer, allowApps: pipe is not ManagedPipe, new TrayLayoutFile(layoutDirectory, log));
+            await using var windows = new TrayWindows(title, login, createViewer, allowApps: pipe is not ManagedPipe, new TrayLayoutFile(layoutDirectory, log));
             using var flyout = new TrayFlyout();
             using var icon = new NotificationArea(flyout, title, tryShowToast, shutdown.Token);
-            using var actions = new TrayMenu(pipe, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, icon.NotifyUpToDate, log);
+            using var actions = new TrayMenu(pipe, send, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, icon.NotifyUpToDate, log);
             var popup = new TrayPopup(flyout, windows, actions, shutdown.Token);
             icon.MenuRequested += popup.Show;
             icon.ManageRequested += popup.OpenManage;
@@ -146,11 +146,10 @@ internal sealed class TrayPopup
     }
 }
 
-internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory createViewer, bool allowApps, TrayLayoutFile layout) : IDisposable
+internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory createViewer, bool allowApps, TrayLayoutFile layout) : IAsyncDisposable
 {
     private readonly Dictionary<string, TrayDialog> notices = new(StringComparer.Ordinal);
-    private readonly HashSet<Window> viewers = [];
-    internal IReadOnlyCollection<Window> Viewers => viewers;
+    private readonly List<Task> sessions = [];
     private TrayManageDialog? manage;
     internal TrayManageDialog? Manage => manage;
 
@@ -158,29 +157,13 @@ internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory c
     {
         if (manage is null)
         {
-            manage = new(change, login, OpenViewer, allowApps, layout);
+            manage = new(change, login, createViewer, allowApps, layout, Track);
             manage.Window.Title = $"{title} Manage";
             manage.Window.Closed += (_, _) => manage = null;
         }
         var target = manage.Refresh(local);
         TrayWindowHost.Present(manage.Window);
         return target;
-    }
-
-    private void OpenViewer(Uri address) => ShowViewer(createViewer(address, ShowViewer));
-
-    private void ShowViewer(Window window)
-    {
-        // Manage is a launcher. Its dismissal must not hang up a remote shell.
-        viewers.Add(window);
-        window.Closed += (_, _) => viewers.Remove(window);
-        try { window.Show(); }
-        catch
-        {
-            viewers.Remove(window);
-            window.Close();
-            throw;
-        }
     }
 
     internal void Show(TrayDialogContent content)
@@ -194,10 +177,16 @@ internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory c
         TrayWindowHost.Present(dialog.Window);
     }
 
-    public void Dispose()
+    private void Track(Task session)
     {
-        foreach (var viewer in viewers.ToArray()) viewer.Close();
+        sessions.RemoveAll(task => task.IsCompletedSuccessfully);
+        sessions.Add(session);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
         foreach (var dialog in notices.Values.ToArray()) dialog.Window.Close();
-        manage?.Window.Close();
+        manage?.CloseForExit();
+        await Task.WhenAll(sessions);
     }
 }

@@ -23,7 +23,7 @@ internal static class ControlServer
                 var reply = await ExecuteAsync(request, execute, ct);
                 // Shutdown has already closed the mappings. A lost reply must not reopen the control loop.
                 stopping = reply.Success && request.Command is "shutdown" or "shutdown-for-update" or AutoUpdates.Shutdown;
-                await WriteReplyAsync(pipe, reply, ct);
+                await WriteReplyAsync(pipe, reply, ct, Control.ReplyLimit(request));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) when (ex is IOException or InvalidDataException or OperationCanceledException or JsonException)
@@ -56,11 +56,11 @@ internal static class ControlServer
         }
     }
 
-    internal static async Task WriteReplyAsync(Stream pipe, Reply reply, CancellationToken ct)
+    internal static async Task WriteReplyAsync(Stream pipe, Reply reply, CancellationToken ct, int maxFrame = Control.MaxFrame)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        await Control.WriteReplyAsync(pipe, reply, timeout.Token);
+        await Control.WriteReplyAsync(pipe, reply, timeout.Token, maxFrame);
     }
 
     internal static string ErrorMessage(Exception error) => error is HttpRequestException http and not RelayRequestException

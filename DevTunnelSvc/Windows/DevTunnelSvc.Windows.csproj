@@ -19,6 +19,10 @@
     <PackageReference Include="Avalonia.HarfBuzz" />
     <PackageReference Include="Avalonia.Skia" />
     <PackageReference Include="Avalonia.Controls.WebView" />
+    <PackageReference Include="DeBlasis.GhosttyVt" />
+    <!-- Avalonia owns the control and loader. Use just the native browser API, not WPF or WinForms. -->
+    <PackageReference Include="Microsoft.Web.WebView2" GeneratePathProperty="true" ExcludeAssets="build;buildTransitive" PrivateAssets="all" />
+    <Reference Include="Microsoft.Web.WebView2.Core" HintPath="$(PkgMicrosoft_Web_WebView2)\lib_manual\netcoreapp3.0\Microsoft.Web.WebView2.Core.dll" />
     <PackageReference Include="System.Drawing.Common" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" />
     <PackageReference Include="System.ServiceProcess.ServiceController" />

@@ -1,0 +1,27 @@
+<UserControl xmlns="https://github.com/avaloniaui" Name="Portal"
+             Background="{DynamicResource ApplicationPageBackgroundThemeBrush}"
+             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+             FontFamily="{DynamicResource ContentControlThemeFontFamily}" FontSize="14">
+    <UserControl.Styles>
+        <Style Selector="UserControl.compact TextBlock.catalogTitle">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+    </UserControl.Styles>
+    <Grid RowDefinitions="Auto,Auto,*,Auto">
+        <Border Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" Padding="16,8">
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="10">
+                <TextBlock Name="Brand" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Button Name="Tunnels" Content="My tunnels" IsVisible="False" />
+                <TextBlock Grid.Column="1" Name="Account" Classes="secondary" TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center" HorizontalAlignment="Right" />
+                <Button Grid.Column="2" Name="Keys" Content="SSH keys" IsVisible="False" />
+                <Button Grid.Column="3" Name="Logout" Content="Sign out" IsVisible="False" />
+            </Grid>
+        </Border>
+        <SelectableTextBlock Grid.Row="1" Name="Error" TextWrapping="Wrap" IsVisible="False" Margin="16,10,16,0"
+                             Foreground="{DynamicResource SystemFillColorCriticalBrush}" />
+        <ContentControl Grid.Row="2" Name="Content" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <TextBlock Grid.Row="3" Name="Status" Classes="secondary" FontSize="12" TextWrapping="Wrap"
+                   Margin="16,0,16,10" IsVisible="False" />
+    </Grid>
+</UserControl>

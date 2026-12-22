@@ -1,40 +1,45 @@
-export const socketUrl = `wss://${location.host}${document.body.dataset.socket}`;
-const status = document.querySelector('.viewer-status');
+const state = document.body.dataset;
+export const socketUrl = `wss://${location.host}${state.socket}`;
+const startup = document.getElementById('startup');
+const handlers = new Map();
+let notify, scale;
+
 export function report(message, failed = false) {
-    status.textContent = message;
-    status.classList.toggle('error', failed);
+    state.status = message;
+    state.failed = String(failed);
+    if (notify) notify(failed ? 'error' : 'status', message);
+    else startup.textContent = message;
 }
 
-export function enableZoom(apply) {
-    const zoomOut = document.querySelector('#zoom-out');
-    const reset = document.querySelector('#zoom-reset');
-    const zoomIn = document.querySelector('#zoom-in');
-    let percent = 100;
-    function setZoom(value) {
-        percent = value;
-        zoomOut.disabled = value === 50;
-        zoomIn.disabled = value === 200;
-        reset.disabled = value === 100;
-        reset.textContent = `${value}%`;
-        reset.setAttribute('aria-label', `Reset zoom (currently ${value}%)`);
-        apply(value / 100);
+export const tools = {
+    label: () => state.label,
+    clipboard: () => !!state.socket,
+    subscribe(update) {
+        notify = update;
+        if (state.address) update('address', state.address);
+        update('status', state.status ?? '');
+        startup.hidden = true;
+    },
+    invoke(name) { handlers.get(name)?.(); },
+    zoom(factor) {
+        scale(factor);
+        state.zoom = String(factor);
     }
-    zoomOut.addEventListener('click', () => setZoom(percent - 10));
-    zoomIn.addEventListener('click', () => setZoom(percent + 10));
-    reset.addEventListener('click', () => setZoom(100));
-    setZoom(100);
+};
+
+export function bind(name, action) { handlers.set(name, action); }
+export function displayAddress(url) { notify('address', url); }
+export function enableZoom(apply) {
+    scale = apply;
+    notify('zoom', '');
 }
 
-const fullscreen = document.querySelector('#fullscreen');
-document.addEventListener('fullscreenchange', () => {
-    fullscreen.title = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
-    fullscreen.setAttribute('aria-label', fullscreen.title);
-});
-fullscreen.addEventListener('click', async () => {
+document.addEventListener('fullscreenchange', () => notify('fullscreen', document.fullscreenElement ? 'on' : 'off'));
+bind('Fullscreen', async () => {
     try {
         if (document.fullscreenElement) await document.exitFullscreen();
         else await document.documentElement.requestFullscreen();
-    } catch {
-        report('Full screen unavailable.', true);
-    }
+    } catch { report('Full screen unavailable.', true); }
 });
+bind('Reconnect', () => location.assign(state.reconnect));
+bind('Licenses', () => window.open('/viewer/notices.txt', '_blank', 'noopener'));

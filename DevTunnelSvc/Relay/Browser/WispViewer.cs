@@ -3,15 +3,14 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Threading.Channels;
 using DevTunnelSvc.Protocol;
+using static DevTunnelSvc.Protocol.Wisp;
 
 namespace DevTunnelSvc.Relay;
 
-// gecko.js 0.0.1 speaks Wisp v1. The destination is a virtual authority, never
+// Both previews speak Wisp v1. The destination is a virtual authority, never
 // a network address to dial. Every stream uses the same captured tunnel route.
 internal sealed class WispViewer(BrowserSockets viewer)
 {
-    private const byte Connect = 1, Data = 2, Continue = 3, Close = 4;
-    private const int Window = 8, Header = 5;
     private readonly Dictionary<uint, Stream> streams = [];
 
     internal async Task RunAsync()
@@ -61,7 +60,7 @@ internal sealed class WispViewer(BrowserSockets viewer)
         }
         if (streams.ContainsKey(id)) throw new InvalidDataException("Duplicate Wisp stream.");
         if (!Permitted(body.Span)) await CloseAsync(id, 0x48);
-        else if (streams.Count >= 12) await CloseAsync(id, 0x49);
+        else if (streams.Count >= StreamLimit) await CloseAsync(id, 0x49);
         else streams.Add(id, new(this, viewer, id));
     }
 
@@ -72,14 +71,6 @@ internal sealed class WispViewer(BrowserSockets viewer)
         var host = Encoding.UTF8.GetString(body[3..]);
         var expected = viewer.Grant.Target.Address;
         return expected.Equals(host, StringComparison.OrdinalIgnoreCase) || expected == "localhost" && host == "127.0.0.1";
-    }
-
-    private static byte[] Packet(byte type, uint id, int length)
-    {
-        var bytes = new byte[length + Header];
-        bytes[0] = type;
-        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(1), id);
-        return bytes;
     }
 
     private Task CreditAsync(uint id)

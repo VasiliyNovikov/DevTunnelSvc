@@ -8,6 +8,7 @@ using DevTunnelSvc.Updates;
 namespace DevTunnelSvc.Platform;
 
 internal sealed record TrayDialogContent(string Title, string Text, bool Scrollable = false);
+internal delegate Task<string> TraySend(Request request, ControlPipe pipe, CancellationToken ct);
 internal delegate Task TrayOperation(Func<Request, Task<string>> send, CancellationToken ct);
 internal delegate Task<bool> TrayChange(TrayOperation? operation, Func<LocalStatus, TrayStatusTarget?> refresh, CancellationToken closed);
 
@@ -21,7 +22,7 @@ internal readonly record struct TrayUpdateTarget(int ServicePid, int? TrayPid)
     }
 }
 
-internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries queries, Func<string, Process> launchUpdate,
+internal sealed class TrayMenu(ControlPipe pipeName, TraySend send, Action exit, TrayQueries queries, Func<string, Process> launchUpdate,
     Func<LocalStatus, TrayChange, TrayStatusTarget> openManage, Action<TrayDialogContent> show, Action notifyUpToDate, Action<string> writeEvent) : IDisposable
 {
     internal const string UpdateWorker = "__tray-update";
@@ -102,7 +103,7 @@ internal sealed class TrayMenu(ControlPipe pipeName, Action exit, TrayQueries qu
         return await WithFeedbackAsync(async () =>
         {
             token.ThrowIfCancellationRequested();
-            if (operation is not null) await operation(request => Control.SendAsync(request, pipeName, token), token);
+            if (operation is not null) await operation(request => send(request, pipeName, token), token);
             var local = await TrayStatusReader.ReadLocalAsync(pipeName, token);
             token.ThrowIfCancellationRequested();
             // Local actions must stay available even when another relay is slow or offline.

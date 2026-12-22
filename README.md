@@ -196,15 +196,19 @@ The dashboard stays signed in for seven days from sign-in, including across brow
 
 #### Connect from the dashboard
 
-The dashboard and Windows **Manage** share the same Avalonia XAML tunnel list. Choose **Text view & CLI commands** for accessible HTML links, machine setup and copyable commands, including when WebAssembly is unavailable.
+The dashboard and Windows **Manage** share an Avalonia tunnel list with traffic beside each port, a tunnel total and the current client count. Last-known ports stay visible while offline but cannot be opened. On the web only, expand **Set up a machine** to copy the relay registration command. Expand **CLI commands** under a tunnel for a host example and a connect command per live port. Both use the local server name `azure`. The dashboard requires WebAssembly; the CLI does not.
 
-If the operator [enables browser access](#enable-browser-access), click a published port. **Open with** suggests SSH for ports ending in `22` (like `2222`), HTTPS for ports ending in `443` (like `8443`), and HTTP for all others, including `80` and `8080`. You can change the protocol before connecting. These are **tunnel ports**, not necessarily the application's local ports. Only the host needs DevTunnelSvc installed.
+Creating and deleting tunnels, refreshing the list and managing SSH keys update the open dashboard without reloading it. Your GitHub username and **Sign out** are also available on the connection and SSH key screens. Signing out here ends this browser session, not the service's saved sign-ins.
 
-In either viewer, use **-** and **+** to zoom out or in. Click the percentage to reset to 100% without reconnecting.
+Use **Ctrl+V** or **Command+V** to paste into a dashboard field. If you choose **Paste** from the right-click menu instead, the dashboard asks before reading plain text from your clipboard.
 
-**Web preview:** enter the hostname expected by your application (default `localhost`). For HTTPS, use a hostname covered by its trusted certificate. The virtual browser runs [Gecko WASM](https://github.com/HeyPuter/firefox-wasm) locally in an isolated tab. It loads on demand, uses a temporary profile and can reach only the selected hostname and port through the tunnel. External assets, third-party login redirects, other ports and untrusted certificates won't work. Use a current desktop browser with WebAssembly threads and JSPI. For unsupported applications use `devtunnelsvc connect` and a native browser.
+If the operator [enables browser access](#enable-browser-access), click a published port to open the connection form in a new tab. **Open with** suggests SSH for ports ending in `22` (like `2222`), HTTPS for ports ending in `443` (like `8443`), and HTTP for all others, including `80` and `8080`. You can change the protocol before connecting. These are **tunnel ports**, not necessarily the application's local ports. Only the host needs DevTunnelSvc installed.
 
-**SSH terminal:** open **SSH keys**, give the key a name and generate an RSA-3072 key or link an operator-provisioned key. Add the displayed public key to the target user's `authorized_keys`. Select the SSH port, username and key. On first connection verify the server's SHA-256 fingerprint with the administrator. For `host-app` or `host-ssh`, use the SSH username `app` and verify the fingerprint shown by `devtunnelsvc status`. Changed host keys are rejected; after independent verification you can forget a pin under **SSH keys**. The [Ghostty](https://github.com/coder/ghostty-web) terminal and [C# WebAssembly SSH client](DevTunnelSvc/BrowserSsh) run in the browser. Your login key uses RSA SHA-2, not SHA-1.
+In either viewer, use **-** and **+** to zoom out or in. Click the percentage to reset to 100% without reconnecting. **Full screen** is next to **+**. Click it again or press **Esc** to return.
+
+**Web preview:** enter the hostname expected by your application (default `localhost`). For HTTPS, use a hostname covered by its trusted certificate. The virtual browser runs [Gecko WASM](https://github.com/HeyPuter/firefox-wasm) locally in the isolated viewer. It loads on demand, uses a temporary profile and can reach only the selected hostname and port through the tunnel. External assets, third-party login redirects, other ports and untrusted certificates won't work. Use a current desktop browser with WebAssembly threads and JSPI. For unsupported applications use `devtunnelsvc connect` and a native browser.
+
+**SSH terminal:** open **SSH keys**, give the key a name and generate an RSA-3072 key or link an operator-provisioned key. Add the displayed public key to the target user's `authorized_keys`. **My tunnels** or the browser's Back button returns to the dashboard without reloading the app. Select the SSH port, username and key. On first connection verify the server's SHA-256 fingerprint with the administrator. For `host-app` or `host-ssh`, use the SSH username `app` and verify the fingerprint shown by `devtunnelsvc status`. Changed host keys are rejected; after independent verification you can forget a pin under **SSH keys**. The [Ghostty](https://github.com/coder/ghostty-web) terminal and [C# WebAssembly SSH client](DevTunnelSvc/BrowserSsh) run in the browser. Your login key uses RSA SHA-2, not SHA-1.
 
 **Trust:** GitHub is the only dashboard sign-in. There is no vault password or extra login prompt. Anyone with a signed-in browser can manage and use that account's keys. Key Vault generates and signs without returning a private key, but the relay's managed identity can request signatures. Trust the operator and anyone who can deploy to the app. Use dedicated keys and a restricted GitHub allowlist. Revoking a key in the dashboard closes its terminals and unlinks it; it doesn't delete the vault object or remove the public key on SSH servers. Sign out on shared devices.
 
@@ -266,7 +270,7 @@ dotnet eng/relay-assets.cs
 dotnet publish DevTunnelSvc/Relay -c Release -o artifacts/relay
 ```
 
-Add `--preview` and/or `--terminal` to the asset command for [enabled viewers](#enable-browser-access). Deploy a ZIP of the **contents** of `artifacts/relay`. Without the UI bundle the dashboard uses the text view.
+Add `--preview` and/or `--terminal` to the asset command for [enabled viewers](#enable-browser-access). Deploy a ZIP of the **contents** of `artifacts/relay`. Include the UI bundle even if neither viewer is enabled.
 
 #### Relay metrics
 
@@ -287,7 +291,7 @@ customMetrics
 
 #### Enable browser access
 
-Both viewers are **off by default**. To enable them without custom DNS or certificates, set both viewer hosts to the existing relay hostname, e.g. `devtunnelsvc-relay.azurewebsites.net`. Keep the OAuth callback unchanged. The viewer accepts only its one-use grant, the associated login and the selected tunnel port. Gecko uses a temporary browser profile. The viewer page restricts network requests to its assets and its own WebSocket, but shares the dashboard's origin. For an additional browser security boundary, bind a different HTTPS hostname for each viewer to **the same single-instance Web App**.
+Both viewers are **off by default**. [Update the relay and UI assets before rolling out native Windows viewers](docs/releases.md#release-order). To enable them without custom DNS or certificates, set both viewer hosts to the existing relay hostname, e.g. `devtunnelsvc-relay.azurewebsites.net`. Keep the OAuth callback unchanged. The viewer accepts only its one-use grant, the associated login and the selected tunnel port. Gecko uses a temporary browser profile. The viewer page restricts network requests to its assets and its own WebSocket, but shares the dashboard's origin. For an additional browser security boundary, bind a different HTTPS hostname for each viewer to **the same single-instance Web App**.
 
 For SSH, [the template](eng/relay.bicep) enables the Web App's system-assigned managed identity. The optional [vault deployment](eng/relay-vault.bicep) creates a dedicated **billable** Standard vault with purge protection and grants the app only key creation, public-key reads and signing on that vault.
 
@@ -321,7 +325,7 @@ The deployment workflow tests enabled viewers in Chromium with temporary keys, l
 
 #### Relay protocol v1
 
-See `/openapi/v1.json` on the relay for the REST contract. `POST /api/v1/auth/exchange` validates the GitHub bearer against the configured OAuth App and returns a 15-minute opaque relay bearer. The service renews it before expiry, passing `previousToken` in the JSON body. This rotates the bearer without disconnecting active sockets. If authorization lapses, the relay closes them. All other API requests and WebSocket handshakes require the relay bearer in the `Authorization` header.
+See `/openapi/v1.json` on the relay for the REST contract. `POST /api/v1/auth/exchange` validates the GitHub bearer against the configured OAuth App and returns a 15-minute opaque relay bearer and the verified GitHub `login` for display. The service renews it before expiry, passing `previousToken` in the JSON body. This rotates the bearer without disconnecting active sockets. If authorization lapses, the relay closes them. All other API requests and WebSocket handshakes require the relay bearer in the `Authorization` header.
 
 Under `/api/v1`, `PUT /tunnels/{name}` ensures the allocation exists. A WebSocket at `/tunnels/{name}/host` claims the single host lease. Its first JSON notice is `{ "id": "<lease-guid>", "port": 0 }`. The same authenticated session publishes or withdraws ports with `PUT` or `DELETE` on `/hosts/{id}/ports/{port}`. The host's target IP and port never go to the relay.
 
@@ -354,15 +358,19 @@ Successful mappings are saved separately from credentials in the per-user `DevTu
 
 For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` prefix from `status` is optional.
 
-<img src="DevTunnelSvc/Windows/Assets/devtunnelsvc.png" width="32" height="32" alt="Teal tunnel and outbound arrow"> On Windows, double-click the tray icon or right-click and choose **Manage**. Drag the divider between the two panels, or focus it and use the up and down arrows. The window remembers its size, position and panel split across restarts and updates.
+<img src="DevTunnelSvc/Windows/Assets/devtunnelsvc.png" width="32" height="32" alt="Teal tunnel and outbound arrow"> On Windows, double-click the tray icon or right-click and choose **Manage**. **Tunnels** and **Servers** are permanent tabs. In **Tunnels**, drag the divider between the two panels, or focus it and use the up and down arrows. The window remembers its size, position and panel split across restarts and updates.
 
-- **Servers** lists registered relays. Add a trusted HTTPS address and sign in with GitHub. The first server name is optional. If you cancel sign-in, enter the same name and address to retry. Disconnect the server's local mappings before removing it. Removal forgets the registration and sign-in on this PC, not the tunnels on the relay.
+- **Servers** lists each registered relay and its GitHub account. Add a trusted HTTPS address and sign in with GitHub. The first server name is optional. Choose **Sign in** to retry a cancelled sign-in. Disconnect the server's local mappings before removing it. Removal forgets the registration and sign-in on this PC, not the tunnels on the relay.
+- **Sign out** in **Tunnels** or **Servers** asks for confirmation before running the same operation as `devtunnelsvc logout`. It stops and forgets mappings, saved grants and elevated approvals for **all relays**. Registrations and remote tunnel names remain.
 - **Create tunnel** reserves a name on a signed-in server. Leave the name blank to generate one.
 - Use **+** beside the published ports to host a **Port**, a fixed **App** or an **SSH** server. The local port defaults to the tunnel port. For an app, enter a full executable path or a name on `PATH`. Its working folder defaults to the executable's folder. [App](#forward-an-interactive-cli-app-over-ssh) and [SSH](#host-an-ssh-server-for-remote-commands) require the per-user service. Check `authorized_keys` first: SSH grants full shell and file access. Verify the fingerprint with `devtunnelsvc status`.
 - **Tunnels** shows who is hosting each tunnel: **This PC**, **Remote** or **Offline**. Click the port number, keep or change the **Local listen port** and choose **Connect**. Already mapped ports are disabled.
-- Choose the **open-in-new-window icon** beside a live port for an SSH terminal or Gecko web preview, even if a listener already exists. This opens the selected relay's [browser connection flow](#connect-from-the-dashboard) in WebView2, not a new local mapping. The operator must enable the viewer.
-- Check the displayed origin and sign in separately. Each relay has its own WebView2 profile for your Windows account. The dashboard sign-in lasts up to seven days across restarts, independent of CLI `logout`. Use **Dashboard > Sign out** to end it. **Open connection** returns to the selected port, for example after setting up an SSH key.
-- The **×** on a local row disconnects and forgets just that mapping, even if the relay list is unavailable. Closing **Manage** leaves mappings and viewer windows running. Closing an individual viewer ends that session. Exiting the tray closes all its viewers.
+- Choose the **open viewer icon** beside a live port for an SSH terminal or web preview, even if a listener already exists. Each click opens the selected relay's [connection form](#connect-from-the-dashboard) in a new tab, not a new local mapping. The operator must enable the viewer.
+- Check the displayed origin and sign in separately. Each relay has its own WebView2 sign-in profile for your Windows account. The dashboard sign-in lasts up to seven days across restarts, independent of CLI `logout`. Choose **Sign out of viewer** on the connection or key screen to end it. **Tunnels** selects the native tab without closing the form. **Open connection** (link) returns to the selected port after setting up an SSH key.
+- **Web preview** renders the application directly in a private WebView2 session, not in Gecko. Only the selected hostname and port are available through the tunnel. WebView2 checks HTTPS certificates. If your WebView2 configuration prevents the isolated route, the preview stops rather than opening a local site.
+- **Manage SSH keys** uses the same relay account and Key Vault keys as the browser, not your Windows SSH files. Once connected, the Windows SSH tab releases WebView2 and uses native [libghostty-vt](https://github.com/ghostty-org/ghostty) and Avalonia. The browser uses Ghostty WASM with the same C# SSH client, terminal renderer and toolbar.
+- The setup row disappears when a session starts. **Full screen** on the viewer toolbar hides the tabs. Press **Esc** or use the same button to restore them. Outside full screen, **Esc** still goes to the terminal or web app.
+- The **×** on a local row disconnects and forgets just that mapping, even if the relay list is unavailable. The **×** on a viewer tab ends only that session. With viewer tabs open, closing **Manage** hides it to the tray without disconnecting them. Double-click the tray icon to return. **Exit** closes all viewer tabs.
 
 **About** shows the version. **Exit** stops the default sign-in service; in [Windows Service mode](#optional-windows-service), it closes only the tray.
 
@@ -377,7 +385,9 @@ dotnet eng\relay-assets.cs --terminal --preview
 dotnet eng\demo-browser.cs --windows
 ```
 
-Open the printed loopback URL. Choose `22` for the simulated shell (`help`, `size`, `status`, `clear`) or `8080` for an interactive local page rendered by Gecko. On Windows use the adjacent open-in-new-window icons. No GitHub login, keys, real shell or tunnel is used. Exit the demo tray to stop both. Omit `--windows` to run the browser demo alone, or add `--capture artifacts\showcase` to save screenshots and exit.
+Open the printed loopback URL. Choose a port (the adjacent viewer icon on Windows), review **Open with**, then choose **Connect**. Try `22` or `2222` with username `demo` for the simulated shell (`help`, `size`, `status`, `clear`), or `8080` for an interactive page rendered by WebView2 on Windows and Gecko in the browser.
+
+Under **SSH keys**, try generating or linking a sample key, copying its public text, revoking access and forgetting a trusted host. The Windows demo uses its own clipboard. The sample keys cannot authenticate, and changes last only until the demo exits. The setup command uses a fictional relay. No GitHub login, real keys, shell or tunnel is used. Exit the demo tray to stop both. Omit `--windows` to run the browser demo alone, or add `--capture artifacts\showcase` to save screenshots and exit.
 
 ### Updates
 

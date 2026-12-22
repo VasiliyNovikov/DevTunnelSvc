@@ -38,6 +38,7 @@ internal sealed record RelayRenewal(string? PreviousToken)
 
 internal sealed record RelayAccess(string Token, int ExpiresIn)
 {
+    public string? Login { get; init; }
     public override string ToString() => "[relay access]";
 }
 

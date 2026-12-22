@@ -51,13 +51,13 @@ export async function createScreen() {
     const vt = ghostty.createTerminal(80, 24, { scrollbackLimit: 5000 });
     const lifetime = new AbortController();
     const options = { signal: lifetime.signal };
-    let offset = 0, cols = 80, rows = 24, width, height;
+    let offset = 0, cols = 80, rows = 24, width, height, top = 0;
     let paint, scale, send, resize, frame, keyboard;
-    let anchor = -1, end = -1;
+    let anchor = -1, end = -1, selecting, selectable = false;
     const selection = {
         includes: index => index >= Math.min(anchor, end) && index <= Math.max(anchor, end)
     };
-    function clear() { anchor = end = -1; }
+    function clear() { anchor = end = -1; selecting = undefined; }
     function invalidate() {
         if (paint && !frame) frame = requestAnimationFrame(() => {
             frame = 0;
@@ -68,25 +68,32 @@ export async function createScreen() {
     function cellAt(e) {
         const box = output.getBoundingClientRect();
         const x = Math.min(cols - 1, Math.max(0, Math.floor((e.clientX - box.left) / width)));
-        const y = Math.min(rows - 1, Math.max(0, Math.floor((e.clientY - box.top) / height)));
+        const y = Math.min(rows - 1, Math.max(0, Math.floor((e.clientY - box.top - top) / height)));
         return y * cols + x;
     }
+    // Avalonia also captures #app for toolbar clicks. Only a drag started in the terminal can change its selection.
     output.addEventListener('pointerdown', e => {
-        if (e.button !== 0 || !paint) return;
+        if (e.button !== 0 || !selectable || selecting !== undefined || e.clientY < output.getBoundingClientRect().top + top) return;
         output.setPointerCapture(e.pointerId);
+        selecting = e.pointerId;
         anchor = end = cellAt(e);
-        input.focus({ preventScroll: true });
+        if (keyboard) input.focus({ preventScroll: true });
         invalidate();
     }, options);
     output.addEventListener('pointermove', e => {
-        if (anchor < 0 || !output.hasPointerCapture(e.pointerId)) return;
+        if (selecting !== e.pointerId) return;
         end = cellAt(e);
         invalidate();
     }, options);
     output.addEventListener('pointerup', e => {
+        if (selecting !== e.pointerId) return;
+        selecting = undefined;
         if (anchor === end) clear();
-        input.focus({ preventScroll: true });
+        if (keyboard) input.focus({ preventScroll: true });
         invalidate();
+    }, options);
+    output.addEventListener('lostpointercapture', e => {
+        if (selecting === e.pointerId) selecting = undefined;
     }, options);
     output.addEventListener('wheel', e => {
         e.preventDefault();
@@ -118,8 +125,10 @@ export async function createScreen() {
     return {
         get cols() { return cols; },
         get rows() { return rows; },
+        get top() { return top; },
         attach(draw, zoom) { paint = draw; scale = zoom; },
-        fit(columns, lines, cellWidth, cellHeight) {
+        fit(columns, lines, cellWidth, cellHeight, surfaceHeight) {
+            top = output.clientHeight - surfaceHeight;
             width = cellWidth;
             height = cellHeight;
             if (cols !== columns || rows !== lines) {
@@ -134,6 +143,7 @@ export async function createScreen() {
         },
         zoom(value) { scale(value); input.focus(); },
         ready(write, changeSize) {
+            selectable = true;
             send = write;
             resize = changeSize;
             keyboard = new InputHandler(ghostty, input, text => {

@@ -19,6 +19,8 @@ try
     Check("Core", "PackageReference", "Microsoft.WindowsAppSDK.WinUI", "DTS002");
     Check("Windows", "PackageReference", "Avalonia.Win32");
     Check("BrowserSsh", "PackageReference", "Avalonia.Win32", "DTS002");
+    Check("BrowserSsh", "PackageReference", "DeBlasis.GhosttyVt", "DTS002");
+    Check("Core", "PackageReference", "Microsoft.Web.WebView2", "DTS002");
     Check("Linux", "PackageReference", "System.Security.Cryptography.ProtectedData", "DTS002");
 
     void Check(string name, string item, string reference, string? error = null)

@@ -12,7 +12,7 @@ if (args.Any(arg => arg is not ("--terminal" or "--preview")))
     return 2;
 }
 
-var output = Path.Combine(Repository.Source, "Relay", "wwwroot", "vendor");
+var output = Directory.CreateDirectory(Path.Combine(Repository.Source, "Relay", "wwwroot", "vendor")).FullName;
 var cache = Directory.CreateDirectory(Path.Combine(Repository.Root, "artifacts", "relay-assets")).FullName;
 using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5), MaxResponseContentBufferSize = 48 * 1024 * 1024 };
 http.DefaultRequestHeaders.UserAgent.ParseAdd("DevTunnelSvc-AssetBuild");
@@ -26,14 +26,14 @@ if (args.Contains("--preview"))
         "3F3D9E0024B1921B067D6F7F88DEB4A60CBE7A78E76C64E3F1D7FC3B779B9D04");
     File.Copy(license, Path.Combine(gecko, "LICENSE.txt"), true);
 }
-string? font = null;
+// The dashboard displays CLI commands even when neither viewer is enabled.
+const string fonts = "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/cd5227bd1f61dff3bbd6c814ceaf7ffd95e947d9/";
+var font = await VerifiedAsync(fonts + "fonts/ttf/JetBrainsMonoNL-Regular.ttf",
+    "FB3B2575D7B0657359707993288F12A7360344D39387BB26050E276D61F6BD2A");
+var notice = await VerifiedAsync(fonts + "OFL.txt", "30F0C136E3C88E422D0791ACD97238870F9054A9729BC34CF2FF0D4ED8CAC4AD");
+File.Copy(notice, Path.Combine(output, "JetBrainsMono-OFL.txt"), overwrite: true);
 if (args.Contains("--terminal"))
 {
-    const string fonts = "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/cd5227bd1f61dff3bbd6c814ceaf7ffd95e947d9/";
-    font = await VerifiedAsync(fonts + "fonts/ttf/JetBrainsMonoNL-Regular.ttf",
-        "FB3B2575D7B0657359707993288F12A7360344D39387BB26050E276D61F6BD2A");
-    var notice = await VerifiedAsync(fonts + "OFL.txt", "30F0C136E3C88E422D0791ACD97238870F9054A9729BC34CF2FF0D4ED8CAC4AD");
-    File.Copy(notice, Path.Combine(output, "JetBrainsMono-OFL.txt"), overwrite: true);
     var ghostty = Directory.CreateDirectory(Path.Combine(output, "ghostty-0.4.0")).FullName;
     await AddFallbackFontsAsync(ghostty);
     var npm = Environment.GetEnvironmentVariable("NPM_CONFIG_REGISTRY") ?? "https://registry.npmjs.org";

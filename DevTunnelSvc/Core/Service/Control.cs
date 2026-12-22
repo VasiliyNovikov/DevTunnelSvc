@@ -54,6 +54,11 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TargetIp { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncludeTraffic { get; init; }
+
+    internal bool TrafficCatalog => Command == TunnelListing.Command && IncludeTraffic;
+
     internal string? TunnelName => Control.TunnelName(Tunnel);
 
     internal static Request Open(Mapping map) =>
@@ -87,7 +92,11 @@ internal static class Control
     internal static readonly string PipeName = "DevTunnelSvc-" +
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Environment.UserName)))[..20];
     internal const PipeOptions Options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
-    private const int MaxFrame = 32 * 1024;
+    internal const int MaxFrame = 32 * 1024;
+
+    // Only a desktop that opts into counters can read this larger reply. Allow for 32 relays
+    // with 64 tunnels and 32 port counters each, including JSON escaping inside Reply.Message.
+    internal static int ReplyLimit(Request request) => request.TrafficCatalog ? 4 * 1024 * 1024 : MaxFrame;
 
     public static Task<string> SendAsync(Request request, ControlPipe endpoint, CancellationToken cancellation) =>
         ExchangeAsync(request, endpoint, 1500, TimeSpan.FromSeconds(65), cancellation);
@@ -101,12 +110,12 @@ internal static class Control
         catch (TimeoutException ex) { throw new IOException("Service is not available. Run 'devtunnelsvc start' first.", ex); }
         endpoint.VerifyServer(pipe);
         await WriteAsync(pipe, request, ControlJson.Default.Request, limit.Token);
-        return await ReadReplyAsync(pipe, limit.Token);
+        return await ReadReplyAsync(pipe, limit.Token, ReplyLimit(request));
     }
 
-    internal static async Task<string> ReadReplyAsync(Stream pipe, CancellationToken ct)
+    internal static async Task<string> ReadReplyAsync(Stream pipe, CancellationToken ct, int maxFrame = MaxFrame)
     {
-        var reply = await ReadAsync(pipe, ControlJson.Default.Reply, ct);
+        var reply = await ReadAsync(pipe, ControlJson.Default.Reply, ct, maxFrame);
         if (reply.Version != ProtocolVersion)
             throw new InvalidDataException("Incompatible service protocol. Restart the service with the matching executable.");
         if (!reply.Success)
@@ -114,12 +123,12 @@ internal static class Control
         return reply.Message;
     }
 
-    internal static async Task<T> ReadAsync<T>(Stream stream, JsonTypeInfo<T> type, CancellationToken ct)
+    internal static async Task<T> ReadAsync<T>(Stream stream, JsonTypeInfo<T> type, CancellationToken ct, int maxFrame = MaxFrame)
     {
         var header = new byte[sizeof(int)];
         await stream.ReadExactlyAsync(header, ct);
         var size = BinaryPrimitives.ReadInt32BigEndian(header);
-        if (size is < 1 or > MaxFrame)
+        if (size < 1 || size > maxFrame)
             throw new InvalidDataException("Invalid control message length.");
         var body = new byte[size];
         await stream.ReadExactlyAsync(body, ct);
@@ -127,19 +136,19 @@ internal static class Control
     }
 
     internal static Task WriteAsync<T>(Stream stream, T value, JsonTypeInfo<T> type, CancellationToken ct) =>
-        WriteFrameAsync(stream, JsonSerializer.SerializeToUtf8Bytes(value, type), ct);
+        WriteFrameAsync(stream, JsonSerializer.SerializeToUtf8Bytes(value, type), MaxFrame, ct);
 
-    internal static Task WriteReplyAsync(Stream stream, Reply reply, CancellationToken ct)
+    internal static Task WriteReplyAsync(Stream stream, Reply reply, CancellationToken ct, int maxFrame = MaxFrame)
     {
         var body = JsonSerializer.SerializeToUtf8Bytes(reply, ControlJson.Default.Reply);
-        if (body.Length > MaxFrame)
+        if (body.Length > maxFrame)
             return WriteAsync(stream, new Reply(Success: false, "Service result exceeds the control message size limit. For catalogs, try 'list --server NAME'."), ControlJson.Default.Reply, ct);
-        return WriteFrameAsync(stream, body, ct);
+        return WriteFrameAsync(stream, body, maxFrame, ct);
     }
 
-    private static async Task WriteFrameAsync(Stream stream, byte[] body, CancellationToken ct)
+    private static async Task WriteFrameAsync(Stream stream, byte[] body, int maxFrame, CancellationToken ct)
     {
-        if (body.Length > MaxFrame)
+        if (body.Length > maxFrame)
             throw new InvalidDataException("Control message is too large.");
         var header = new byte[sizeof(int)];
         BinaryPrimitives.WriteInt32BigEndian(header, body.Length);

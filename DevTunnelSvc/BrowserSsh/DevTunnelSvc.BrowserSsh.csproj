@@ -18,6 +18,7 @@
     <PackageReference Include="Microsoft.DevTunnels.Ssh" />
     <PackageReference Include="BouncyCastle.Cryptography" GeneratePathProperty="true" />
     <Compile Include="..\Core\Apps\Ed25519ClientKey.cs" Link="Ed25519ClientKey.cs" />
+    <Compile Include="..\Core\SshViewer\*.cs" Link="SshViewer\%(Filename)%(Extension)" />
   </ItemGroup>
   <Target Name="PublishBrowserNotices" AfterTargets="Publish">
     <Copy SourceFiles="$(PkgBouncyCastle_Cryptography)\LICENSE.md" DestinationFiles="$(PublishDir)wwwroot\bouncycastle.txt" />

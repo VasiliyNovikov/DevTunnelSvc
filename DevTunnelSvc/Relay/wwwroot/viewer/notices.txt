@@ -15,6 +15,10 @@ Ghostty Web 0.4.0 - MIT
 License: /vendor/ghostty-0.4.0/LICENSE.txt
 Source: https://github.com/coder/ghostty-web/releases/tag/v0.4.0
 
+Windows SSH terminal: DeBlasis.GhosttyVt and libghostty-vt - MIT
+Bindings: https://github.com/deblasis/libghostty-vt-dotnet/tree/2f48103da1deb4b8168ea557ed197264a628e0de
+VT engine: https://github.com/ghostty-org/ghostty/tree/9564c9eda70cfff47542c78a53f4cfaeff635c49
+
 JetBrains Mono NL - SIL Open Font License 1.1
 License: /vendor/JetBrainsMono-OFL.txt
 Source: https://github.com/JetBrains/JetBrainsMono/tree/v2.304

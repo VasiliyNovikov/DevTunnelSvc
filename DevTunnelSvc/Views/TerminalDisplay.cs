@@ -1,58 +1,49 @@
 using System.Globalization;
-using System.Runtime.InteropServices.JavaScript;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
-using DevTunnelSvc.Views;
 
-namespace DevTunnelSvc.BrowserSsh;
+namespace DevTunnelSvc.Views;
 
-internal sealed partial class TerminalDisplay
+internal sealed class TerminalDisplay
 {
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Image display;
-    private bool fontsRequested;
-    private TerminalFont font = new(1);
-    internal Grid Root { get; } = Ui.Load<Grid>("TerminalView");
+    private readonly FontFamily family;
+    internal TerminalFont Font { get; private set; }
+    internal Grid Root { get; } = Ui.Load<Grid>("Views/TerminalView");
     internal Task Ready => ready.Task;
+    internal int Rows { get; private set; } = 24;
+    internal int Columns { get; private set; } = 80;
+    internal event Action? Resized;
 
-    [JSImport("attach", "terminal")]
-    private static partial void Attach([JSMarshalAs<JSType.Function<JSType.String>>] Action<string> paint,
-        [JSMarshalAs<JSType.Function<JSType.Number>>] Action<double> zoom);
-
-    [JSImport("fit", "terminal")]
-    private static partial void Fit(int columns, int rows, double cellWidth, double cellHeight);
-
-    internal TerminalDisplay()
+    internal TerminalDisplay(FontFamily family)
     {
+        this.family = family;
+        Font = new(family, 1);
         display = Root.GetControl<Image>("Display");
-        Attach(Paint, zoom => { font = new(zoom); Resize(); });
         Root.SizeChanged += (_, _) => Resize();
+    }
+
+    internal void Zoom(double zoom)
+    {
+        Font = new(family, zoom);
+        Resize();
     }
 
     private void Resize()
     {
         var size = Root.Bounds.Size;
         if (size.Width <= 0 || size.Height <= 0) return;
-        var columns = Math.Clamp((int)(size.Width / font.Width), 2, 500);
-        var rows = Math.Clamp((int)(size.Height / font.Height), 1, 250);
-        Fit(columns, rows, font.Width, font.Height);
+        Columns = Math.Clamp((int)(size.Width / Font.Width), 2, 500);
+        Rows = Math.Clamp((int)(size.Height / Font.Height), 1, 250);
+        Resized?.Invoke();
         ready.TrySetResult();
     }
 
-    private async void Paint(string json)
-    {
-        var runs = JsonSerializer.Deserialize(json, ScreenJson.Default.TerminalRunArray)
-            ?? throw new InvalidDataException("Missing terminal frame.");
-        display.Source = new TerminalImage(Root.Bounds.Size, font, runs);
-        if (fontsRequested || !runs.Any(TerminalFont.MissingGlyph)) return;
-        fontsRequested = true;
-        await TerminalFallbacks.LoadAsync();
-        display.InvalidateVisual();
-    }
+    internal void Paint(TerminalRun[] runs) => display.Source = new TerminalImage(Root.Bounds.Size, Font, runs);
+    internal void Refresh() => display.InvalidateVisual();
 }
 
 [Flags]
@@ -60,19 +51,16 @@ internal enum TerminalStyle { Bold = 1, Italic = 2, Underline = 4, Strike = 8 }
 
 internal sealed record TerminalRun(int X, int Y, int Cells, string Text, int Ink, int Paper, TerminalStyle Style);
 
-[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, RespectRequiredConstructorParameters = true)]
-[JsonSerializable(typeof(TerminalRun[]))]
-internal sealed partial class ScreenJson : JsonSerializerContext;
-
 internal sealed class TerminalFont
 {
-    private static readonly Typeface Face = new("avares://DevTunnelSvc.BrowserSsh/Fonts#JetBrains Mono NL");
+    private readonly Typeface face;
     private readonly double size;
     internal double Width { get; }
     internal double Height { get; }
 
-    internal TerminalFont(double zoom)
+    internal TerminalFont(FontFamily family, double zoom)
     {
+        face = new(family);
         size = 15 * zoom;
         var sample = Format("M", Brushes.White, default);
         Width = sample.Width;
@@ -81,17 +69,17 @@ internal sealed class TerminalFont
 
     internal FormattedText Format(string text, IBrush color, TerminalStyle style)
     {
-        var result = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face, size, color);
+        var result = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, size, color);
         if (style.HasFlag(TerminalStyle.Bold)) result.SetFontWeight(FontWeight.Bold);
         if (style.HasFlag(TerminalStyle.Italic)) result.SetFontStyle(FontStyle.Italic);
         return result;
     }
 
-    internal static bool MissingGlyph(TerminalRun run)
+    internal bool MissingGlyph(TerminalRun run)
     {
         if (Ascii.IsValid(run.Text)) return false;
         foreach (var rune in run.Text.EnumerateRunes())
-            if (!Face.GlyphTypeface.CharacterToGlyphMap.TryGetGlyph(rune.Value, out _)) return true;
+            if (!face.GlyphTypeface.CharacterToGlyphMap.TryGetGlyph(rune.Value, out _)) return true;
         return false;
     }
 }
@@ -107,7 +95,7 @@ internal sealed class TerminalImage(Size size, TerminalFont font, TerminalRun[] 
         {
             var at = new Point(run.X * font.Width, run.Y * font.Height);
             context.FillRectangle(Brush(run.Paper), new(at, new Size(run.Cells * font.Width, font.Height)));
-            if (run.Text.Length == 0) continue;
+            if (run.Style == 0 && string.IsNullOrWhiteSpace(run.Text)) continue;
             var text = font.Format(run.Text, Brush(run.Ink), run.Style);
             Decorate(text, run.Style);
             context.DrawText(text, at);

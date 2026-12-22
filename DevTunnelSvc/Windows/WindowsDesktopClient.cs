@@ -40,7 +40,7 @@ internal static class WindowsDesktopClient
         return copy;
     }
 
-    internal static async Task RunAsync(WindowsServiceRegistration registration, string directory, CancellationToken ct)
+    internal static async Task RunAsync(WindowsServiceRegistration registration, TraySend send, string directory, CancellationToken ct)
     {
         RequireInteractiveSession();
         var instance = registration.Instance!;
@@ -49,7 +49,7 @@ internal static class WindowsDesktopClient
         var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var exit = new DesktopExit(instance.Name, () => stopped.TrySetResult(null));
         var remote = new DesktopQueries(instance.Pipe);
-        using var icon = CreateTray(registration, remote, log, ex => stopped.TrySetResult(ex), directory);
+        using var icon = CreateTray(registration, send, remote, log, ex => stopped.TrySetResult(ex), directory);
         ready.Set();
         using var monitor = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var refresh = WatchVersionAsync(registration, log, monitor.Token);
@@ -65,8 +65,8 @@ internal static class WindowsDesktopClient
         if (await stopped.Task.WaitAsync(ct) is { } failure) throw new InvalidOperationException("The desktop tray stopped unexpectedly.", failure);
     }
 
-    private static TrayIcon CreateTray(WindowsServiceRegistration registration, DesktopQueries remote, AppLog log, Action<Exception?> stopped, string directory) =>
-        new(registration.Instance!.Pipe, log.Write, remote.Queries, stopped, "DevTunnelSvc",
+    private static TrayIcon CreateTray(WindowsServiceRegistration registration, TraySend send, DesktopQueries remote, AppLog log, Action<Exception?> stopped, string directory) =>
+        new(registration.Instance!.Pipe, send, log.Write, remote.Queries, stopped, "DevTunnelSvc",
             tag => TrayMenu.StartWorker(registration.Worker, remote.ServicePid, tag, Process.Start, Environment.ProcessId),
             (area, title, _) => ShellIconData.TryShowToast(area, title, "The tunnel service is already up to date."),
             WindowsPlatform.SignInFromTrayAsync, TrayViewer.Create, directory, (area, _, _) => area.Show());

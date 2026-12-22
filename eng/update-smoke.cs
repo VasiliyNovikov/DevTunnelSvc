@@ -104,7 +104,7 @@ internal sealed class SmokeService(string state, HttpClient http, Func<HttpClien
 internal static class SmokeTray
 {
     internal static TrayLifetime.Factory RecordNotifications(string state) => (name, writeEvent, queries, stopped) =>
-        new TrayIcon(name, writeEvent, queries, stopped, "DevTunnelSvc update test", _ => throw new InvalidOperationException("Unexpected launch."),
+        new TrayIcon(name, Control.SendAsync, writeEvent, queries, stopped, "DevTunnelSvc update test", _ => throw new InvalidOperationException("Unexpected launch."),
             (_, title, text) =>
             {
                 File.AppendAllText(Path.Combine(state, "toasts"), $"{Environment.ProcessId}|{title}|{text}\n");

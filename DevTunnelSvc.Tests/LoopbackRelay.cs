@@ -99,7 +99,7 @@ internal sealed class LoopbackRelay : IAsyncDisposable
         if (RejectGitHub || access == "invalid") return new(HttpStatusCode.NotFound);
         var client = access == "foreign" ? "unrelated-app" : RelayApi.ClientId;
         var user = access switch { "other" => 73, "no-id" => 0, _ => 42 };
-        var login = access == "no-name" ? "" : "test-user";
+        var login = access switch { "no-name" => "", "other" => "other-user", _ => "test-user" };
         var result = JsonSerializer.Serialize(new { app = new { client_id = client }, user = new { id = user, login } });
         return HttpStub.Json(result, access == "unavailable" ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
     }

@@ -1,17 +1,177 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Security.Principal;
+using Avalonia.Input;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 using DevTunnelSvc.Views;
+using Ghostty.Vt;
 
 namespace DevTunnelSvc.Tests;
 
 [TestClass]
 public sealed class WindowsUiTests
 {
+    [TestMethod]
+    public void NativeGhosttyDrawsStyledCellsAndSelectsTextAcrossWideGlyphs()
+    {
+        using var vt = new Terminal(20, 3);
+        using var state = new RenderState();
+        var frame = new GhosttyFrame();
+        vt.VTWrite("\u001b[?25l\u001b[1;38;2;73;161;197mABC\u001b[0m\u6f22!\r\nsecond"u8);
+        state.Update(vt);
+        var runs = frame.Read(state, 20, anchor: 25, caret: 1);
+        var first = runs.First();
+        Assert.AreEqual(0x49a1c5, first.Ink);
+        Assert.IsTrue(first.Style.HasFlag(TerminalStyle.Bold));
+        var wide = runs.Single(r => r.Text == "\u6f22");
+        Assert.AreEqual(2, wide.Cells);
+        Assert.AreEqual(3, wide.X);
+        Assert.AreNotEqual(first.Paper, wide.Paper);
+        Assert.AreEqual($"BC\u6f22!{Environment.NewLine}second", frame.Selection());
+        vt.VTWrite("\u001b[2J\u001b[Hnew"u8);
+        state.Update(vt);
+        var next = frame.Read(state, 20, anchor: -1, caret: -1);
+        Assert.IsEmpty(frame.Selection());
+        Assert.StartsWith("new", string.Concat(next.Select(run => run.Text)));
+        Assert.AreEqual("\u6f22", wide.Text);
+    }
+
+    private static string CaptureInput(Action<Terminal, GhosttyInput> type)
+    {
+        using var vt = new Terminal(24, 4);
+        using var input = new GhosttyInput(vt);
+        var sent = new List<byte>();
+        input.Ready(sent.AddRange, (_, _) => Assert.Fail("Unexpected resize."));
+        type(vt, input);
+        return System.Text.Encoding.UTF8.GetString([.. sent]);
+    }
+
+    [TestMethod]
+    public void NativeGhosttySendsUtf8AndRespectsRemoteKeyboardAndPasteModes()
+    {
+        var sent = CaptureInput((vt, input) =>
+        {
+            void Up() => Assert.IsTrue(input.KeyDown(new() { PhysicalKey = PhysicalKey.ArrowUp }));
+            input.Text("\u6f22");
+            Up();
+            Assert.IsTrue(input.KeyDown(new() { PhysicalKey = PhysicalKey.Enter }));
+            Assert.IsTrue(input.KeyDown(new()
+            {
+                PhysicalKey = PhysicalKey.C,
+                KeyModifiers = KeyModifiers.Control,
+                KeyText = "\u0003",
+                AlternateKeyText = "c"
+            }));
+            vt.VTWrite("\u001b[?1h\u001b[?2004h"u8);
+            Up();
+            input.PasteText("hello");
+            input.Disconnect();
+            input.Text("should not be sent");
+        });
+        Assert.AreEqual("\u6f22\u001b[A\r\u0003\u001bOA\u001b[200~hello\u001b[201~", sent);
+    }
+
+    [TestMethod]
+    [DataRow(PhysicalKey.B, Key.B, KeyModifiers.Alt, "b", "\u001bb")]
+    [DataRow(PhysicalKey.Period, Key.OemPeriod, KeyModifiers.Alt, ".", "\u001b.")]
+    [DataRow(PhysicalKey.NumPadEnter, Key.Enter, KeyModifiers.None, null, "\r")]
+    [DataRow(PhysicalKey.NumPad8, Key.Up, KeyModifiers.None, null, "\u001b[A")]
+    public void NativeGhosttyEncodesShortcutsAndKeypadKeys(PhysicalKey physical, Key key, KeyModifiers modifiers,
+        string? alternate, string expected)
+    {
+        var sent = CaptureInput((_, input) => Assert.IsTrue(input.KeyDown(new()
+        {
+            PhysicalKey = physical,
+            Key = key,
+            KeyModifiers = modifiers,
+            AlternateKeyText = alternate
+        })));
+        Assert.AreEqual(expected, sent);
+    }
+
+    [TestMethod]
+    [DataRow(PhysicalKey.C, KeyModifiers.Control, "\u0003", "c", "\u001b[99;5u")]
+    [DataRow(PhysicalKey.B, KeyModifiers.Alt, "b", "b", "\u001b[98;3u")]
+    [DataRow(PhysicalKey.A, KeyModifiers.Control | KeyModifiers.Shift, "\u0011", "Q", "\u001b[113;6u")]
+    public void NativeGhosttyKeepsShortcutModifiersWhenTheApplicationEnablesKitty(PhysicalKey physical,
+        KeyModifiers modifiers, string text, string alternate, string expected)
+    {
+        var sent = CaptureInput((vt, input) =>
+        {
+            vt.VTWrite("\u001b[>1u"u8);
+            Assert.IsTrue(input.KeyDown(new()
+            {
+                PhysicalKey = physical,
+                KeyModifiers = modifiers,
+                KeyText = text,
+                AlternateKeyText = alternate
+            }));
+        });
+        Assert.AreEqual(expected, sent);
+    }
+
+    [TestMethod]
+    public void NativeGhosttyLeavesAltGrCharactersToTextInput()
+    {
+        const KeyModifiers altGr = KeyModifiers.Control | KeyModifiers.Alt;
+        var sent = CaptureInput((_, input) =>
+        {
+            Assert.IsFalse(input.KeyDown(new()
+            {
+                PhysicalKey = PhysicalKey.Q,
+                KeyModifiers = altGr,
+                ConsumedModifiers = altGr,
+                KeyText = "@",
+                AlternateKeyText = "@"
+            }));
+            input.Text("@");
+        });
+        Assert.AreEqual("@", sent);
+    }
+
+    [TestMethod]
+    public void NativeGhosttySendsTheDeadKeyBeforeThePairedControl()
+    {
+        var sent = CaptureInput((_, input) =>
+        {
+            Assert.IsTrue(input.KeyDown(new() { Key = Key.Enter, PhysicalKey = PhysicalKey.Enter, KeyText = "~\r" }));
+            Assert.IsTrue(input.KeyDown(new() { Key = Key.Back, PhysicalKey = PhysicalKey.Backspace, KeyText = "\u00b4\b" }));
+            Assert.IsFalse(input.KeyDown(new() { Key = Key.D6, PhysicalKey = PhysicalKey.Digit6, KeyText = "^^" }));
+            input.Text("^^");
+        });
+        Assert.AreEqual("~\r\u00b4\u007f^^", sent);
+    }
+
+    [TestMethod]
+    public void NativeGhosttyPastesOneBreakPerWindowsLineInBothModes()
+    {
+        var sent = CaptureInput((vt, input) =>
+        {
+            const string lines = "first\r\nsecond\nthird";
+            input.PasteText(lines);
+            vt.VTWrite("\u001b[?2004h"u8);
+            input.PasteText(lines);
+        });
+        Assert.AreEqual("first\rsecond\rthird\u001b[200~first\nsecond\nthird\u001b[201~", sent);
+    }
+
+    [TestMethod]
+    public void NativeGhosttyLeavesAltF4ToTheWindowButSendsPlainF4()
+    {
+        var sent = CaptureInput((_, input) =>
+        {
+            var close = new KeyEventArgs { PhysicalKey = PhysicalKey.F4, Key = Key.F4, KeyModifiers = KeyModifiers.Alt };
+            Assert.IsFalse(input.KeyDown(close));
+            Assert.IsTrue(input.KeyDown(new() { PhysicalKey = PhysicalKey.F4, Key = Key.F4 }));
+            input.Disconnect();
+            Assert.IsFalse(input.KeyDown(close));
+        });
+        Assert.AreEqual("\u001bOS", sent);
+    }
+
     [TestMethod]
     public void CleanupWaitsForThePrivateWindowsImageToBeReleased()
     {
@@ -393,6 +553,53 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    public void DesktopPreviewKeepsDocumentsAndWebSocketsOnTheSelectedSite()
+    {
+        var site = PreviewSite.Create(new("connect", "app.invalid", Protocol: "https"), 8443);
+        Assert.IsTrue(PreviewSite.Allows(site, new Uri("https://app.invalid:8443/path")));
+        Assert.IsTrue(PreviewSite.Allows(site, new Uri("wss://app.invalid:8443/socket")));
+        Assert.IsFalse(PreviewSite.Allows(site, new Uri("http://app.invalid:8443/")));
+        Assert.IsFalse(PreviewSite.Allows(site, new Uri("https://app.invalid/")));
+        Assert.IsFalse(PreviewSite.Allows(site, new Uri("https://other.invalid:8443/")));
+        Assert.IsFalse(PreviewSite.Allows(site, new Uri("https://user@app.invalid:8443/")));
+        Assert.IsFalse(PreviewSite.Allows(site, new Uri("data:text/html,inline")));
+        Assert.IsTrue(PreviewSite.AllowsFrame(site, new Uri("blob:https://app.invalid:8443/frame")));
+        Assert.IsFalse(PreviewSite.AllowsFrame(site, new Uri("blob:https://app.invalid:8444/frame")));
+        Assert.IsFalse(PreviewSite.AllowsFrame(site, new Uri("https://other.invalid:8443/")));
+        Assert.IsFalse(PreviewSite.AllowsFrame(site, new Uri("file:///sample.html")));
+    }
+
+    [TestMethod]
+    public async Task PreviewRouteRequiresThePrivateBrowserProcessAndRefusesOtherPorts()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = limit.Token;
+        var allowed = 0;
+        using var proxy = new PreviewProxy(new Uri("http://app.invalid:8080"),
+            pid => Task.FromResult(pid == Volatile.Read(ref allowed)), (_, _) => throw new AssertFailedException("Unexpected stream."));
+        var listening = proxy.RunAsync(ct);
+        try
+        {
+            using var client = new HttpClient(new HttpClientHandler
+            {
+                Proxy = new System.Net.WebProxy(new UriBuilder(proxy.Probe) { Scheme = "socks5" }.Uri),
+                UseCookies = false
+            });
+            await Assert.ThrowsAsync<HttpRequestException>(() => client.GetStringAsync(proxy.Probe, ct));
+            Assert.IsFalse(proxy.Verified);
+            Volatile.Write(ref allowed, Environment.ProcessId);
+            Assert.AreEqual("OK", await client.GetStringAsync(proxy.Probe, ct));
+            Assert.IsTrue(proxy.Verified);
+            await Assert.ThrowsAsync<HttpRequestException>(() => client.GetStringAsync(new Uri("http://app.invalid:8081/"), ct));
+        }
+        finally
+        {
+            await limit.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => listening);
+        }
+    }
+
+    [TestMethod]
     public void ViewerUsesTheSelectedRelayAndRejectsDowngradesAndExternalProtocols()
     {
         var local = new LocalStatus(SignedIn: true, [])
@@ -403,6 +610,10 @@ public sealed class WindowsUiTests
         var uri = TrayViewer.Address(local, port);
         Assert.AreEqual("https://lab.invalid:8443/connect?name=web&port=2222&desktop=1", uri.AbsoluteUri);
         Assert.IsTrue(TrayViewer.CanNavigate(uri, new Uri("https://github.com/login")));
+        Assert.IsTrue(TrayViewer.CanNavigate(uri, new Uri(uri, "/keys")));
+        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri(uri, "/")));
+        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri(uri, "/?handler=Catalog")));
+        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri(uri, "/Viewer")));
         Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri("http://lab.invalid")));
         Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri("https://name@lab.invalid/")));
         Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri("mailto:test@example.invalid")));

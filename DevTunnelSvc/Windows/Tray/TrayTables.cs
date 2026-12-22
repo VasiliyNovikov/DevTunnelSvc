@@ -20,9 +20,10 @@ internal sealed record MappingRow(LocalMappingStatus Mapping)
     };
 }
 
-internal sealed class TrayTables(Workspace workspace, ItemsControl mappings)
+internal sealed class TrayTables(Workspace workspace, Window window, Func<Request, Task> submit)
 {
     private IReadOnlyList<TunnelSummary> catalog = [];
+    private Dictionary<string, string> accounts = [];
     private Dictionary<(string Tunnel, int Port), int> listeners = [];
     private HashSet<(string Tunnel, int Port)> hosted = [];
     private string? warning;
@@ -35,33 +36,77 @@ internal sealed class TrayTables(Workspace workspace, ItemsControl mappings)
         Servers = [.. local.Servers.Where(s => s.SignedIn).Select(s => s.Name)];
         listeners = local.Mappings.Where(m => !m.Host).ToDictionary(m => (m.Tunnel, m.TunnelPort), m => m.LocalPort);
         hosted = [.. local.Mappings.Where(m => m is { Host: true, State: "Connected" }).Select(m => (m.Tunnel, m.TunnelPort))];
-        mappings.ItemsSource = local.Mappings.Select(m => new MappingRow(m)).ToArray();
+        window.GetControl<ItemsControl>("Mappings").ItemsSource = local.Mappings.Select(m => new MappingRow(m)).ToArray();
+        window.GetControl<TextBlock>("LocalHeading").Text = $"Local hosts and connections ({local.Mappings.Length})";
+        window.GetControl<TextBlock>("LocalEmpty").IsVisible = local.Mappings.Length == 0;
+        window.GetControl<Button>("Logout").IsVisible = local.SignedIn || local.Mappings.Length != 0;
+        ShowAccounts();
     }
 
-    internal void Loading()
+    private void ShowAccounts()
+    {
+        TrayServers.Show(window.GetControl<StackPanel>("Registered"), Local, accounts, submit);
+        window.GetControl<TextBlock>("SignIn").Text = TrayServers.Summary(Local, accounts);
+    }
+
+    internal void Loading(LocalStatus local)
     {
         catalog = [];
+        accounts = [];
         warning = null;
+        SetLocal(local);
         workspace.ShowRows([], Local.CanList ? "Loading tunnels..." : "Choose Servers to add a relay and get started.");
     }
 
-    internal void SetTunnels(IReadOnlyList<TunnelSummary> rows, string? error)
+    internal void SetTunnels(TunnelListing listing)
     {
-        catalog = rows;
-        warning = error;
+        catalog = listing.Tunnels;
+        accounts = listing.Accounts;
+        warning = listing.Error;
+        ShowAccounts();
         RefreshLinks();
     }
 
-    internal void RefreshLinks() => workspace.ShowRows([.. TunnelSummary.Ordered(catalog).Select(Row)],
-        warning is null ? "Create a tunnel to host your first port." : "No tunnels available.", warning);
+    internal void RefreshLinks()
+    {
+        var empty = warning is null ? "Create a tunnel to host your first port." : "No tunnels available.";
+        if (!Local.SignedIn && Local.HasRelays) empty = "Choose Servers to sign in.";
+        workspace.ShowRows([.. TunnelSummary.Ordered(catalog).Select(Row)], empty, warning);
+    }
 
     private TunnelRow Row(TunnelSummary tunnel)
     {
-        var clients = tunnel.ClientConnections?.ToString(CultureInfo.CurrentCulture) ?? "-";
+        var clients = tunnel.ClientConnections is ulong count ? count.ToString(CultureInfo.CurrentCulture) : "-";
         var expires = tunnel.Expiration?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-        var info = expires is null ? $"Clients: {clients}" : $"Clients: {clients}   /   Expires {expires} UTC";
-        return new(tunnel.Tunnel, Owner(tunnel), info, Online: tunnel.HostConnections > 0, CanHost: Servers.Length > 0, CanDelete: false,
-            [.. tunnel.TunnelPorts.Order().Select(port => Choice(tunnel, port))], clients, expires ?? "-");
+        var traffic = tunnel.Bytes is long bytes ? FormatTraffic(bytes) : "-";
+        return new(tunnel.Tunnel, Owner(tunnel), Details(clients, traffic, expires), Online: tunnel.HostConnections > 0,
+            CanHost: Servers.Length > 0, CanDelete: false, Ports(tunnel), clients, expires, traffic);
+    }
+
+    private static string Details(string clients, string traffic, string? expires)
+    {
+        var info = $"TCP connections: {clients}   /   {traffic}";
+        return expires is null ? info : $"{info}   /   Expires {expires} UTC";
+    }
+
+    private PortChoice[] Ports(TunnelSummary tunnel)
+    {
+        // Offline counters describe history, not ports the service can connect to.
+        var ports = tunnel.HostConnections == 0 && tunnel.PortTraffic is { } history ? history.Keys : tunnel.TunnelPorts;
+        return [.. ports.Order().Select(port => Choice(tunnel, port))];
+    }
+
+    private static string FormatTraffic(long count)
+    {
+        decimal amount = count;
+        var unit = count == 1 ? "byte" : "bytes";
+        foreach (var next in new[] { "KB", "MB", "GB" })
+        {
+            if (amount < 1000) break;
+            amount /= 1000;
+            unit = next;
+        }
+        return $"{amount:#,0.##} {unit}";
     }
 
     private string Owner(TunnelSummary tunnel) => tunnel.HostConnections switch
@@ -73,8 +118,14 @@ internal sealed class TrayTables(Workspace workspace, ItemsControl mappings)
 
     private PortChoice Choice(TunnelSummary tunnel, int port)
     {
+        var traffic = PortTraffic(tunnel, port);
+        if (tunnel.HostConnections is not > 0)
+            return new(tunnel.Tunnel, port, $"Last known port {port} (offline)", Enabled: false, ShowViewer: false, Traffic: traffic);
         var mapped = listeners.TryGetValue((tunnel.Tunnel, port), out var listener);
         var label = mapped ? $"Already listening on localhost:{listener}" : $"Connect to {tunnel.Tunnel}:{port}";
-        return new(tunnel.Tunnel, port, label, Enabled: !mapped && tunnel.HostConnections > 0, ShowViewer: tunnel.HostConnections > 0);
+        return new(tunnel.Tunnel, port, label, Enabled: !mapped, ShowViewer: true, Traffic: traffic);
     }
+
+    private static string? PortTraffic(TunnelSummary tunnel, int port) =>
+        tunnel.PortTraffic?.TryGetValue(port, out var bytes) == true ? FormatTraffic(bytes) : null;
 }

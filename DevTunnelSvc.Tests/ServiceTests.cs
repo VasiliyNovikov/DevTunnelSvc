@@ -688,6 +688,7 @@ public sealed partial class ServiceTests : IAsyncDisposable
         registered.Add("other", relay.Origin.AbsoluteUri);
         Assert.Contains("lab/web", (await List()).Output);
         var partial = await TunnelListing.ReadAsync(registered.All, relay.Token);
+        Assert.AreEqual(new KeyValuePair<string, string>("lab", "test-user"), partial.Accounts.Single());
         Assert.Contains("login --server other", partial.Error!);
         Assert.AreEqual("lab/web", partial.Tunnels.Single().Tunnel);
         await service.ExecuteAsync(new("server-default", Server: "other"), relay.Token);
@@ -811,6 +812,21 @@ public sealed partial class ServiceTests : IAsyncDisposable
         var reply = await Control.ReadAsync(wire, ControlJson.Default.Reply, CancellationToken.None);
         Assert.IsFalse(reply.Success);
         Assert.Contains("list --server", reply.Message);
+    }
+
+    [TestMethod]
+    public async Task TrafficOptInDoesNotIncreaseOrdinaryControlReplyLimits()
+    {
+        using var pipe = new TestPipe(10);
+        var server = ControlServer.RunAsync(pipe.Name, (_, _) => Task.FromResult(new string('x', 32 * 1024)),
+            TextWriter.Null, _ => { }, pipe.Token);
+        try
+        {
+            var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                pipe.SendAsync(new Request("list") { IncludeTraffic = true }));
+            Assert.Contains("size limit", error.Message);
+        }
+        finally { await pipe.StopAsync(server); }
     }
 
     [TestMethod]

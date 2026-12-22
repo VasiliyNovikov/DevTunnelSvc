@@ -1,17 +1,23 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Input.TextInput;
 using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.Protocol;
 using DevTunnelSvc.RelayClient;
 using DevTunnelSvc.Service;
+using DevTunnelSvc.SshViewer;
 using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
 using DevTunnelSvc.Views;
@@ -49,27 +55,31 @@ internal sealed class DemoState(string scenario)
         try
         {
             var queries = await MenuQueriesAsync(firstReply, local.Releases, lifetime.Token);
-            using var tray = new DevTunnelSvc.Platform.TrayIcon(pipe, Console.WriteLine, queries, stopped.SetResult,
-                "DevTunnelSvc Demo", StartUpdate, ShellIconData.TryShowToast, (_, _) => Task.FromResult(new DevTunnelSvc.Auth.GitHubCredential("demo-only")),
-                new DemoViewer(args).Create, LayoutDirectory(args), (icon, actions, windows) =>
-                {
-                    if (args is not ["--test"]) icon.Show();
-                    Dispatcher.UIThread.Post(async () =>
-                    {
-                        try { await DemoUI.OpenAsync(args, actions, windows, icon, firstReply, lifetime.Token); }
-                        catch (Exception ex)
-                        {
-                            stopped.TrySetResult(ex);
-                            await actions.SelectAsync(TrayMenu.Command.Exit, CancellationToken.None);
-                        }
-                    });
-                });
+            using var tray = OpenTray(args, queries, firstReply, stopped, lifetime.Token);
             var failure = await stopped.Task;
             if (failure is not null) throw new InvalidOperationException("Demo tray failed.", failure);
             return 0;
         }
         finally { await lifetime.CancelAsync(); await server; }
     }
+
+    private DevTunnelSvc.Platform.TrayIcon OpenTray(string[] args, TrayQueries queries, TaskCompletionSource? firstReply,
+        TaskCompletionSource<Exception?> stopped, CancellationToken ct) =>
+        new(pipe, DevTunnelSvc.Service.Control.SendAsync, Console.WriteLine, queries, stopped.SetResult,
+            "DevTunnelSvc Demo", StartUpdate, ShellIconData.TryShowToast, (_, _) => Task.FromResult(new DevTunnelSvc.Auth.GitHubCredential("demo-only")),
+            new DemoViewer(args).Create, LayoutDirectory(args), (icon, actions, windows) =>
+            {
+                if (args is not ["--test"]) icon.Show();
+                Dispatcher.UIThread.Post(async () =>
+                {
+                    try { await DemoUI.OpenAsync(args, actions, windows, icon, firstReply, ct); }
+                    catch (Exception ex)
+                    {
+                        stopped.TrySetResult(ex);
+                        await actions.SelectAsync(TrayMenu.Command.Exit, CancellationToken.None);
+                    }
+                });
+            });
 
     private async Task<TrayQueries> MenuQueriesAsync(TaskCompletionSource? firstReply, ITrayReleases releases, CancellationToken ct)
     {
@@ -101,25 +111,46 @@ internal sealed class DemoCatalog(bool empty)
 {
     internal const string Web = "demo/atlas-web";
     private const string Api = "demo/demo-api", Tools = "demo/lab-tools";
+    private readonly Lock gate = new();
     private readonly Dictionary<string, (string Origin, bool SignedIn)> servers = empty ? [] : new() { ["demo"] = ("https://demo.invalid/", true) };
     private readonly List<LocalMappingStatus> mappings = empty ? [] : [new(true, Web, 8080, 3000, "Connected"),
         new(false, Api, 443, 5443, "Connected"), new(false, Tools, 22, 8422, "Restoring")];
-    // The desktop query pipe reads a snapshot independently of the serialized control pipe.
-    private volatile TunnelSummary[] cloud = empty ? [] : [Tunnel(Web, 2, 8080), Tunnel(Api, 1, 443, 8443),
-        Tunnel(Tools, 0, 22, 3000), Tunnel("demo/sandbox", 0)];
+    private TunnelSummary[] cloud = empty ? [] : [Tunnel(Web, 2, 8080), Tunnel(Api, 1, 443, 8443),
+        Tunnel(Tools, 3, 22, 2222, 3000), Tunnel("demo/sandbox", 0) with { PortTraffic = new Dictionary<int, long> { [12345] = 0 } }];
 
-    private static TunnelSummary Tunnel(string name, ulong clients, params int[] ports) => ports.Length == 0
-        ? new(name, 0, 0, new DateTime(2027, 3, 15, 14, 30, 0, DateTimeKind.Utc), [])
-        : new(name, 1, clients, null, ports);
+    private static TunnelSummary Tunnel(string name, ulong clients, params int[] ports)
+    {
+        var counts = ports.ToDictionary(port => port, port => port switch
+        {
+            22 => 202_630_000L, 8080 => 4_130L, 443 => 825_000L, 8443 => 10_000_000L, _ => 0L
+        });
+        return ports.Length == 0
+            ? new(name, 0, 0, new DateTime(2027, 3, 15, 14, 30, 0, DateTimeKind.Utc), [], 0)
+            : new(name, 1, clients, null, ports, counts.Values.Sum(), counts);
+    }
 
-    internal TunnelListing List() => new(cloud);
+    internal TunnelListing List()
+    {
+        // The desktop query pipe reads a snapshot independently of the serialized control pipe.
+        lock (gate)
+        {
+            var accounts = servers.Where(s => s.Value.SignedIn).ToDictionary(s => s.Key, s => $"{s.Key}-user");
+            return new([.. cloud.Where(t => accounts.ContainsKey(TunnelKey.Parse(t.Tunnel).Server))]) { Accounts = accounts };
+        }
+    }
 
-    internal string Execute(Request request) => request.Command switch
+    internal string Execute(Request request)
+    {
+        lock (gate) return Dispatch(request);
+    }
+
+    private string Dispatch(Request request) => request.Command switch
     {
         LocalStatus.Command => Status(),
         "relay-add" => Add(request),
         "relay-origin" => servers[request.Server!].Origin,
         "relay-login" => SignIn(request),
+        "logout" => SignOut(),
         "server-remove" => RemoveServer(request),
         "relay-create" => Create(request),
         "connect" or "host" or "host-app" or "host-ssh" => Open(request.OpenMapping()),
@@ -152,6 +183,14 @@ internal sealed class DemoCatalog(bool empty)
             throw new InvalidOperationException("Expected a synthetic demo sign-in.");
         servers[alias] = (origin, true);
         return "Demo sign-in complete.";
+    }
+
+    private string SignOut()
+    {
+        foreach (var mapping in mappings.Where(m => m.Host)) Publish(mapping.Tunnel, mapping.TunnelPort, add: false);
+        mappings.Clear();
+        foreach (var alias in servers.Keys.ToArray()) servers[alias] = (servers[alias].Origin, false);
+        return "Signed out of all demo servers.";
     }
 
     private string RemoveServer(Request request)
@@ -223,32 +262,327 @@ internal static class DemoUpdate
 
 internal sealed class DemoViewer(string[] args)
 {
-    internal Window Create(Uri link, Action<Window> show)
+    private string? copied;
+
+    private Task CopyAsync(string text)
+    {
+        copied = text;
+        return Task.CompletedTask;
+    }
+
+    internal Control Create(Uri link, TrayTabs tabs)
     {
         if (args is ["--test"])
         {
             Require(link.AbsoluteUri == "https://demo.invalid/connect?name=atlas-web&port=8080&desktop=1",
                 "The viewer must use the selected relay and published port, not the listener.");
-            return new TrayDialog(new("Viewer", "Simulated connection")).Window;
+            return new TextBlock { Name = "Simulated", Text = "Simulated connection" };
         }
         if (args is ["--viewers", var origin, ..])
         {
             var page = new Uri(new Uri(origin), link.PathAndQuery);
             var session = args.Length == 6 ? args[3] : Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var profile = Path.Combine(AppContext.BaseDirectory, "demo-viewer", session);
-            return new TrayViewer(page, profile, show).CreateWindow(page);
+            var preview = new DemoPreview(initiallyOffline: args is ["--viewers", _, "webview2", ..]);
+            var clipboard = new ViewerClipboard(CopyAsync, () => Task.FromResult(copied), Name: "demo clipboard");
+            return new TrayViewer(page, profile, tabs, DemoShell.ConnectAsync, preview.ConnectAsync, clipboard).CreatePage(page);
         }
-        return new TrayDialog(new("DevTunnelSvc Demo", "Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.")).Window;
+        return TrayEditor.Hint("Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.");
     }
 
-    internal static async Task CheckLicensesAsync(Window window, TrayWindows windows)
+    internal static Button CloseButton(TabStrip tabs) => ((TabStripItem)tabs.SelectedItem!).GetControl<Button>("CloseTab");
+
+    internal static async Task CheckHideAsync(TrayManageDialog view, TrayWindows windows, NotificationArea icon)
     {
-        var web = (NativeWebView)window.GetControl<ContentControl>("Page").Content!;
-        await web.InvokeScript("document.querySelector('#licenses').click()");
-        await WaitFor(() => windows.Viewers.Count == 2, "Licenses did not open in a separate viewer window.");
-        windows.Viewers.Single(w => w != window).Close();
-        Require(await web.InvokeScript("document.body.hasAttribute('data-ready')") == "true", "Licenses replaced the live viewer.");
+        var app = view.Window;
+        var tabs = app.GetControl<TabStrip>("Tabs");
+        tabs.SelectedIndex = 2;
+        var viewer = app.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "Simulated");
+        var detached = false;
+        viewer.DetachedFromVisualTree += (_, _) => detached = true;
+        app.Close();
+        Require(!app.IsVisible && windows.Manage == view, "Closing Manage with a viewer should hide it to the tray.");
+        await DemoShell.CheckHiddenStartupAsync();
+        DemoCapture.DoubleClick(icon);
+        await WaitFor(() => app.IsVisible && viewer.IsEffectivelyVisible, "The tray did not restore the selected viewer.");
+        Require(!detached && app.ShowInTaskbar && app.CanMinimize, "The live tab was recreated or not reachable from the taskbar.");
+        Invoke(CloseButton(tabs));
+        await WaitFor(() => detached && tabs.ItemCount == 2 && view.Catalog.Root.IsEffectivelyVisible, "Only the viewer should close.");
     }
+
+    internal static async Task CheckSessionAsync(Window window, TabStrip tabs, Control viewer, string output)
+    {
+        Require(!window.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Name == "Origin" && t.IsEffectivelyVisible),
+            "The live viewer has a second navigation row.");
+        await DemoFullscreen.CheckAsync(window, tabs, viewer, Path.ChangeExtension(output, "fullscreen.png"));
+        await DemoCapture.CheckToolbarFocusAsync(window, viewer);
+        var closed = false;
+        var web = viewer.GetVisualDescendants().OfType<NativeWebView>().SingleOrDefault();
+        if (web is not null)
+        {
+            web.AdapterDestroyed += (_, _) => closed = true;
+            await web.InvokeScript("document.getElementById('counter').click()");
+        }
+        else
+        {
+            Require(!window.GetVisualDescendants().OfType<NativeWebView>().Any(), "The SSH terminal still contains WebView2.");
+            viewer.DetachedFromVisualTree += (_, _) => closed = true;
+        }
+        await CheckLinkedTabAsync(tabs, viewer, "Licenses");
+        await CheckLinkedTabAsync(tabs, viewer, "Reconnect", web is null ? "ssh" : "http");
+        window.Close();
+        Require(!window.IsVisible && !closed, "Hiding Manage ended the active viewer.");
+        TrayWindowHost.Present(window);
+        if (web is not null)
+            Require(await web.InvokeScript("document.getElementById('counter').textContent === 'Count: 1'") == "true",
+                "The WebView2 application was replaced or not interactive.");
+        if (web is not null && DemoBrowserExit.Scenario == "preview")
+            await DemoBrowserExit.CheckPreviewAsync(web, viewer);
+        Invoke(CloseButton(tabs));
+        await WaitFor(() => closed && tabs.SelectedIndex == 0, "Closing the viewer did not release its surface and return to Tunnels.");
+    }
+
+    private static async Task CheckLinkedTabAsync(TabStrip tabs, Control viewer, string action, string? protocol = null)
+    {
+        var title = protocol is null ? action : viewer.GetControl<TextBlock>("Label").Text;
+        Invoke(viewer.GetControl<Button>(action));
+        await WaitFor(() => tabs.ItemCount == 4 && tabs.SelectedItem is TabStripItem tab &&
+            AutomationProperties.GetName(tab) == title && !viewer.IsEffectivelyVisible, $"{title} did not open in another tab.");
+        if (protocol is not null)
+        {
+            var next = (UserControl)((TabStripItem)tabs.SelectedItem!).Tag!;
+            var browser = (NativeWebView)next.GetControl<ContentControl>("Page").Content!;
+            await WaitFor(() => browser.Source?.Query.Contains($"&protocol={protocol}", StringComparison.Ordinal) == true,
+                "Reconnect lost the selected protocol.");
+            if (protocol == "http" && DemoBrowserExit.Scenario == "account")
+                await DemoBrowserExit.CheckAccountAsync(browser, next);
+        }
+        Invoke(CloseButton(tabs));
+        await WaitFor(() => tabs.ItemCount == 3 && viewer.IsEffectivelyVisible, $"Closing {title} did not return to the viewer.");
+    }
+}
+
+internal static class DemoFullscreen
+{
+    internal static async Task CheckAsync(Window window, TabStrip tabs, Control viewer, string output)
+    {
+        var previous = window.WindowState;
+        var display = (window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary!).Bounds;
+        var button = viewer.GetControl<Button>("Fullscreen");
+        Require(button.IsEffectivelyVisible && window.GetVisualDescendants().OfType<Button>()
+            .Count(b => b.Name == "Fullscreen" && b.IsEffectivelyVisible) == 1, "Full screen belongs in the shared viewer toolbar.");
+        Require(button.Focus(), "Could not focus the full-screen button.");
+        Invoke(button);
+        await WaitFor(() => window.WindowState == WindowState.FullScreen && !tabs.IsEffectivelyVisible && TrayFrame.Bounds(window).Contains(display),
+            "The viewer did not cover the display and hide the tabs.");
+        Require(button.IsEffectivelyVisible && AutomationProperties.GetName(button) == "Exit full screen", "No way to exit fullscreen.");
+        await DemoCapture.WaitForViewerFocusAsync(window, viewer);
+        await DemoCapture.SaveAsync(window, output);
+        Invoke(button);
+        await WaitFor(() => window.WindowState == previous && tabs.IsEffectivelyVisible, "Leaving full screen did not restore the window state.");
+        Invoke(button);
+        await WaitFor(() => window.WindowState == WindowState.FullScreen, "Could not reenter full screen.");
+        await MinimizeAndRestoreAsync(window, button);
+        await EscapeAsync(window, viewer);
+        await WaitFor(() => window.WindowState == previous && tabs.IsEffectivelyVisible,
+            "Escape did not exit full screen and restore the tabs.");
+    }
+
+    private static async Task EscapeAsync(Window window, Control viewer)
+    {
+        if (viewer.GetVisualDescendants().OfType<NativeWebView>().SingleOrDefault() is { } web)
+            await DemoCapture.EscapePreviewAsync(window, web);
+        else
+        {
+            var escape = new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape };
+            var surface = viewer.GetControl<ContentControl>("Surface");
+            ((Control)surface.Content!).RaiseEvent(escape);
+            Require(escape.Handled, "The full-screen terminal did not handle Escape.");
+        }
+    }
+
+    private static async Task MinimizeAndRestoreAsync(Window window, Button button)
+    {
+        window.WindowState = WindowState.Minimized;
+        await WaitFor(() => window.WindowState == WindowState.Minimized, "Could not minimize the viewer.");
+        window.WindowState = WindowState.FullScreen;
+        window.Activate();
+        await WaitFor(() => window.WindowState == WindowState.FullScreen && AutomationProperties.GetName(button) == "Exit full screen",
+            "Restoring a minimized viewer lost the full-screen controls.");
+    }
+}
+
+internal static class DemoTerminalInput
+{
+    internal static async Task CheckAsync()
+    {
+        const int cannotOpenClipboard = unchecked((int)0x800401D0);
+        var busy = Marshal.GetExceptionForHR(cannotOpenClipboard, -1)!;
+        var read = Task.FromException<string?>(busy);
+        var clipboard = new ViewerClipboard(_ => throw new NotSupportedException(), () => read);
+        using var viewer = new NativeTerminal("Demo", new(() => { }, () => { }, _ => { }), clipboard);
+        var sent = new List<byte>();
+        viewer.Ready(sent.AddRange, (_, _) => { });
+        Invoke(viewer.Root.GetControl<Button>("Paste"));
+        await WaitFor(() => viewer.Root.GetControl<TextBlock>("Status").Text == "Clipboard unavailable.",
+            "A busy clipboard should report a viewer error without stopping the tray.");
+        Require(sent.Count == 0, "A failed paste sent input.");
+        var surface = (Control)viewer.Root.GetControl<ContentControl>("Surface").Content!;
+        await CheckQueuedOutputAsync(viewer, surface, sent);
+        sent.Clear();
+        CheckWheel(viewer, surface, sent);
+        read = Task.FromResult<string?>("sample");
+        viewer.Write("\u001b[?2004h"u8.ToArray());
+        await CheckPasteAsync(surface, sent, KeyModifiers.Control);
+        await CheckCompositionAsync(viewer, surface, sent);
+        await CheckPasteAsync(surface, sent, KeyModifiers.Control | KeyModifiers.Shift);
+    }
+
+    private static async Task CheckQueuedOutputAsync(NativeTerminal viewer, Control surface, List<byte> sent)
+    {
+        void Up() => surface.RaiseEvent(new KeyEventArgs
+        {
+            RoutedEvent = InputElement.KeyDownEvent, Key = Key.Up, PhysicalKey = PhysicalKey.ArrowUp
+        });
+
+        // Queue a cursor-mode change behind a busy UI thread. Pending input must run before the next SSH packet.
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var dispatcher = Dispatcher.UIThread;
+        var output = Task.Run(() => viewer.Write("\u001b[?1h"u8.ToArray()));
+        var queued = SpinWait.SpinUntil(() => dispatcher.HasJobsWithPriority(DispatcherPriority.Background), TimeSpan.FromSeconds(5));
+        await dispatcher.InvokeAsync(Up, DispatcherPriority.Input);
+        await output;
+        Up();
+        Require(queued && Encoding.ASCII.GetString([.. sent]) == "\u001b[A\u001bOA",
+            "Terminal output blocked queued input or returned before applying the cursor mode.");
+    }
+
+    private static async Task CheckPasteAsync(Control surface, List<byte> sent, KeyModifiers modifiers)
+    {
+        sent.Clear();
+        var paste = new KeyEventArgs
+        {
+            RoutedEvent = InputElement.KeyDownEvent, PhysicalKey = PhysicalKey.V, Key = Key.V, KeyModifiers = modifiers
+        };
+        surface.RaiseEvent(paste);
+        await WaitFor(() => sent.Count != 0, "The paste shortcut did not send input.");
+        Require(paste.Handled && Encoding.ASCII.GetString([.. sent]) == "\u001b[200~sample\u001b[201~",
+            $"{modifiers}+V should paste the clipboard using the terminal's bracketed paste mode.");
+    }
+
+    private static async Task CheckCompositionAsync(NativeTerminal viewer, Control surface, List<byte> sent)
+    {
+        var request = new TextInputMethodClientRequestedEventArgs { RoutedEvent = InputElement.TextInputMethodClientRequestedEvent };
+        surface.RaiseEvent(request);
+        var client = request.Client ?? throw new InvalidOperationException("The SSH terminal did not offer an input method client.");
+        Require(client.TextViewVisual == surface && !client.SupportsSurroundingText, "Do not expose terminal output to the input method.");
+        viewer.Write("\u001b[2;4H"u8.ToArray());
+        await WaitFor(() => client.CursorRectangle is { X: > 0, Y: > 0, Height: > 0 }, "The composition window did not follow the cursor.");
+        sent.Clear();
+        surface.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.ImeProcessed, PhysicalKey = PhysicalKey.Enter });
+        surface.RaiseEvent(new TextInputEventArgs { RoutedEvent = InputElement.TextInputEvent, Text = "\u6f22" });
+        Require(Encoding.UTF8.GetString([.. sent]) == "\u6f22", "Only the committed IME text should reach the shell.");
+    }
+
+    private static void CheckWheel(NativeTerminal viewer, Control surface, List<byte> sent)
+    {
+        using var pointer = new Pointer(1, PointerType.Mouse, isPrimary: true);
+        void Wheel(Vector delta) => surface.RaiseEvent(new PointerWheelEventArgs(surface, pointer, surface,
+            default, 0, new PointerPointProperties(), KeyModifiers.None, delta));
+        viewer.Write("\u001b[?1049h\u001b[?1l"u8.ToArray());
+        Wheel(new(1, 0));
+        Wheel(new(0, 0.125));
+        Wheel(new(0, 0.125));
+        Require(sent.Count == 0, "Sub-line wheel motion must not send a cursor key per message.");
+        Wheel(new(0, 0.75));
+        viewer.Write("\u001b[?1h"u8.ToArray());
+        Wheel(new(-1, 0));
+        Wheel(new(0, -1));
+        Require(Encoding.ASCII.GetString([.. sent]) == "\u001b[A\u001b[A\u001b[A\u001bOB\u001bOB\u001bOB",
+            "One notch should move three lines using the active cursor-key mode.");
+        sent.Clear();
+        Wheel(new(0, 20));
+        Require(sent.Count == 15, "Large wheel events should be capped at five cursor keys.");
+    }
+}
+
+internal sealed class DemoShell(IViewerTerminal terminal)
+{
+    private const string Prompt = "\u001b[38;5;80mdemo@lab-tools\u001b[0m:\u001b[94m~\u001b[0m$ ";
+    private const string Usage = "Try: help, status, size, clear. This demo never executes commands.";
+    private readonly StringBuilder line = new();
+
+    internal static async Task CheckHiddenStartupAsync()
+    {
+        using var viewer = new NativeTerminal("Hidden", new(() => { }, () => { }, _ => { }), clipboard: null);
+        var connected = new TaskCompletionSource<(int Rows, int Columns)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resized = new TaskCompletionSource<(int Rows, int Columns)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ticket = new DesktopTicket(Guid.NewGuid(), "demo-only");
+        var session = viewer.RunAsync(new Uri("https://demo.invalid"), ticket, (_, _, shell, ct) =>
+        {
+            connected.SetResult((shell.Rows, shell.Columns));
+            shell.Ready(_ => { }, (rows, columns) => resized.TrySetResult((rows, columns)));
+            return Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        });
+        try
+        {
+            Require(await connected.Task.WaitAsync(TimeSpan.FromSeconds(5)) == (24, 80),
+                "A hidden SSH tab needs a usable initial terminal before its first layout.");
+            var surface = (Control)viewer.Root.GetControl<ContentControl>("Surface").Content!;
+            surface.Measure(new Size(620, 350));
+            surface.Arrange(new Rect(0, 0, 620, 350));
+            var size = await resized.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Require(size == (viewer.Rows, viewer.Columns) && size != (24, 80) && size is { Rows: > 0, Columns: > 0 },
+                "The first visible layout did not resize the hidden SSH session.");
+        }
+        finally
+        {
+            viewer.Dispose();
+            await session;
+        }
+    }
+
+    internal static Task ConnectAsync(Uri origin, DesktopTicket ticket, IViewerTerminal terminal, CancellationToken ct)
+    {
+        Require(origin.IsLoopback && ticket.Proof == "demo-only", "The simulator only accepts a demo connection.");
+        var shell = new DemoShell(terminal);
+        terminal.Ready(shell.Read, (_, _) => { });
+        shell.Write($"\u001b[1;96mDevTunnelSvc  /  Ghostty terminal\u001b[0m\r\n{Usage}\r\n\r\n{Prompt}status\r\n");
+        shell.Write($"{shell.Reply("status")}\r\n\r\nWide characters: \u6f22\u5b57 \U0001f680\U0001f642\r\n\r\n{Prompt}");
+        return Task.Delay(Timeout.InfiniteTimeSpan, ct);
+    }
+
+    private void Read(byte[] bytes)
+    {
+        var text = Encoding.UTF8.GetString(bytes);
+        if (text is "\r" or "\n")
+        {
+            Write($"\r\n{Reply(line.ToString().Trim())}\r\n{Prompt}");
+            line.Clear();
+        }
+        else if (text == "\u007f" && line.Length != 0)
+        {
+            line.Length--;
+            Write("\b \b");
+        }
+        else if (line.Length + text.Length <= 256 && !text.Any(char.IsControl))
+        {
+            line.Append(text);
+            Write(text);
+        }
+    }
+
+    private void Write(string text) => terminal.Write(Encoding.UTF8.GetBytes(text));
+
+    private string Reply(string text) => text switch
+    {
+        "help" => Usage,
+        "status" => "atlas-web:8080    \u001b[92monline\u001b[0m\r\nlab-tools:22      \u001b[92monline\u001b[0m",
+        "size" => $"{terminal.Columns} columns, {terminal.Rows} rows",
+        "clear" => "\u001b[2J\u001b[H",
+        "" => "",
+        _ => "Unknown demo command. Type help."
+    };
 }
 
 internal static class DemoUI
@@ -263,11 +597,8 @@ internal static class DemoUI
         if (args is [.., "--capture", var path])
         {
             if (args is not ["--viewers", _, "terminal", ..])
-            {
-                await DemoCapture.SaveAsync(view.Window, path);
-                await DemoCapture.SaveTrayAsync(icon, view.Window, path);
-            }
-            if (args is ["--viewers", _, var viewer, _, ..]) await new DemoManage(view, menu, windows).CaptureViewerAsync(path, viewer);
+                await DemoCapture.SaveManageAsync(view.Window, icon, path);
+            if (args is ["--viewers", _, var viewer, _, ..]) await new DemoManage(view, menu).CaptureViewerAsync(path, viewer);
         }
         else
         {
@@ -276,10 +607,13 @@ internal static class DemoUI
             Require(!view.Catalog.CreateTunnel.IsEnabled, "Signed-out Manage must not offer to reserve a tunnel.");
             await menu.SelectAsync(TrayMenu.Command.Manage, ct);
             Require(view.Catalog.CreateTunnel.IsEnabled, "Refreshing the signed-in server list did not enable creation.");
-            var manage = new DemoManage(view, menu, windows);
+            var manage = new DemoManage(view, menu);
             await manage.CheckMappingsAsync();
             await manage.CheckHostingAsync();
             await manage.CheckRemovalAsync();
+            await DemoViewer.CheckHideAsync(view, windows, icon);
+            await manage.CheckLogoutAsync();
+            await Task.WhenAll(DemoTerminalInput.CheckAsync(), DemoViewerCapture.CheckValidationAsync(), DemoPreview.CheckStartupFailuresAsync());
             await CheckReopenAsync(view, menu, windows, icon);
             DemoPlacement.CheckConstrainedWindow();
             await CheckMenu(menu, icon, ct);
@@ -300,10 +634,6 @@ internal static class DemoUI
         var saved = (app.Position, app.ClientSize);
         app.Close();
         await WaitFor(() => windows.Manage is null, "Manage did not close.");
-        var viewer = windows.Viewers.Single();
-        Require(viewer.IsVisible, "Manage closed an independent viewer.");
-        viewer.Close();
-        await WaitFor(() => windows.Viewers.Count == 0, "The tray retained a closed viewer.");
         DemoCapture.DoubleClick(icon);
         await WaitFor(() => windows.Manage is not null && menu.CanOpenManage, "Double-click did not open Manage.");
         var reopened = windows.Manage!;
@@ -372,6 +702,9 @@ internal static class DemoUI
 
     internal static void Invoke(Button button) => new ButtonAutomationPeer(button).Invoke();
 
+    internal static T Field<T>(Control root, string name) where T : Control =>
+        root.GetVisualDescendants().OfType<T>().Single(element => element.Name == name);
+
     internal static async Task WaitFor(Func<bool> ready, string error)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -431,17 +764,32 @@ internal static class DemoPlacement
     }
 }
 
-internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindows windows)
+internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
 {
+    private TabStrip Tabs => view.Window.GetControl<TabStrip>("Tabs");
     private ItemsControl Cloud => view.Catalog.Tunnels;
     private ItemsControl Mappings => view.Mappings;
     private LocalMappingStatus MappingAt(int index) => ((MappingRow)Mappings.Items[index]!).Mapping;
 
+    private async Task CheckCatalogAsync()
+    {
+        Require(view.Window.GetControl<TextBlock>("SignIn").Text == "Signed in as demo-user", "Missing the signed-in relay account.");
+        Require(Tabs is { ItemCount: 2, SelectedIndex: 0 } && !Elements(Tabs).OfType<Button>().Any(b => b.Name == "CloseTab"),
+            "Tunnels and Servers must be fixed tabs.");
+        Require(!Elements(view.Catalog.Root).OfType<Expander>().Any(), "Browser CLI helpers must not appear in Manage.");
+        await WaitFor(() => HasLabel(DemoCatalog.Web, "This PC") && HasLabel("demo/demo-api", "Remote") &&
+            HasLabel("demo/sandbox", "Offline - last known ports"),
+            "Host ownership should distinguish a local host from a client and an offline allocation.");
+        Require(Elements(Cloud).OfType<TextBlock>().Any(t => t is { DataContext: PortChoice { Number: 22 }, IsEffectivelyVisible: true }
+            && t.Text?.EndsWith(" MB", StringComparison.Ordinal) == true), "Missing per-port desktop traffic.");
+        Require(!PortButton("demo/sandbox", 12345).IsEnabled && !PortButton("demo/sandbox", 12345, "View").IsVisible,
+            "A historical traffic counter offered an offline connection.");
+        CheckIcon(DisconnectButton(0), "Disconnect Host demo/atlas-web:8080");
+    }
+
     internal async Task CheckMappingsAsync()
     {
-        await WaitFor(() => HasLabel(DemoCatalog.Web, "This PC") && HasLabel("demo/demo-api", "Remote") && HasLabel("demo/sandbox", "Offline"),
-            "Host ownership should distinguish a local host from a client and an offline allocation.");
-        CheckIcon(DisconnectButton(0), "Disconnect Host demo/atlas-web:8080");
+        await CheckCatalogAsync();
         var dialog = await OpenEditorAsync(PortButton(DemoCatalog.Web, 8080));
         var listener = Field<TextBox>(dialog, "LocalPort");
         Require(listener.Text == "8080", "A connection should default to the published port.");
@@ -452,14 +800,29 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
         Require(Mappings.Items.Count == 4 && MappingAt(3) is
             { Host: false, Tunnel: DemoCatalog.Web, TunnelPort: 8080, LocalPort: 5000 }, "Wrong client mapping.");
         Require(!PortButton(DemoCatalog.Web, 8080).IsEnabled, "A second client can map the same port.");
-        Invoke(PortButton(DemoCatalog.Web, 8080, "View"));
-        await WaitFor(() => windows.Viewers.Count == 1, "The viewer was not available beside the local connection.");
+        await CheckTabsAsync();
         await ChangeAsync(DisconnectButton(0));
         Require(Mappings.Items.Count == 3 && MappingAt(2) is
             { Host: false, Tunnel: DemoCatalog.Web, TunnelPort: 8080 }, "Removing the host must leave its client mapping alone.");
         Require(FindTunnel(DemoCatalog.Web).Ports.Length == 0, "Unhost left the port published.");
         await ChangeAsync(DisconnectButton(2));
         Require(Mappings.Items.Count == 2, "Disconnect did not refresh the table.");
+    }
+
+    private async Task CheckTabsAsync()
+    {
+        var open = PortButton(DemoCatalog.Web, 8080, "View");
+        Invoke(open);
+        await WaitFor(() => Tabs.SelectedIndex == 2 && !Cloud.IsEffectivelyVisible, "The viewer did not open beside the local connection.");
+        var close = DemoViewer.CloseButton(Tabs);
+        CheckIcon(close, "Close demo/atlas-web:8080");
+        Tabs.SelectedIndex = 0;
+        Invoke(open);
+        await WaitFor(() => Tabs.SelectedIndex == 3, "Opening the same port replaced an existing viewer.");
+        var other = Tabs.SelectedItem;
+        Invoke(close);
+        await WaitFor(() => Tabs.ItemCount == 3 && Tabs.SelectedItem == other, "Closing a background tab changed the active viewer.");
+        Tabs.SelectedIndex = 0;
     }
 
     private static void CheckIcon(Button button, string label)
@@ -481,35 +844,22 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
 
     internal async Task CaptureViewerAsync(string path, string viewer)
     {
-        var (name, port) = viewer == "gecko" ? (DemoCatalog.Web, 8080) : ("demo/lab-tools", 22);
+        var (name, port) = viewer == "webview2" ? (DemoCatalog.Web, 8080) : ("demo/lab-tools", 22);
         await WaitFor(() => Elements(Cloud).OfType<Button>().Any(b => b.Name == "View" && b.IsEffectivelyVisible &&
             b.DataContext is PortChoice p && p.Tunnel == name && p.Number == port), "Viewer action was not ready.");
         var button = PortButton(name, port, "View");
         button.BringIntoView();
         Invoke(button);
-        await WaitFor(() => windows.Viewers.Count == 1, "Viewer did not open.");
-        var window = windows.Viewers.Single();
-        try
-        {
-            await DemoCapture.SaveViewerAsync(window, Path.ChangeExtension(path, viewer + ".png"));
-            await DemoViewer.CheckLicensesAsync(window, windows);
-            view.Window.Close();
-            Require(window.IsVisible, "Closing Manage ended the active viewer.");
-            Require(window.ShowInTaskbar && window.CanMinimize, "The independent viewer is not reachable from the taskbar.");
-        }
-        finally { if (window.IsVisible) window.Close(); }
+        await WaitFor(() => Tabs.SelectedIndex == 2, "Viewer tab did not open.");
+        var page = (UserControl)((TabStripItem)Tabs.SelectedItem!).Tag!;
+        var output = Path.ChangeExtension(path, viewer + ".png");
+        var surface = await DemoViewerCapture.SaveViewerAsync(view.Window, page, output);
+        await DemoViewer.CheckSessionAsync(view.Window, Tabs, surface, output);
     }
 
     internal async Task CheckHostingAsync()
     {
-        var add = await OpenEditorAsync(view.Servers);
-        Field<TextBox>(add, "Alias").Text = "lab";
-        var address = Field<TextBox>(add, "Origin");
-        address.Text = "http://example.invalid";
-        Invoke(Primary(add));
-        await WaitFor(() => Field<TextBlock>(add, "Error").IsVisible, "Accepted an insecure server.");
-        address.Text = "https://example.invalid";
-        await ChangeAsync(Primary(add));
+        await RegisterLabAsync();
         var create = await OpenEditorAsync(view.Catalog.CreateTunnel);
         Field<ComboBox>(create, "Server").SelectedItem = "lab";
         Field<TextBox>(create, "TunnelName").Text = "work";
@@ -520,6 +870,24 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
             await StartHostAsync(mode);
         var updated = FindTunnel("lab/work");
         Require(updated.Ports.Select(p => p.Number).ToArray() is [8022, 8080, 9022], "Adding a host lost another port.");
+    }
+
+    private async Task RegisterLabAsync()
+    {
+        Tabs.SelectedIndex = 1;
+        var add = await OpenEditorAsync(view.Window.GetControl<Button>("AddServer"));
+        Field<TextBox>(add, "Alias").Text = "lab";
+        var address = Field<TextBox>(add, "Origin");
+        address.Text = "http://example.invalid";
+        Invoke(Primary(add));
+        await WaitFor(() => Field<TextBlock>(add, "Error").IsVisible, "Accepted an insecure server.");
+        address.Text = "https://example.invalid";
+        await ChangeAsync(Primary(add));
+        var servers = view.Window.GetControl<StackPanel>("Registered");
+        foreach (var account in new[] { "lab-user", "demo-user" })
+            Require(Elements(servers).OfType<TextBlock>().Any(text => text.Text?.EndsWith(account, StringComparison.Ordinal) == true),
+                $"Missing the account for {account}.");
+        Tabs.SelectedIndex = 0;
     }
 
     private async Task StartHostAsync(string mode)
@@ -554,7 +922,9 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
     internal async Task CheckRemovalAsync()
     {
         while (Mappings.Items.Count > 2) await ChangeAsync(DisconnectButton(2));
-        var servers = await OpenEditorAsync(view.Servers);
+        Tabs.SelectedIndex = 1;
+        var servers = view.Window.GetControl<Border>("ServerPanel");
+        Require(servers.IsEffectivelyVisible && !Cloud.IsEffectivelyVisible, "Servers did not replace Tunnels.");
         Button Remove(string alias) => Elements(servers).OfType<Button>().Single(b => Equals(b.Tag, alias));
         Require(!Remove("demo").IsEnabled, "A server with local mappings can be removed.");
         var remove = Remove("lab");
@@ -564,8 +934,30 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
         await WaitFor(() => flyout.IsOpen, "Removing a server did not ask for confirmation.");
         var confirm = ((StackPanel)flyout.Content!).Children.OfType<Button>().Single();
         await ChangeAsync(confirm);
+        Tabs.SelectedIndex = 0;
         Require(Cloud.Items.Cast<TunnelRow>().All(row => row.Name.StartsWith("demo/", StringComparison.Ordinal))
             && Mappings.Items.Count == 2, "Removing a server left stale tunnels or affected another server.");
+    }
+
+    internal async Task CheckLogoutAsync()
+    {
+        await RegisterLabAsync();
+        var logout = view.Window.GetControl<Button>("Logout");
+        var confirmation = await OpenEditorAsync(logout);
+        Invoke(Field<Button>(confirmation, "Cancel"));
+        await WaitFor(() => view.Editor is null, "Sign-out confirmation did not close.");
+        Require(logout.IsEffectivelyVisible && Mappings.Items.Count == 2 && Cloud.Items.Count > 0, "Cancel signed the user out.");
+        await ChangeAsync(Primary(await OpenEditorAsync(logout)));
+        Require(!logout.IsVisible && Mappings.Items.Count == 0 && Cloud.Items.Count == 0 && !view.Catalog.CreateTunnel.IsEnabled,
+            "Sign out did not clear local mappings and signed-in catalog actions.");
+        Tabs.SelectedIndex = 1;
+        var servers = view.Window.GetControl<StackPanel>("Registered");
+        var signIns = Elements(servers).OfType<Button>().Where(b => Equals(b.Content, "Sign in")).ToArray();
+        Require(signIns.Length == 2, "Sign out must forget both grants but keep both registrations.");
+        await ChangeAsync(signIns[0]);
+        Require(view.Window.GetControl<TextBlock>("SignIn").Text == "Signed in as demo-user" && Mappings.Items.Count == 0,
+            "Signing back in restored a forgotten mapping or the wrong account.");
+        Tabs.SelectedIndex = 0;
     }
 
     private static async Task SelectModeAsync(Window host, string mode)
@@ -604,8 +996,6 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu, TrayWindo
     }
 
     private static Button Primary(Window dialog) => Field<Button>(dialog, "PrimaryButton");
-    private static T Field<T>(Window dialog, string name) where T : Control =>
-        Elements(dialog).OfType<T>().Single(element => element.Name == name);
 
     private static IEnumerable<Visual> Elements(Visual root) => root.GetVisualDescendants();
 

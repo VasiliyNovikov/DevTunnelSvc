@@ -84,13 +84,13 @@ internal sealed class SshKeys(BrowserSites sites, BrowserProfiles profiles, Brow
 
     internal async Task AddAsync(long user, string? label, string? import, CancellationToken ct)
     {
-        if (!RelayApi.IsName(label)) throw new RelayError(400, "Use 1-32 lowercase letters, digits or hyphens for the key name.");
+        if (PortalFields.NameError(label) is { } error) throw new RelayError(400, error);
         await changes.WaitAsync(ct);
         try
         {
             var profile = profiles.Read(user);
             if (profile.Keys.Length >= 16) throw new RelayError(429, "SSH key limit reached.");
-            if (profile.Keys.Any(k => k.Label == label)) throw new RelayError(409, "This key name is already in use.");
+            if (profile.Keys.Any(k => k.Label == label)) throw new RelayError(409, PortalFields.DuplicateKeyName);
             var key = string.IsNullOrEmpty(import) ? await vault.CreateAsync(ct) : await vault.ReadAsync(
                 Array.Find(Available(user, profile), i => i.Name == import) ?? throw RelayError.Missing(), ct);
             var added = new SshKey(Guid.NewGuid(), label!, key.Name, key.Version, key.PublicKey, !string.IsNullOrEmpty(import));

@@ -8,6 +8,8 @@ CI stamps the version without `v`. Only a tag push can create a GitHub Release, 
 
 **Publish the stable CLI before deploying dashboard commands that need it.** For the `SERVER/NAME` change, wait until the installers deliver a client that accepts `azure/web`. Clients through v0.1.46 reject that spelling. Keep the explicit server in dashboard commands: a bare `web` could point to a different default relay.
 
+**Deploy the relay and its UI assets before publishing the first Windows client with native viewers.** The stable CLI already supports `SERVER/NAME`. Run **Deploy relay** on green `main` before tagging the client. Native Manage needs the dashboard's one-use viewer tickets. An older relay instead posts to `/Viewer`, which Manage blocks on the dashboard host to keep viewer content out of the sign-in profile. Users of independently operated relays can use the browser dashboard until their operator updates the relay.
+
 ## Packages
 
 Build on the target architecture. V1 publishes one untrimmed, self-contained **ReadyToRun single-file** executable per OS and architecture, including native runtime libraries. No separate runtime is required. JIT is intentional: hosted terminals still use reflection for SSH activation. Do not suppress dependency warnings or re-enable Native AOT without validating the complete data path.

@@ -11,9 +11,11 @@ internal sealed class RelayLogin(RelayServer server, SessionCredential credentia
 {
     private readonly SemaphoreSlim changes = new(1, 1);
     private string? token;
+    private volatile string? account;
     private DateTimeOffset renewAt, expires;
 
     internal bool SignedIn => credential.IsSignedIn;
+    internal string? Account => account;
 
     internal async Task ReplaceAsync(GitHubCredential? signIn, CancellationToken ct)
     {
@@ -24,6 +26,7 @@ internal sealed class RelayLogin(RelayServer server, SessionCredential credentia
             var access = signIn is null ? null : await ExchangeAsync(signIn.AccessToken, null, ct);
             await credential.ReplaceAsync(signIn, ct);
             token = null;
+            account = null;
             if (access is not null) Remember(access);
         }
         finally { changes.Release(); }
@@ -70,6 +73,7 @@ internal sealed class RelayLogin(RelayServer server, SessionCredential credentia
     {
         expires = clock.GetUtcNow().AddSeconds(access.ExpiresIn);
         renewAt = expires.AddSeconds(-access.ExpiresIn / 5);
+        account = access.Login;
         return token = access.Token;
     }
 
@@ -84,6 +88,8 @@ internal sealed class RelayLogin(RelayServer server, SessionCredential credentia
         var access = await response.Content.ReadFromJsonAsync(RelayJson.Default.RelayAccess, ct);
         if (access is not { Token.Length: 64, ExpiresIn: > 0 and <= RelayApi.TokenLifetimeSeconds } || !access.Token.All(char.IsAsciiHexDigit))
             throw new InvalidDataException("Invalid relay authentication response.");
+        if (access.Login is { } login && (login.Length is 0 or > 100 || login.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_'))))
+            throw new InvalidDataException("Invalid relay account name.");
         return access;
     }
 

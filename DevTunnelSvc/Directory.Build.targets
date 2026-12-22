@@ -9,7 +9,7 @@
       <_UnexpectedDependency Include="@(ProjectReference)" />
       <_UnexpectedDependency Remove="@(_AllowedDependency)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
       <_WindowsPackage Include="@(PackageReference)"
-                       Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(PackageReference.Identity)', '(?i)^(Avalonia\.Win32|Microsoft\.WindowsAppSDK|System\.Drawing\.Common|System\.Security\.Cryptography\.ProtectedData|System\.ServiceProcess\.ServiceController)(\.|$)'))" />
+                       Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(PackageReference.Identity)', '(?i)^(Avalonia\.Win32|DeBlasis\.GhosttyVt|Microsoft\.Web\.WebView2|Microsoft\.WindowsAppSDK|System\.Drawing\.Common|System\.Security\.Cryptography\.ProtectedData|System\.ServiceProcess\.ServiceController)(\.|$)'))" />
     </ItemGroup>
     <Error Code="DTS001" Condition="'@(_UnexpectedDependency)' != ''"
            Text="$(MSBuildProjectName) cannot reference @(_UnexpectedDependency). Native hosts may reference Core; Core, Relay and BrowserSsh may reference RelayProtocol. Keep RelayProtocol independent." />

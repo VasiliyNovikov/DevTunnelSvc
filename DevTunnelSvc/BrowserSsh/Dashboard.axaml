@@ -1,0 +1,60 @@
+<Grid xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="using:DevTunnelSvc.Views"
+      RowDefinitions="Auto,*,Auto">
+    <Grid.Resources>
+        <DataTemplate x:Key="Command" x:DataType="x:String">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" Margin="0,4">
+                <SelectableTextBlock Text="{Binding}" TextWrapping="Wrap" FontFamily="{DynamicResource MonospaceFontFamily}"
+                                     VerticalAlignment="Center" />
+                <Button Grid.Column="1" Name="CopyCommand" Content="Copy" MinWidth="76"
+                        CommandParameter="{Binding}" AutomationProperties.Name="{Binding StringFormat='Copy {0}'}" />
+            </Grid>
+        </DataTemplate>
+        <DataTemplate x:Key="TunnelCommands" x:DataType="ui:TunnelRow">
+            <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,6,0,0"
+                      Background="Transparent" BorderThickness="0" CornerRadius="0"
+                      IsExpanded="{Binding CommandsExpanded, Mode=TwoWay}" AutomationProperties.Name="{Binding Name, StringFormat='CLI commands for {0}'}">
+                <Expander.Resources>
+                    <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="Transparent" />
+                    <Thickness x:Key="ExpanderHeaderBorderThickness">0,1,0,0</Thickness>
+                </Expander.Resources>
+                <Expander.Header>
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <Path Stroke="{DynamicResource TextFillColorPrimaryBrush}" StrokeThickness="1.4"
+                              Data="M1 2H19V16H1Z M5 6L8 9 5 12 M10 12H15" />
+                        <TextBlock Text="CLI commands" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Expander.Header>
+                <ItemsControl ItemsSource="{Binding Commands}" ItemTemplate="{StaticResource Command}" />
+            </Expander>
+        </DataTemplate>
+    </Grid.Resources>
+    <Expander Name="Setup" Margin="16,10,16,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+        <Expander.Header>
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <Path Stroke="{DynamicResource TextFillColorPrimaryBrush}" StrokeThickness="1.4" Data="M1 2H19V14H1Z M10 14V18 M6 18H14" />
+                <TextBlock Text="Set up a machine" VerticalAlignment="Center" />
+            </StackPanel>
+        </Expander.Header>
+        <StackPanel Spacing="6">
+            <TextBlock TextWrapping="Wrap" Text="Run this command on each machine, then approve the GitHub sign-in. The examples use the local server name azure." />
+            <ContentControl Name="SetupCommand" ContentTemplate="{StaticResource Command}" HorizontalContentAlignment="Stretch" />
+        </StackPanel>
+    </Expander>
+    <ContentControl Grid.Row="1" Name="Workspace" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+    <TextBlock Name="Expiry" Grid.Row="2" Margin="16,0,16,6" Classes="secondary" TextWrapping="Wrap"
+               Text="Offline tunnels expire after 14 days. Total traffic includes previously published ports." />
+    <Grid Grid.RowSpan="3" Name="Dialog" Background="#64000000" IsVisible="False">
+        <Border Classes="card" Background="{DynamicResource ApplicationPageBackgroundThemeBrush}"
+                MaxWidth="450" Margin="16" Padding="22" VerticalAlignment="Center">
+            <StackPanel Spacing="14">
+                <TextBlock Name="Question" Classes="heading" TextWrapping="Wrap" />
+                <TextBox Name="Name" PlaceholderText="Tunnel name" AutomationProperties.Name="Tunnel name" MaxLength="32" />
+                <TextBlock Name="Hint" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10">
+                    <Button Name="Accept" Classes="accent" MinWidth="84" />
+                    <Button Name="Cancel" Content="Cancel" MinWidth="84" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Grid>

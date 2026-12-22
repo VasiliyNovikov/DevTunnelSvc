@@ -16,7 +16,7 @@ internal static class RelayAuthorization
             if (user is null) return Results.Unauthorized();
             var access = sessions.Issue(user.Id, renewal?.PreviousToken);
             return access is null ? Results.StatusCode(StatusCodes.Status429TooManyRequests) :
-                Results.Json(access, RelayJson.Default.RelayAccess);
+                Results.Json(access with { Login = user.Login }, RelayJson.Default.RelayAccess);
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
         {

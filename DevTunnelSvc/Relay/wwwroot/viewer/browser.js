@@ -1,4 +1,4 @@
-import { enableZoom, report, socketUrl } from './shared.js';
+import { bind, displayAddress, enableZoom, report, socketUrl, tools } from './shared.js';
 
 // Runs inside each Gecko document, where the native scrollbars live.
 function enableScrollbars() {
@@ -43,7 +43,7 @@ function enableScrollbars() {
     }, true);
 }
 
-async function run() {
+export async function startPreview(initialUrl) {
     if (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined' || !WebAssembly.Suspending) {
         report('This browser lacks isolated WebAssembly threads or JSPI. Try a current desktop browser.', true);
         return;
@@ -52,8 +52,7 @@ async function run() {
     const [{ Gecko }, client] = await Promise.all([
         import('/vendor/gecko-0.0.1/gecko.js'), import('/vendor/ui/client.js')
     ]);
-    await client.run('preview', {});
-    const address = document.querySelector('#address');
+    await client.run('preview', { tools });
     const canvas = document.querySelector('#screen');
     const viewport = document.querySelector('#viewport');
     // Avalonia Browser places the single NativeControlHost's HTML child here.
@@ -78,7 +77,7 @@ async function run() {
     report('Starting Gecko...');
     await engine.init();
     report('Connecting...');
-    await engine.load(address.value);
+    await engine.load(initialUrl);
     function fit() {
         const w = width(), h = height();
         if (canvas.width !== w || canvas.height !== h)
@@ -93,11 +92,17 @@ async function run() {
     });
     const resize = new ResizeObserver(fit);
     resize.observe(viewport);
-    canvas.addEventListener('pointerdown', event => canvas.setPointerCapture(event.pointerId));
+    // Gecko owns canvas keystrokes and drags, not the surrounding XAML toolbar.
+    for (const type of ['keydown', 'keyup'])
+        canvas.addEventListener(type, event => event.stopPropagation());
+    canvas.addEventListener('pointerdown', event => {
+        event.stopPropagation();
+        canvas.setPointerCapture(event.pointerId);
+    });
     // Only fixed expressions run in the embedded document, never user input.
     const inspectPage = `(${enableScrollbars})(); location.href`;
-    for (const [id, expression] of [['back', 'history.back()'], ['forward', 'history.forward()'], ['refresh', 'location.reload()']]) {
-        document.getElementById(id).addEventListener('click', async () => {
+    for (const [id, expression] of [['Back', 'history.back()'], ['Forward', 'history.forward()'], ['Refresh', 'location.reload()']]) {
+        bind(id, async () => {
             try { await engine.evalChrome(expression); canvas.focus(); }
             catch { report('Navigation failed.', true); }
         });
@@ -108,7 +113,7 @@ async function run() {
         try {
             const url = await engine.evalChrome(inspectPage);
             if (/^https?:\/\//.test(url)) {
-                address.value = url;
+                displayAddress(url);
                 report('Web preview');
             } else if (url.startsWith('about:neterror')) report('Application unavailable or certificate not trusted.', true);
         } catch { report('Preview unavailable. Reconnect to try again.', true); }
@@ -118,4 +123,5 @@ async function run() {
     await update();
 }
 
-run().catch(() => report('Could not start Gecko. Check the viewer assets and browser compatibility.', true));
+if (document.body.dataset.socket)
+    startPreview(document.body.dataset.address).catch(() => report('Could not start Gecko. Check the viewer assets and browser compatibility.', true));

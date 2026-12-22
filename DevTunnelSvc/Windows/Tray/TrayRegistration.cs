@@ -9,9 +9,12 @@ internal delegate Task<bool> TraySubmit(TrayOperation? operation, string pending
 
 internal sealed class TrayRegistration(TrayLogin login, SelectableTextBlock activity, Button cancelLogin, TraySubmit apply)
 {
-    internal Task ChangeAsync(Request request, LocalStatus local, CancellationToken closed) =>
-        request.Command == "server-remove" ? apply((send, _) => send(request), "Removing server...", reload: true, closed) :
-        AddAsync(request, local, closed);
+    internal Task ChangeAsync(Request request, LocalStatus local, CancellationToken closed)
+    {
+        if (request.Command == "relay-add") return AddAsync(request, local, closed);
+        var pending = request.Command == "logout" ? "Signing out of all servers..." : "Removing server...";
+        return apply((send, _) => send(request), pending, reload: true, closed);
+    }
 
     private async Task AddAsync(Request request, LocalStatus local, CancellationToken closed)
     {
@@ -33,7 +36,7 @@ internal sealed class TrayRegistration(TrayLogin login, SelectableTextBlock acti
             var signedIn = await apply((send, ct) => SignInAsync(send, alias, origin, ct),
                 $"Signing in to {alias}...", reload: true, cancel.Token);
             if (!closed.IsCancellationRequested)
-                activity.Text = signedIn ? $"Signed in to {alias}." : $"To retry sign-in for {alias}, choose Servers and enter the same name and address.";
+                activity.Text = signedIn ? $"Signed in to {alias}." : $"To retry, choose Sign in for {alias} under Servers.";
         }
         finally
         {

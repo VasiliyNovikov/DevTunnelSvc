@@ -1,0 +1,92 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="{DynamicResource ApplicationPageBackgroundThemeBrush}" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+             FontFamily="{DynamicResource ContentControlThemeFontFamily}" FontSize="14">
+    <UserControl.Styles>
+        <Style Selector="StackPanel.tools">
+            <Setter Property="Orientation" Value="Horizontal" />
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="Spacing" Value="2" />
+        </Style>
+        <Style Selector="Button.icon Path">
+            <Setter Property="Stroke" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+            <Setter Property="StrokeThickness" Value="1.5" />
+            <Setter Property="StrokeLineCap" Value="Round" />
+            <Setter Property="StrokeJoin" Value="Round" />
+            <Setter Property="Width" Value="20" />
+            <Setter Property="Height" Value="20" />
+        </Style>
+        <Style Selector="TextBlock#Label"><Setter Property="MaxWidth" Value="260" /></Style>
+        <Style Selector="Grid#Actions"><Setter Property="Grid.Column" Value="4" /></Style>
+        <Style Selector="TextBlock#Status"><Setter Property="Grid.Column" Value="3" /></Style>
+        <Style Selector="UserControl.narrow Grid#Actions">
+            <Setter Property="Grid.Row" Value="1" />
+            <Setter Property="Grid.Column" Value="0" />
+            <Setter Property="Grid.ColumnSpan" Value="5" />
+            <Setter Property="HorizontalAlignment" Value="Right" />
+        </Style>
+        <Style Selector="UserControl.narrow TextBlock#Label"><Setter Property="MaxWidth" Value="120" /></Style>
+        <Style Selector="UserControl.narrow TextBlock#Status"><Setter Property="Grid.Row" Value="2" /><Setter Property="Grid.Column" Value="0" /><Setter Property="Grid.ColumnSpan" Value="4" /></Style>
+    </UserControl.Styles>
+    <Grid RowDefinitions="Auto,*">
+        <Grid Name="Bar" ColumnDefinitions="Auto,Auto,*,Auto,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="8" Margin="10,7">
+            <TextBlock Name="Label" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <StackPanel Grid.Column="1" Name="Navigation" Classes="tools">
+                <Button Name="Back" Classes="icon" ToolTip.Tip="Back" AutomationProperties.Name="Back">
+                    <Path Data="M9 4L3 10 9 16M3 10H17" />
+                </Button>
+                <Button Name="Forward" Classes="icon" ToolTip.Tip="Forward" AutomationProperties.Name="Forward">
+                    <Path Data="M11 4L17 10 11 16M17 10H3" />
+                </Button>
+                <Button Name="Refresh" Classes="icon" ToolTip.Tip="Refresh" AutomationProperties.Name="Refresh">
+                    <Path Data="M17 3V8H12M17 8A7 7 0 1 0 16.5 13" />
+                </Button>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Name="Clipboard" Classes="tools">
+                <Button Name="Copy" Classes="icon" ToolTip.Tip="Copy selection" AutomationProperties.Name="Copy selection">
+                    <Path Data="M7 6H17V18H7ZM12 3H3V14" />
+                </Button>
+                <Button Name="Paste" Classes="icon" ToolTip.Tip="Paste" AutomationProperties.Name="Paste">
+                    <Path Data="M7 2H13V6H7ZM7 4H4V18H16V4H13M7 10H13M7 14H11" />
+                </Button>
+            </StackPanel>
+            <TextBox Grid.Column="2" Name="Address" AutomationProperties.Name="Current address" IsReadOnly="True" />
+            <TextBlock Name="Status" MaxWidth="250" TextWrapping="Wrap" VerticalAlignment="Center" />
+            <Grid Name="Actions" ColumnDefinitions="Auto,Auto" ColumnSpacing="8">
+                <StackPanel Classes="tools" Name="Zoom" IsEnabled="False">
+                    <Button Name="ZoomOut" Classes="icon" ToolTip.Tip="Zoom out" AutomationProperties.Name="Zoom out"><Path Data="M4 10H16" /></Button>
+                    <Button Name="Reset" Classes="icon" Width="56" Content="100%" ToolTip.Tip="Reset zoom" AutomationProperties.Name="Reset zoom" />
+                    <Button Name="ZoomIn" Classes="icon" ToolTip.Tip="Zoom in" AutomationProperties.Name="Zoom in"><Path Data="M4 10H16M10 4V16" /></Button>
+                </StackPanel>
+                <StackPanel Classes="tools" Grid.Column="1">
+                    <Button Name="Fullscreen" Classes="icon" ToolTip.Tip="Full screen" AutomationProperties.Name="Full screen">
+                        <Grid>
+                            <Path Name="Expand" Data="M3 8V3H8M12 3H17V8M17 12V17H12M8 17H3V12" />
+                            <Path Name="Collapse" IsVisible="False" Data="M8 3V8H3M17 8H12V3M12 17V12H17M3 12H8V17" />
+                        </Grid>
+                    </Button>
+                    <Button Name="Reconnect" Classes="icon" ToolTip.Tip="Reconnect" AutomationProperties.Name="Reconnect">
+                        <Path Data="M7.5 12.5L12.5 7.5M9 5.5L11 3.5A4 4 0 0 1 16.5 9.1L14.5 11.1M11 14.5L9 16.5A4 4 0 0 1 3.5 10.9L5.5 8.9" />
+                    </Button>
+                    <Button Name="Licenses" Classes="icon" ToolTip.Tip="Licenses" AutomationProperties.Name="Licenses">
+                        <Path Data="M4 2H11L16 7V18H4ZM11 2V7H16M7 10H13M7 14H11" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Grid>
+        <ContentControl Grid.Row="1" Name="Surface" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <Border Name="Trust" Grid.RowSpan="2" Background="#80000000" IsVisible="False">
+            <Border Classes="card" MaxWidth="560" VerticalAlignment="Center" Margin="16" Padding="24"
+                    Background="{DynamicResource ApplicationPageBackgroundThemeBrush}">
+                <StackPanel Spacing="14">
+                    <TextBlock Text="Trust this SSH host?" Classes="heading" TextWrapping="Wrap" />
+                    <TextBlock Text="First connection. Verify this fingerprint with the administrator before connecting." TextWrapping="Wrap" />
+                    <SelectableTextBlock Name="Fingerprint" TextWrapping="Wrap" />
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                        <Button Name="Approve" Content="Trust host" Classes="accent" />
+                        <Button Name="Reject" Content="Cancel" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Border>
+    </Grid>
+</UserControl>

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
@@ -16,7 +17,7 @@ public sealed class TrayMenuTests
 
     private static TrayMenu Menu(string pipe, Action exit, Action<TrayDialogContent> show, Action<string> log, TrayQueries? queries = null,
         Func<LocalStatus, TrayChange, TrayStatusTarget>? open = null, Func<string, Process>? launch = null, Action? notify = null) =>
-        new(pipe, exit, queries ?? NoQueries, launch ?? (_ => throw new AssertFailedException("Unexpected updater.")),
+        new(pipe, Control.SendAsync, exit, queries ?? NoQueries, launch ?? (_ => throw new AssertFailedException("Unexpected updater.")),
             open ?? ((_, _) => throw new AssertFailedException("Unexpected Manage window.")), show, notify ?? UnexpectedToast, log);
 
     private static void UnexpectedToast() => Assert.Fail("Unexpected up-to-date toast.");
@@ -35,12 +36,20 @@ public sealed class TrayMenuTests
             Assert.IsTrue(client.Queries.AutoUpdateEnabled());
             Assert.AreEqual(Environment.ProcessId, client.ServicePid);
             Assert.AreEqual("v2.0.0", await client.CheckAsync(pipe.Token));
-            var listing = client.Queries.ListTunnels(pipe.Token);
+            // A double-click can open Manage before the notification menu ever requests service status.
+            var listing = new DesktopQueries(pipe.Name).Queries.ListTunnels(pipe.Token);
             await entered.Task.WaitAsync(pipe.Token);
             Assert.AreEqual("status", await pipe.SendAsync(new("status")));
-            pendingList.SetResult(new([new("lab/web", 1, 0, null, [443, 8080])], "Another relay is offline."));
+            var counts = new Dictionary<int, long> { [443] = 202_630_000, [8080] = 0 };
+            pendingList.SetResult(new([new("lab/web", 1, 0, null, [443, 8080], 202_634_130, counts)], "Another relay is offline.")
+            { Accounts = { ["lab"] = "test-user" } });
             var report = await listing;
-            Assert.IsTrue(report.Tunnels.Single().TunnelPorts.SequenceEqual([443, 8080]));
+            Assert.AreEqual("test-user", report.Accounts["lab"]);
+            var tunnel = report.Tunnels.Single();
+            Assert.IsTrue(tunnel.TunnelPorts.SequenceEqual([443, 8080]));
+            Assert.AreEqual(202_634_130, tunnel.Bytes);
+            Assert.AreEqual(202_630_000, tunnel.PortTraffic![443]);
+            Assert.AreEqual(0, tunnel.PortTraffic[8080]);
             Assert.AreEqual("Another relay is offline.", report.Error);
             await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Control.SendAsync(new("shutdown"), pipe.Name + "-desktop", pipe.Token));
             Assert.IsFalse(serving.IsCompleted);
@@ -52,16 +61,65 @@ public sealed class TrayMenuTests
     private static Task ClickManage(TrayMenu menu, CancellationToken ct) => menu.SelectAsync(TrayMenu.Command.Manage, ct);
 
     [TestMethod]
+    public async Task DesktopCatalogCarriesAllRegisteredRelaysAndPortCounters()
+    {
+        var ports = Enumerable.Range(65536 - RelayApi.PortLimit, RelayApi.PortLimit).ToArray();
+        var traffic = ports.ToDictionary(port => port, port => long.MaxValue / ports.Length - port);
+        var tunnels = (from server in Enumerable.Range(1, 32)
+                       from name in Enumerable.Range(1, 64)
+                       select new TunnelSummary(FormattableString.Invariant($"{server:D32}/{name:D32}"),
+                           1, 0, null, ports, traffic.Values.Sum(), traffic)).ToArray();
+        var listing = new TunnelListing(tunnels);
+        var model = NoQueries with { ListTunnels = _ => Task.FromResult(listing) };
+        await WithDesktopAsync(model, async (pipe, _) =>
+        {
+            var report = await new DesktopQueries(pipe.Name).Queries.ListTunnels(pipe.Token);
+            Assert.HasCount(tunnels.Length, report.Tunnels);
+            var last = report.Tunnels[^1];
+            Assert.AreEqual(tunnels[^1].Tunnel, last.Tunnel);
+            Assert.AreEqual(traffic[65535], last.PortTraffic![65535]);
+            CollectionAssert.AreEqual(ports, last.TunnelPorts.ToArray());
+
+            // v0.1.50 asks for the smaller catalog and still has a 32 KiB reader.
+            listing = new(tunnels[..64]);
+            using var request = ReleasedContract.ControlFrame("""
+                {"Command":"tray-catalog","Tunnel":null,"TunnelPort":0,"LocalPort":0,"SignIn":null,"Version":3,"ServicePid":null}
+                """);
+            using var client = new ControlPipe(pipe.Name + "-desktop").Open();
+            await client.ConnectAsync(pipe.Token);
+            await request.CopyToAsync(client, pipe.Token);
+            var previous = JsonElement.Parse(await Control.ReadReplyAsync(client, pipe.Token)).GetProperty("Tunnels");
+            Assert.AreEqual(64, previous.GetArrayLength());
+            Assert.IsFalse(previous[0].TryGetProperty("PortTraffic", out JsonElement _));
+            Assert.AreEqual(32, previous[0].GetProperty("TunnelPorts").GetArrayLength());
+        });
+    }
+
+    [TestMethod]
     public async Task DesktopWithoutCatalogCapabilityUsesTheLegacyArray()
     {
         var catalog = new TunnelListing([new("relay/lab/cloud", 1, 0, null, [443])]);
         var model = NoQueries with { ListTunnels = _ => Task.FromResult(catalog) };
         await WithDesktopAsync(model, async (pipe, _) =>
         {
-            var oldWire = new DesktopQueries(pipe.Name).Queries;
-            Assert.AreEqual("relay/lab/cloud", (await oldWire.ListTunnels(pipe.Token)).Tunnels.Single().Tunnel);
-            catalog = catalog with { Error = "Relay offline." };
-            Assert.Contains("Relay offline", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => oldWire.ListTunnels(pipe.Token))).Message);
+            // Advertise a released status payload without SupportsCatalog, and forward
+            // only the old array request to the current service.
+            using var legacy = new TestPipe(10);
+            Task<string> Dispatch(Request request, CancellationToken ct) => request.Command switch
+            {
+                "tray-state" => Task.FromResult("""{"ServicePid":1,"Automatic":false,"AvailableTag":null}"""),
+                "tray-list" => Control.SendAsync(request, pipe.Name + "-desktop", ct),
+                _ => throw new AssertFailedException("Requested an unsupported desktop capability.")
+            };
+            var server = ControlServer.RunAsync(legacy.Name + "-desktop", Dispatch, TextWriter.Null, _ => { }, legacy.Token);
+            var oldWire = new DesktopQueries(legacy.Name).Queries;
+            try
+            {
+                Assert.AreEqual("relay/lab/cloud", (await oldWire.ListTunnels(pipe.Token)).Tunnels.Single().Tunnel);
+                catalog = catalog with { Error = "Relay offline." };
+                Assert.Contains("Relay offline", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => oldWire.ListTunnels(pipe.Token))).Message);
+            }
+            finally { await legacy.StopAsync(server); }
         });
     }
 
@@ -83,7 +141,7 @@ public sealed class TrayMenuTests
         var tunnel = new TunnelSummary("lab/sample", 1, 0, null, [8080]);
         var reader = new TrayStatusReader(pipe.Name, _ => Task.FromResult(new TunnelListing([tunnel], "Other relay offline.")), _ => { });
         var result = new TaskCompletionSource<(TunnelSummary, string?)>();
-        var open = reader.ShowAsync(_ => new((rows, warning) => result.SetResult((rows.Single(), warning)), CancellationToken.None), pipe.Token);
+        var open = reader.ShowAsync(_ => new(list => result.SetResult((list.Tunnels.Single(), list.Error)), CancellationToken.None), pipe.Token);
         Assert.AreEqual(LocalStatus.Command, (await pipe.ReadRequestAsync(server)).Command);
         var report = new LocalStatus(false, [], HasRelays: true);
         await Control.WriteAsync(server, new Reply(true, JsonSerializer.Serialize(report, StatusJson.Default.LocalStatus)), ControlJson.Default.Reply, pipe.Token);
@@ -190,7 +248,7 @@ public sealed class TrayMenuTests
         using var menu = ManageMenu(pipe, _ => offline ? throw new IOException("offline") : Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (report, _) =>
         {
             local.Add(report);
-            return new((rows, error) => cloud.Add(error ?? rows.Single().Tunnel), CancellationToken.None);
+            return new(list => cloud.Add(list.Error ?? list.Tunnels.Single().Tunnel), CancellationToken.None);
         });
         using var server = pipe.Listen();
         var signedOut = JsonSerializer.Serialize(new LocalStatus(false, []), StatusJson.Default.LocalStatus);
@@ -223,7 +281,7 @@ public sealed class TrayMenuTests
         using var menu = ManageMenu(pipe, _ => Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (_, submit) =>
         {
             connect = submit;
-            return new((rows, _) => Assert.AreSame(tunnel, rows.Single()), CancellationToken.None);
+            return new(list => Assert.AreSame(tunnel, list.Tunnels.Single()), CancellationToken.None);
         });
         async Task ReplyTo(Request expected, Reply reply)
         {
@@ -293,7 +351,7 @@ public sealed class TrayMenuTests
             : Task.FromResult<IReadOnlyList<TunnelSummary>>([tunnel]), (_, submit) =>
         {
             apply = submit;
-            return new((_, _) => staleResults++, pipe.Token);
+            return new(_ => staleResults++, pipe.Token);
         });
         try
         {
@@ -304,7 +362,7 @@ public sealed class TrayMenuTests
             Assert.IsTrue(await apply((send, _) => send(host), local =>
             {
                 Assert.IsEmpty(local.Servers, "A service without the new status fields must still be readable.");
-                return new((rows, _) => published.SetResult(rows.Single()), pipe.Token);
+                return new(list => published.SetResult(list.Tunnels.Single()), pipe.Token);
             }, pipe.Token));
             Assert.IsFalse(first.IsCompleted);
             Assert.AreSame(tunnel, await published.Task.WaitAsync(pipe.Token));
@@ -343,7 +401,7 @@ public sealed class TrayMenuTests
         using var menu = Menu(pipe.Name, shutdown.Cancel, dialogs.Add, _ => { }, queries, (local, _) =>
         {
             opened = local.SignedIn;
-            return new((_, _) => Assert.Fail("Updated a closed Manage window."), closed.Token);
+            return new(_ => Assert.Fail("Updated a closed Manage window."), closed.Token);
         });
         var pending = ClickManage(menu, shutdown.Token);
         await pipe.ReadRequestAsync(server);

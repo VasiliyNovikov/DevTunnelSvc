@@ -1,0 +1,70 @@
+<ScrollViewer xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+              xmlns:p="using:DevTunnelSvc.Protocol" VerticalScrollBarVisibility="Auto">
+    <ScrollViewer.Styles>
+        <Style Selector="SelectableTextBlock">
+            <Setter Property="FontFamily" Value="{DynamicResource MonospaceFontFamily}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+    </ScrollViewer.Styles>
+    <StackPanel Margin="20" MaxWidth="980" Spacing="14">
+        <TextBlock Text="SSH keys" FontSize="26" FontWeight="SemiBold" />
+        <Border Classes="card" Padding="14" BorderThickness="5,0,0,0" BorderBrush="{DynamicResource AccentTextFillColorPrimaryBrush}">
+            <StackPanel Spacing="6">
+                <TextBlock FontWeight="SemiBold" FontSize="16" Text="Security notice" />
+                <TextBlock TextWrapping="Wrap"
+                           Text="Anyone with access to your signed-in session can use your SSH keys. The relay can request authentication signatures from Azure Key Vault. Use dedicated SSH keys and sign out on shared devices." />
+            </StackPanel>
+        </Border>
+        <WrapPanel>
+            <TextBlock Text="Key name" VerticalAlignment="Center" Margin="0,0,10,6" />
+            <TextBox Name="Label" AutomationProperties.Name="Key name" Width="240" MaxLength="32"
+                     PlaceholderText="work-laptop" Margin="0,0,10,6" />
+            <ComboBox Name="Source" AutomationProperties.Name="Key source" MinWidth="170" MaxWidth="280" Margin="0,0,10,6" />
+            <Button Name="Add" Classes="accent" Content="Add key" Margin="0,0,0,6" />
+        </WrapPanel>
+        <TextBlock Classes="secondary" TextWrapping="Wrap"
+                   Text="Available on all your devices. Copy the public key to your SSH account's authorized_keys file. Private keys stay in Key Vault." />
+        <ItemsControl Name="Keys" AutomationProperties.Name="Registered SSH keys">
+            <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="p:PortalKey">
+                    <Border Classes="card" Margin="0,0,0,8" Padding="14">
+                        <StackPanel Spacing="8">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <WrapPanel VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Label}" Margin="0,0,12,0" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    <Button Name="Copy" Content="Copy public key" AutomationProperties.Name="{Binding Label, StringFormat='Copy public key for {0}'}"
+                                            IsVisible="{Binding PublicKey, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                </WrapPanel>
+                                <Button Grid.Column="1" Name="Revoke" Content="Revoke access" Foreground="{DynamicResource SystemFillColorCriticalBrush}"
+                                        AutomationProperties.Name="{Binding Label, StringFormat='Revoke access for {0}'}" />
+                            </Grid>
+                            <SelectableTextBlock Text="{Binding PublicKey}" FontSize="13" />
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </ItemsControl.ItemTemplate>
+        </ItemsControl>
+        <TextBlock Classes="secondary" TextWrapping="Wrap"
+                   Text="Revoking disconnects sessions and removes the key from your relay profile. It does not delete the vault key. Remove the public key from your SSH server to revoke it there." />
+        <StackPanel Name="Trusted" Spacing="10">
+            <TextBlock Classes="heading" Text="Trusted SSH hosts" />
+            <TextBlock TextWrapping="Wrap" Text="Forget a fingerprint only after verifying a host key change with the administrator." />
+            <ItemsControl Name="Hosts">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="p:PortalHost">
+                        <Border Classes="card" Padding="14" Margin="0,0,0,8">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                <WrapPanel VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,12,0" />
+                                    <SelectableTextBlock Text="{Binding Fingerprint}" />
+                                </WrapPanel>
+                                <Button Grid.Column="1" Name="Forget" Content="Forget"
+                                        AutomationProperties.Name="{Binding DisplayName, StringFormat='Forget fingerprint for {0}'}" />
+                            </Grid>
+                        </Border>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </StackPanel>
+    </StackPanel>
+</ScrollViewer>

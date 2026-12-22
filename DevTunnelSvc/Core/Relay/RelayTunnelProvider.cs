@@ -26,7 +26,8 @@ internal sealed class RelayTunnelProvider(RelayTransport relay) : IAsyncDisposab
         var rows = await reply.Content.ReadFromJsonAsync(RelayJson.Default.RelayTunnelArray, cancellation)
             ?? throw new InvalidDataException("Missing relay catalog.");
         return rows.Select(row => new TunnelSummary(TunnelKey.Relay(Server.Name, row.Name).ToString(),
-            row.Hosted ? 1UL : 0UL, checked((ulong)row.Connections), row.ExpiresAt?.UtcDateTime, row.Ports)).ToArray();
+            row.Hosted ? 1UL : 0UL, checked((ulong)row.Connections), row.ExpiresAt?.UtcDateTime, row.Ports,
+            row.Bytes, row.PortTraffic?.ToDictionary(p => p.Port, p => p.Bytes))).ToArray();
     }
 
     public async Task<bool> DeleteAsync(TunnelKey key, CancellationToken cancellation)

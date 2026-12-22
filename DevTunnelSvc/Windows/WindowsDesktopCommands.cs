@@ -11,7 +11,7 @@ internal static class WindowsDesktopCommands
         var tray = new Command("tray", "Open the desktop client for a managed Windows Service.");
         tray.SetAction((_, ct) => WindowsDesktopClient.LaunchAsync(WindowsServiceRegistration.Require(), InstanceLease.DefaultDirectory, ct));
         var desktop = new Command("__desktop-client") { Hidden = true };
-        desktop.SetAction((_, ct) => WindowsDesktopClient.RunAsync(WindowsServiceRegistration.Require(), InstanceLease.DefaultDirectory, ct));
+        desktop.SetAction((_, ct) => WindowsDesktopClient.RunAsync(WindowsServiceRegistration.Require(), platform.SendManagedAsync, InstanceLease.DefaultDirectory, ct));
         var sync = new Command(ManagedClientUpdate.Sync) { Hidden = true };
         var tag = Commands.WorkerTagOption();
         sync.Options.Add(tag);

@@ -1,9 +1,8 @@
 using DevTunnelSvc.Service;
-using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Platform;
 
-internal sealed record TrayStatusTarget(Action<IReadOnlyList<TunnelSummary>, string?> SetTunnels, CancellationToken Closed);
+internal sealed record TrayStatusTarget(Action<TunnelListing> SetTunnels, CancellationToken Closed);
 
 internal sealed class TrayStatusReader(ControlPipe pipeName, Func<CancellationToken, Task<TunnelListing>> listTunnels, Action<string> writeEvent)
 {
@@ -36,10 +35,10 @@ internal sealed class TrayStatusReader(ControlPipe pipeName, Func<CancellationTo
             if (lifetime.IsCancellationRequested || current != revision) return;
             writeEvent($"Tray tunnel list failed: {AppLog.ErrorCode(ex)}");
             var reason = ex is OperationCanceledException ? "The request timed out." : ControlServer.ErrorMessage(ex);
-            view.SetTunnels([], $"Could not list tunnels: {reason}");
+            view.SetTunnels(new([], $"Could not list tunnels: {reason}"));
             return;
         }
-        if (!lifetime.IsCancellationRequested && current == revision) view.SetTunnels(listing.Tunnels, listing.Error);
+        if (!lifetime.IsCancellationRequested && current == revision) view.SetTunnels(listing);
     }
 
     internal static async Task<LocalStatus> ReadLocalAsync(ControlPipe pipeName, CancellationToken ct)

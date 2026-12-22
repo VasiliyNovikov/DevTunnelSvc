@@ -8,5 +8,5 @@ internal static class DemoOptions
         Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttp && uri.Host == "127.0.0.1" && uri.UserInfo.Length == 0;
 
     private static bool ValidCapture(string[] capture) => capture is [] or ["--capture", _] ||
-        capture is ["gecko" or "terminal", var profile, "--capture", _] && Guid.TryParseExact(profile, "N", out _);
+        capture is ["webview2" or "terminal", var profile, "--capture", _] && Guid.TryParseExact(profile, "N", out _);
 }

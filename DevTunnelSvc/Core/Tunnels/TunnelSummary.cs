@@ -1,9 +1,12 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 
 namespace DevTunnelSvc.Tunnels;
 
 internal sealed record TunnelSummary(string Tunnel, ulong? HostConnections, ulong? ClientConnections,
-    DateTime? Expiration, IReadOnlyList<int> TunnelPorts)
+    DateTime? Expiration, IReadOnlyList<int> TunnelPorts,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Bytes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<int, long>? PortTraffic = null)
 {
     private static readonly string[] Header = ["TUNNEL", "HOSTS", "CLIENTS", "EXPIRES", "PORTS"];
 
