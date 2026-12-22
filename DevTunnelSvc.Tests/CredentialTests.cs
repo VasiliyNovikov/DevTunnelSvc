@@ -133,6 +133,30 @@ public sealed class CredentialTests
     }
 
     [TestMethod]
+    public async Task ClosingAViewerDuringRotationStillSavesTheReplacementPair()
+    {
+        file.Write(Initial);
+        using var tab = new CancellationTokenSource();
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exchange = new TaskCompletionSource<GitHubCredential>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<GitHubCredential> Rotate(string refresh, CancellationToken ct)
+        {
+            Assert.AreEqual(Initial.RefreshToken, refresh);
+            sent.SetResult();
+            return exchange.Task.WaitAsync(ct);
+        }
+        using var session = new SessionCredential(file, Rotate, new Clock(now));
+        var opening = session.RequireTokenAsync(tab.Token);
+        await sent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await tab.CancelAsync();
+        exchange.SetResult(Rotated);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => opening);
+        Assert.AreEqual(Rotated, file.Read());
+        using var restarted = WithoutRefresh(file);
+        Assert.AreEqual(Rotated.AccessToken, await restarted.RequireTokenAsync(CancellationToken.None));
+    }
+
+    [TestMethod]
     public async Task LogoutCannotBeUndoneByAnInFlightTokenRotation()
     {
         file.Write(Initial);

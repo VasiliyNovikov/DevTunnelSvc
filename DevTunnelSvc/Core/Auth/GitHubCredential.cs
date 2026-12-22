@@ -1,8 +1,14 @@
+using System.Text.Json.Serialization;
+
 namespace DevTunnelSvc.Auth;
 
 internal sealed record GitHubCredential(string AccessToken, DateTimeOffset? ExpiresAt = null,
     string? RefreshToken = null, DateTimeOffset? RefreshExpiresAt = null)
 {
+    // Non-secret local identity of this saved grant, independent of its rotating token pair.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid SignInId { get; init; }
+
     public override string ToString() => "[GitHub credential]";
 
     internal void Validate()

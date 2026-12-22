@@ -487,7 +487,7 @@ public sealed partial class RelayTests
         {
             await WithPageAsync(relay, async page =>
             {
-                // Embedding Chromium does not imply that a native terminal is attached.
+                // Even a browser with a WebView host object must use the normal sandboxed WASM interface.
                 await page.AddInitScriptAsync("if (self === top) (window.chrome ??= {}).webview = {};");
                 await OpenSshAsync(page, relay.Origin, port, "app");
                 await DecideHostAsync(page, message => message.Contains(fingerprint, StringComparison.Ordinal));
@@ -508,6 +508,14 @@ public sealed partial class RelayTests
                 await CheckWideGlyphsAsync(page);
                 AssertHostTrusted(relay, vault, port, fingerprint);
                 await CheckTerminalCopyAsync(page);
+                var licenses = await page.Context.RunAndWaitForPageAsync(() => ViewerToolAsync(page, "Licenses"));
+                try
+                {
+                    await Assertions.Expect(licenses.Locator("#app canvas.avalonia-canvas")).ToBeVisibleAsync(new() { Timeout = 30000 });
+                    await Assertions.Expect(licenses).ToHaveTitleAsync("DevTunnelSvc Licenses");
+                    Assert.IsTrue(await licenses.EvaluateAsync<bool>("window.opener === null"));
+                }
+                finally { await licenses.CloseAsync(); }
             }, hasTouch: true);
         });
     });
@@ -528,7 +536,7 @@ public sealed partial class RelayTests
                 });
                 await OpenSshAsync(page, relay.Origin, 22, "app");
                 await Assertions.Expect(page.Locator("body[data-failed=true]")).ToHaveAttributeAsync("data-status",
-                    "SSH connection ended. Reconnect from the dashboard.", new() { Timeout = 30000 });
+                    "SSH connection ended. Reconnect to try again.", new() { Timeout = 30000 });
                 AssertHostRejected(relay, vault);
                 await ViewerToolAsync(page, "Reconnect");
                 await WaitForPortalAsync(page, "connect");

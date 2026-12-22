@@ -82,6 +82,17 @@ internal sealed class SshKeys(BrowserSites sites, BrowserProfiles profiles, Brow
         [.. sites.Imports.Where(i => i.Owner == user && !profile.Revoked.Contains(i.Version) &&
             !profile.Keys.Any(k => k.Name == i.Name && k.Version == i.Version))];
 
+    internal PortalDocument Document(long user)
+    {
+        var profile = profiles.Read(user);
+        return new(new("keys")
+        {
+            Keys = [.. profile.Keys.Select(key => new PortalKey(key.Label, key.AuthorizedKey))],
+            Imports = [.. Available(user, profile).Select(key => key.Name)],
+            Hosts = [.. profile.Hosts.Select(pin => new PortalHost(pin.Tunnel, pin.Port, pin.Fingerprint))]
+        }, [.. profile.Keys.Select(k => k.Id)]);
+    }
+
     internal async Task AddAsync(long user, string? label, string? import, CancellationToken ct)
     {
         if (PortalFields.NameError(label) is { } error) throw new RelayError(400, error);

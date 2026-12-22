@@ -35,6 +35,16 @@ internal sealed class ViewerBar
 
     internal void EnablePaste(bool enabled) => Root.GetControl<Button>("Paste").IsEnabled = enabled;
 
+    internal static ScrollViewer Notices()
+    {
+        using var stream = typeof(ViewerBar).Assembly.GetManifestResourceStream("viewer-notices.txt")
+            ?? throw new InvalidDataException("Missing viewer notices.");
+        using var reader = new StreamReader(stream);
+        var view = Ui.Load<ScrollViewer>("Views/Notices");
+        view.GetControl<SelectableTextBlock>("Notices").Text = reader.ReadToEnd();
+        return view;
+    }
+
     private void Invoke(string name)
     {
         switch (name)

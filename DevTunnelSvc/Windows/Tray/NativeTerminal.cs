@@ -60,7 +60,7 @@ internal sealed class NativeTerminal : IViewerTerminal, IDisposable
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { /* Tab closed. */ }
         catch (Exception ex) when (ex is WebSocketException or IOException or InvalidDataException or OperationCanceledException)
         {
-            Failed("The SSH connection ended. Reconnect to try again.");
+            Failed(ViewerSession.ConnectionEnded);
         }
         finally
         {

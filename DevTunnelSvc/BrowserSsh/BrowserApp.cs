@@ -21,9 +21,6 @@ internal static partial class BrowserApp
         var lifetime = await StartAsync(surface);
         switch (surface)
         {
-            case "portal":
-                lifetime.MainView = BrowserPortal.Create();
-                break;
             case "preview":
                 await ShowPreviewAsync(lifetime);
                 break;
@@ -32,9 +29,18 @@ internal static partial class BrowserApp
                 lifetime.MainView = terminal.View.Root;
                 await terminal.Display.Ready;
                 break;
-            default: throw new ArgumentException("Unknown browser surface.");
+            default:
+                lifetime.MainView = Workspace(surface);
+                break;
         }
     }
+
+    private static Control Workspace(string surface) => surface switch
+    {
+        "portal" => BrowserPortal.Create(),
+        "licenses" => ViewerBar.Notices(),
+        _ => throw new ArgumentException("Unknown browser surface.")
+    };
 
     private static async Task<ISingleViewApplicationLifetime> StartAsync(string surface)
     {

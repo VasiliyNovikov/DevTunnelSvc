@@ -20,7 +20,8 @@ internal sealed class TrayIcon : IDisposable
         {
             requirePublished();
             return TrayMenu.StartWorker(ServiceLifetime.ApplicationExecutable(), Environment.ProcessId, tag, Process.Start);
-        }, ShellIconData.TryShowToast, WindowsPlatform.SignInFromTrayAsync, TrayViewer.Create, InstanceLease.DefaultDirectory, (icon, _, _) => icon.Show())
+        }, ShellIconData.TryShowToast, WindowsPlatform.SignInFromTrayAsync, TrayViewer.ForService(pipe, Service.Control.SendAsync),
+            InstanceLease.DefaultDirectory, (icon, _, _) => icon.Show())
     { }
 
     internal TrayIcon(ControlPipe pipe, TraySend send, Action<string> log, TrayQueries queries, Action<Exception?> stopped,

@@ -56,8 +56,9 @@ internal class RelayServers : IAsyncDisposable
 
     internal virtual OpenTunnel Resolve(TunnelKey tunnel) => Get(tunnel.Server).OpenAsync;
 
-    internal Task CloseMappingsAsync(IEnumerable<MappingSession> sessions) =>
-        Task.WhenAll(sessions.GroupBy(s => s.Map.Tunnel).Select(CloseTunnelAsync));
+    internal Task CloseConnectionsAsync(IEnumerable<MappingSession> sessions) =>
+        Task.WhenAll(sessions.GroupBy(s => s.Map.Tunnel).Select(CloseTunnelAsync)
+            .Concat(entries.Select(r => r.Viewers.CloseAsync())));
 
     private async Task CloseTunnelAsync(IGrouping<TunnelKey, MappingSession> group)
     {
@@ -80,7 +81,7 @@ internal class RelayServers : IAsyncDisposable
 
     internal async Task LogoutAsync()
     {
-        try { await Task.WhenAll(entries.Select(r => r.Login.ReplaceAsync(null, CancellationToken.None))); }
+        try { await Task.WhenAll(entries.Select(r => r.ReplaceLoginAsync(null, CancellationToken.None))); }
         finally { legacyGrant.Delete(); } // Forget an older installation's unscoped grant without ever loading it.
     }
 
@@ -98,7 +99,7 @@ internal class RelayServers : IAsyncDisposable
 
     internal async Task<string> RemoveAsync(RelayTunnelProvider provider, CancellationToken ct)
     {
-        await provider.Login.ReplaceAsync(null, ct);
+        await provider.ReplaceLoginAsync(null, ct);
         var remaining = entries.Where(r => r != provider).ToArray();
         Save(remaining.Select(p => p.Server));
         entries = remaining;

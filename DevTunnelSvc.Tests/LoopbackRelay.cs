@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -34,6 +35,8 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     internal HttpClient Transport { get; }
     internal int? PublicationError { get; set; }
     internal bool MalformedLease { get; set; }
+    internal Func<Task>? BeforeExchangeReply { get; set; }
+    internal Func<WebSocket, CancellationToken, Task>? ViewerHandler { get; set; }
     internal Uri Origin { get; private set; } = null!;
     internal Uri InsecureOrigin { get; private set; } = null!;
     internal TestPorts Ports { get; } = new();
@@ -171,12 +174,19 @@ internal sealed class LoopbackRelay : IAsyncDisposable
     private async Task InterceptAsync(HttpContext context, RequestDelegate next)
     {
         var path = context.Request.Path;
+        if (path == RelayApi.Exchange && BeforeExchangeReply is { } pause) context.Response.OnStarting(pause);
         if (PublicationError is int error && HttpMethods.IsPut(context.Request.Method) && path.StartsWithSegments("/api/v1/hosts"))
             context.Response.StatusCode = error;
         else if (MalformedLease && path == "/api/v1/tunnels/web/host")
         {
             using var socket = await context.WebSockets.AcceptWebSocketAsync();
             await RelayWire.SendNoticeAsync(socket, new(Guid.NewGuid(), 8080), context.RequestAborted);
+        }
+        else if (ViewerHandler is { } handle && path == "/api/v1/viewer")
+        {
+            using var socket = await context.WebSockets.AcceptWebSocketAsync();
+            await DesktopWire.ReadAsync(socket, RelayWire.BlockSize, DesktopJson.Default.DesktopRequest, context.RequestAborted);
+            await handle(socket, context.RequestAborted);
         }
         else await next(context);
     }

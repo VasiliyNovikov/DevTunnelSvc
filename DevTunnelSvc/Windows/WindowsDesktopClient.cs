@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using DevTunnelSvc.Service;
+using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Platform;
 
@@ -46,6 +47,7 @@ internal static class WindowsDesktopClient
         var instance = registration.Instance!;
         using var ready = EventWaitHandle.OpenExisting(ReadyName(instance));
         var log = new AppLog(directory, "tray", Console.Error.WriteLine);
+        UpdateMigrations.Run(directory, log.Write, MigrationTarget.ManagedDesktop);
         var stopped = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var exit = new DesktopExit(instance.Name, () => stopped.TrySetResult(null));
         var remote = new DesktopQueries(instance.Pipe);
@@ -69,7 +71,7 @@ internal static class WindowsDesktopClient
         new(registration.Instance!.Pipe, send, log.Write, remote.Queries, stopped, "DevTunnelSvc",
             tag => TrayMenu.StartWorker(registration.Worker, remote.ServicePid, tag, Process.Start, Environment.ProcessId),
             (area, title, _) => ShellIconData.TryShowToast(area, title, "The tunnel service is already up to date."),
-            WindowsPlatform.SignInFromTrayAsync, TrayViewer.Create, directory, (area, _, _) => area.Show());
+            WindowsPlatform.SignInFromTrayAsync, TrayViewer.ForService(registration.Instance.Pipe, send), directory, (area, _, _) => area.Show());
 
     private static async Task<bool> WatchVersionAsync(WindowsServiceRegistration registration, AppLog log, CancellationToken ct)
     {

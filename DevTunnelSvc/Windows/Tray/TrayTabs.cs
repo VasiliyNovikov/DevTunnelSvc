@@ -91,14 +91,6 @@ internal sealed class TrayTabs
 
     internal void ShowTunnels() => tabs.SelectedIndex = 0;
 
-    internal void CloseAccount(Control page)
-    {
-        var tab = tabs.Items.OfType<TabStripItem>().SingleOrDefault(item => item.Tag == page);
-        if (tab is null) return;
-        if (tab.IsSelected) ShowTunnels();
-        Close(tab, page);
-    }
-
     internal void Add(string title, Control page)
     {
         var tab = Ui.Load<TabStripItem>("Tray/TrayViewerTab");

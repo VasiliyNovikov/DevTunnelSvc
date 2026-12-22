@@ -1,11 +1,28 @@
 using System.Diagnostics;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.Updates;
 using Tmds.Ssh;
 
 namespace DevTunnelSvc.Tests;
 
 public sealed partial class ServiceTests
 {
+    [TestMethod]
+    public void DesktopProfileRetirementDoesNotFollowLinksOrRunForLinuxUsers()
+    {
+        var viewer = stateDirectory.CreateSubdirectory("viewer");
+        var browser = viewer.CreateSubdirectory("EBWebView");
+        var keep = Path.Combine(browser.FullName, "keep");
+        File.WriteAllText(keep, "unrelated");
+        UpdateMigrations.Run(stateDirectory.FullName, RecordEvent);
+        Assert.IsTrue(File.Exists(keep));
+        var desktop = stateDirectory.CreateSubdirectory("desktop");
+        Directory.CreateSymbolicLink(Path.Combine(desktop.FullName, "viewer"), viewer.FullName);
+        UpdateMigrations.Run(desktop.FullName, RecordEvent, MigrationTarget.ManagedDesktop);
+        Assert.Contains("install --refresh", events.Single());
+        Assert.IsTrue(File.Exists(keep));
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]

@@ -102,7 +102,7 @@ internal sealed class ViewerShell(IViewerTerminal terminal)
 
 internal sealed class ViewerSession(IViewerTerminal terminal) : SshClientSession(ViewerAlgorithms.Create(), new TraceSource("ViewerSsh", SourceLevels.Off))
 {
-    internal const string ConnectionEnded = "SSH connection ended. Reconnect from the dashboard.";
+    internal const string ConnectionEnded = "SSH connection ended. Reconnect to try again.";
     private readonly TaskCompletionSource authenticationReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     protected override async Task HandleMessageAsync(SshMessage message, CancellationToken cancellation)

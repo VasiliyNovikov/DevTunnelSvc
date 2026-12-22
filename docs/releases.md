@@ -8,7 +8,7 @@ CI stamps the version without `v`. Only a tag push can create a GitHub Release, 
 
 **Publish the stable CLI before deploying dashboard commands that need it.** For the `SERVER/NAME` change, wait until the installers deliver a client that accepts `azure/web`. Clients through v0.1.46 reject that spelling. Keep the explicit server in dashboard commands: a bare `web` could point to a different default relay.
 
-**Deploy the relay and its UI assets before publishing the first Windows client with native viewers.** The stable CLI already supports `SERVER/NAME`. Run **Deploy relay** on green `main` before tagging the client. Native Manage needs the dashboard's one-use viewer tickets. An older relay instead posts to `/Viewer`, which Manage blocks on the dashboard host to keep viewer content out of the sign-in profile. Users of independently operated relays can use the browser dashboard until their operator updates the relay.
+**Deploy the relay and its UI assets before publishing the Windows client with service-authorized viewers.** Run **Deploy relay** on green `main` before tagging the client. Native Manage requires the authenticated `/api/v1/viewer` WebSocket and a matching service. It never falls back to a second dashboard sign-in. Update the relay and client together: earlier Windows viewers rely on the retired WebView2 setup bridge. Users can use the browser dashboard during rollout.
 
 ## Packages
 
@@ -51,3 +51,5 @@ Keep diagnostics bounded and free of credentials and mapping data. Exercise [upd
 The **newly installed image** runs the scripts in `DevTunnelSvc/Core/Updates/Migrations/` in `UpdateMigrations` registration order. The per-user updater enters through `install --refresh`; the managed Windows updater invokes its own installed service image under its own identity. A manual replacement or an older SCM worker may skip that step, so startup runs the same scripts under the service lease before opening any mappings.
 
 Put each migration in a separate C# file compiled into the verified bundle, not an external script loaded from user state. Register its entry point once. Check the input schema, skip absent or already migrated data, and validate the full result before committing it atomically. The stored schema version is the checkpoint: interruption must leave either the original data or a complete, retryable upgrade. Use [released-format fixtures](testing.md#compatibility-fixtures) for success, failure and reruns. Retire a script by removing its registration, file and specific fixtures when its input version is no longer an upgrade source.
+
+The retired Windows viewer profile belongs to the interactive user, not the SCM worker. Per-user refresh and startup retire its `viewer\EBWebView` data. A managed desktop retries that cleanup under the user's migration lock, without migrating personal mappings. A locked old profile is reported and retried; new viewers never open it.

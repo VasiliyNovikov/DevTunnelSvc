@@ -8,17 +8,17 @@ namespace DevTunnelSvc.Relay;
 
 internal sealed record ViewerTarget(string Protocol, string Address, string? Username = null, Guid KeyId = default);
 
-internal sealed class ViewerGrant(BrowserRoute route, ViewerTarget target, BrowserLoginTicket login, DateTimeOffset deadline) : IDisposable
+internal sealed class ViewerGrant(BrowserRoute route, ViewerTarget target, BrowserLoginTicket? login, DateTimeOffset deadline) : IDisposable
 {
     private readonly RelayLifetime lifetime = new();
     internal BrowserRoute Route { get; } = route;
     internal ViewerTarget Target { get; } = target;
-    internal BrowserLoginTicket Login { get; } = login;
+    internal BrowserLoginTicket? Login { get; } = login;
     internal DateTimeOffset Deadline { get; set; } = deadline;
     internal Guid Id { get; } = Guid.NewGuid();
     internal string Cookie => "__Host-view-" + Id.ToString("N");
     internal string? Proof { get; set; }
-    internal bool Desktop { get; init; }
+    internal bool Desktop => Login is null;
     internal CancellationToken Ended => lifetime.Ended;
     internal string? HostFingerprint { get; set; }
     public void Dispose() => lifetime.Dispose();
@@ -56,31 +56,28 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
         var id = LoginId(principal);
         if (!sites.Enabled || id == Guid.Empty || BrowserLogin.AccountId(principal) is not long user) return;
         profiles.Update(user, profile => profile with { Logins = [.. profile.Logins.Where(l => l.Id != id)] });
-        Remove(v => v.Login.Id == id);
+        Remove(v => v.Login?.Id == id);
     }
 
     internal Guid Issue(ClaimsPrincipal principal, string tunnel, int port, ViewerTarget target) =>
-        Issue(principal, tunnel, port, target, desktop: false).Id;
+        Issue(BrowserLogin.AccountId(principal) ?? throw RelayError.Missing(), LoginId(principal), tunnel, port, target).Id;
 
     internal string LaunchSite(ClaimsPrincipal principal, Guid code)
     {
         lock (gate)
         {
             if (!viewers.TryGetValue(code, out var grant) || grant.Proof is not null || Expired(grant) ||
-                grant.Login.Id != LoginId(principal)) throw RelayError.Missing();
+                grant.Login?.Id != LoginId(principal)) throw RelayError.Missing();
             return sites.Site(grant.Target.Protocol);
         }
     }
 
-    internal DesktopTicket IssueDesktop(ClaimsPrincipal principal, string tunnel, int port, ViewerTarget target)
-    {
-        var grant = Issue(principal, tunnel, port, target, desktop: true);
-        return new(grant.Id, grant.Proof!);
-    }
+    // Desktop grants are owned by a live authenticated service socket, never a dashboard cookie.
+    internal ViewerGrant IssueDesktop(RelaySession session, string tunnel, int port, ViewerTarget target) =>
+        Issue(session.User, loginId: null, tunnel, port, target);
 
-    private ViewerGrant Issue(ClaimsPrincipal principal, string tunnel, int port, ViewerTarget target, bool desktop)
+    private ViewerGrant Issue(long user, Guid? loginId, string tunnel, int port, ViewerTarget target)
     {
-        var user = BrowserLogin.AccountId(principal) ?? throw RelayError.Missing();
         allowed.Require(user);
         sites.Site(target.Protocol);
         Expire();
@@ -88,15 +85,14 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
         {
             var now = clock.GetUtcNow();
             var profile = profiles.Read(user);
-            var login = Array.Find(profile.Logins, l => l.Id == LoginId(principal) && l.Expires > now)
+            var login = loginId is null ? null : Array.Find(profile.Logins, l => l.Id == loginId && l.Expires > now)
                 ?? throw new RelayError(401, "Sign in again.");
             if (target.Protocol == "ssh") profile.Key(target.KeyId);
             if (viewers.Count >= 512 || viewers.Values.Count(v => v.Route.User == user) >= 16) throw RelayError.Full();
             var grant = new ViewerGrant(registry.Capture(user, tunnel, port), target, login, now.AddMinutes(1))
             {
                 HostFingerprint = profile.Fingerprint(tunnel, port),
-                Desktop = desktop,
-                Proof = desktop ? RandomNumberGenerator.GetHexString(64) : null
+                Proof = loginId is null ? RandomNumberGenerator.GetHexString(64) : null
             };
             viewers.Add(grant.Id, grant);
             return grant;
@@ -133,13 +129,12 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
             if (grant.Proof is not { Length: 64 } proof || (!grant.Desktop && request.Cookies[grant.Cookie] != proof))
                 throw RelayError.Missing();
             grant.Proof = "";
-            grant.Deadline = grant.Login.Expires;
+            grant.Deadline = grant.Login?.Expires ?? DateTimeOffset.MaxValue;
             return grant;
         }
     }
 
-    // The signed-in dashboard already approved this viewer. Only the native
-    // client can present its single-use proof; the dashboard cookie stays in WebView2.
+    // Only the native viewer can present the one-use proof issued to its service.
     private ViewerGrant RequireDesktop(Guid id, HttpContext context)
     {
         sites.RequireDashboard(context.Request);
@@ -161,11 +156,11 @@ internal sealed class BrowserAccess(BrowserSites sites, BrowserProfiles profiles
             throw RelayError.Missing();
         // When the login cookie is present by design, require the very same
         // login that launched this tab, not merely the same GitHub account.
-        if (sites.IsDashboard(request) && LoginId(context.User) != grant.Login.Id) throw RelayError.Missing();
+        if (sites.IsDashboard(request) && LoginId(context.User) != grant.Login?.Id) throw RelayError.Missing();
         return grant;
     }
 
-    private bool Expired(ViewerGrant grant) => grant.Deadline <= clock.GetUtcNow() || grant.Login.Expires <= clock.GetUtcNow() ||
+    private bool Expired(ViewerGrant grant) => grant.Deadline <= clock.GetUtcNow() || grant.Login?.Expires <= clock.GetUtcNow() ||
         grant.Route.Withdrawn.IsCancellationRequested || !allowed.Allows(grant.Route.User);
 
     internal void End(Guid id) => Remove(v => v.Id == id);

@@ -552,6 +552,44 @@ public sealed partial class ServiceTests : IAsyncDisposable
     }
 
     [TestMethod]
+    public void BusyMigrationDefersOnlyOptionalDesktopCleanup()
+    {
+        var root = stateDirectory.FullName;
+        var browser = stateDirectory.CreateSubdirectory(Path.Combine("viewer", "EBWebView"));
+        using (StateFile.OpenOrCreate(Path.Combine(root, "migrations.lock"), FileShare.None))
+        {
+            UpdateMigrations.Run(root, RecordEvent, MigrationTarget.ManagedDesktop);
+            Assert.Contains("deferred", events.Single());
+            Assert.IsTrue(Directory.Exists(browser.FullName));
+            Assert.ThrowsExactly<IOException>(() => UpdateMigrations.Run(root, RecordEvent, MigrationTarget.ManagedService));
+        }
+        UpdateMigrations.Run(root, RecordEvent, MigrationTarget.ManagedDesktop);
+        Assert.IsFalse(Directory.Exists(Path.Combine(root, "viewer")), "The next desktop start should finish cleanup.");
+    }
+
+    [TestMethod]
+    public void ViewerUpgradeOnlyRemovesTheRetiredDesktopBrowserData()
+    {
+        var root = stateDirectory.FullName;
+        var viewer = stateDirectory.CreateSubdirectory("viewer");
+        var browser = viewer.CreateSubdirectory("EBWebView");
+        var cookie = Path.Combine(browser.CreateSubdirectory("Default").FullName, "Cookies");
+        File.WriteAllText(cookie, "old synthetic session");
+        var unrelated = Path.Combine(viewer.FullName, "other.txt");
+        File.WriteAllText(unrelated, "keep");
+        UpdateMigrations.Run(root, RecordEvent, MigrationTarget.ManagedService);
+        Assert.IsTrue(File.Exists(cookie));
+        var serviceData = Path.Combine(root, "mappings.json");
+        File.WriteAllText(serviceData, "not desktop state");
+        UpdateMigrations.Run(root, RecordEvent, MigrationTarget.ManagedDesktop);
+        Assert.IsFalse(Directory.Exists(browser.FullName));
+        Assert.AreEqual("keep", File.ReadAllText(unrelated));
+        Assert.AreEqual("not desktop state", File.ReadAllText(serviceData));
+        UpdateMigrations.Run(root, RecordEvent, MigrationTarget.ManagedDesktop);
+        Assert.IsEmpty(events);
+    }
+
+    [TestMethod]
     public void FailedMigrationKeepsTheReleasedFileForRetry()
     {
         var path = Path.Combine(stateDirectory.FullName, "mappings.json");
@@ -694,7 +732,11 @@ public sealed partial class ServiceTests : IAsyncDisposable
         await service.ExecuteAsync(new("server-default", Server: "other"), relay.Token);
         var local = LocalStatus.Parse(await service.ExecuteAsync(new(LocalStatus.Command), relay.Token));
         var address = relay.Origin.AbsoluteUri;
-        CollectionAssert.AreEqual(new LocalServerStatus[] { new("other", false, address), new("lab", true, address) }, local.Servers);
+        Assert.IsTrue(local.SignedIn);
+        Assert.IsTrue(local.HasRelays);
+        var signedIn = local.Servers.Single(s => s.Name == "lab");
+        Assert.AreNotEqual(Guid.Empty, signedIn.SignInId);
+        CollectionAssert.AreEqual(new LocalServerStatus[] { new("other", false, address), new("lab", true, address) { SignInId = signedIn.SignInId } }, local.Servers);
         var stale = new Request("server-remove", Server: "lab") { RelayOrigin = "https://previous.invalid/" };
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => service.ExecuteAsync(stale, relay.Token));
         Assert.IsTrue(registered.Get("lab").Login.SignedIn);

@@ -1,4 +1,3 @@
-using DevTunnelSvc.Protocol;
 using Microsoft.AspNetCore.Mvc;
 
 namespace DevTunnelSvc.Relay.Pages;
@@ -18,15 +17,8 @@ public sealed class KeysController : AccountController
 
     private ContentResult Load(long user, RelayError? error = null, KeyInput? adding = null)
     {
-        var profile = Profiles.Read(user);
-        return Screen(new("keys")
-        {
-            KeyLabel = adding?.Label,
-            SelectedImport = adding?.Import,
-            Keys = [.. profile.Keys.Select(key => new PortalKey(key.Label, key.AuthorizedKey))],
-            Imports = [.. Keys.Available(user, profile).Select(key => key.Name)],
-            Hosts = [.. profile.Hosts.Select(pin => new PortalHost(pin.Tunnel, pin.Port, pin.Fingerprint))]
-        }, error, profile.Keys.Select(k => k.Id));
+        var document = Keys.Document(user);
+        return Screen(document.Screen with { KeyLabel = adding?.Label, SelectedImport = adding?.Import }, error, document.KeyIds);
     }
 
     [HttpPost("/keys")]

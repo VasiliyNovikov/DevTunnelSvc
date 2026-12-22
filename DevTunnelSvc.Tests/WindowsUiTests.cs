@@ -4,6 +4,7 @@ using System.Security.Principal;
 using Avalonia.Input;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Platform;
+using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Service;
 using DevTunnelSvc.Updates;
 using DevTunnelSvc.Views;
@@ -393,6 +394,86 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task AbandonedViewerSuccessorStillAcceptsControlCommands(bool managed)
+    {
+        var owner = WindowsServiceRegistration.CurrentUser();
+        var name = $"viewer-retire-{Guid.NewGuid():N}";
+        ControlPipe address = managed ? new ManagedPipe(name, owner, owner) : new ControlPipe(name);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var failures = 0;
+        void Report(string message)
+        {
+            // Bound the broken-listener loop if the failed accept is retried on the same instance.
+            if (message.StartsWith("Control connection failed", StringComparison.Ordinal) && ++failures > 1) deadline.Cancel();
+        }
+        Task<string> Execute(Request request, CancellationToken ct)
+        {
+            if (request.Command == ViewerCommand.Name)
+            {
+                using var abandoned = address.Open();
+                abandoned.Connect(1500);
+            }
+            return Task.FromResult(request.Command);
+        }
+        var server = ControlServer.RunAsync(address, Execute, TextWriter.Null, Report, deadline.Token);
+        try
+        {
+            await Control.SendAsync(new(ViewerCommand.Name), address, deadline.Token);
+            var result = await Control.SendAsync(new("shutdown"), address, deadline.Token);
+            Assert.AreEqual("shutdown", result);
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            await server;
+        }
+    }
+
+    [TestMethod]
+    public async Task PendingManagedViewersLeaveOneAuthenticatedListenerForControl()
+    {
+        var owner = WindowsServiceRegistration.CurrentUser();
+        var endpoint = new ManagedPipe($"viewer-test-{Guid.NewGuid():N}", owner, owner);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var admitted = new SemaphoreSlim(0);
+        async Task<string> Execute(Request request, CancellationToken ct)
+        {
+            if (request.Command != ViewerCommand.Name) return request.Command;
+            admitted.Release();
+            await release.Task.WaitAsync(ct);
+            return request.Tunnel!;
+        }
+        var server = ControlServer.RunAsync(endpoint, Execute, TextWriter.Null, _ => { }, token);
+        var waiting = new Dictionary<string, Task<string>>();
+        try
+        {
+            for (var index = 0; index < 16; index++)
+            {
+                var name = $"viewer-{index}";
+                waiting.Add(name, Control.SendAsync(new(ViewerCommand.Name, name), endpoint, token));
+                await admitted.WaitAsync(token);
+            }
+            var busy = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                Control.SendAsync(new(ViewerCommand.Name), endpoint, token));
+            Assert.Contains("pending viewer", busy.Message);
+            Assert.AreEqual("status", await Control.SendAsync(new("status"), endpoint, token));
+            release.SetResult();
+            foreach (var (name, response) in waiting) Assert.AreEqual(name, await response);
+            Assert.AreEqual("shutdown", await Control.SendAsync(new("shutdown"), endpoint, token));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await deadline.CancelAsync();
+            await server;
+        }
+    }
+
+    [TestMethod]
     public async Task ApprovalPipesCheckWindowsSessionAndPeerProcessOnEachConnection()
     {
         var me = WindowsServiceRegistration.CurrentUser();
@@ -555,7 +636,7 @@ public sealed class WindowsUiTests
     [TestMethod]
     public void DesktopPreviewKeepsDocumentsAndWebSocketsOnTheSelectedSite()
     {
-        var site = PreviewSite.Create(new("connect", "app.invalid", Protocol: "https"), 8443);
+        var site = PreviewSite.Create(new(DesktopAction.Connect, "web", 8443, "https", "app.invalid"));
         Assert.IsTrue(PreviewSite.Allows(site, new Uri("https://app.invalid:8443/path")));
         Assert.IsTrue(PreviewSite.Allows(site, new Uri("wss://app.invalid:8443/socket")));
         Assert.IsFalse(PreviewSite.Allows(site, new Uri("http://app.invalid:8443/")));
@@ -600,24 +681,22 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
-    public void ViewerUsesTheSelectedRelayAndRejectsDowngradesAndExternalProtocols()
+    public void ViewerPinsTheSignedInServerAndPublishedPortInsteadOfNavigatingToTheDashboard()
     {
         var local = new LocalStatus(SignedIn: true, [])
         {
             Servers = [new("first", true, "https://other.invalid/"), new("lab", true, "https://lab.invalid:8443/")]
         };
         var port = new PortChoice("lab/web", 2222, "Already listening on localhost:5000", Enabled: false, ShowViewer: true);
-        var uri = TrayViewer.Address(local, port);
-        Assert.AreEqual("https://lab.invalid:8443/connect?name=web&port=2222&desktop=1", uri.AbsoluteUri);
-        Assert.IsTrue(TrayViewer.CanNavigate(uri, new Uri("https://github.com/login")));
-        Assert.IsTrue(TrayViewer.CanNavigate(uri, new Uri(uri, "/keys")));
-        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri(uri, "/")));
-        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri(uri, "/?handler=Catalog")));
-        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri(uri, "/Viewer")));
-        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri("http://lab.invalid")));
-        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri("https://name@lab.invalid/")));
-        Assert.IsFalse(TrayViewer.CanNavigate(uri, new Uri("mailto:test@example.invalid")));
-        Assert.ThrowsExactly<InvalidOperationException>(() => TrayViewer.Address(local, port with { Tunnel = "gone/web" }));
+        var target = ViewerAddress.Select(local, port);
+        Assert.AreEqual("https://lab.invalid:8443/", target.Origin.AbsoluteUri);
+        Assert.AreEqual(("lab", "web", 2222), (target.Server.Name, target.Name, target.Port));
+        Assert.ThrowsExactly<InvalidOperationException>(() => ViewerAddress.Select(local, port with { Tunnel = "gone/web" }));
+        foreach (var origin in new[] { "http://lab.invalid", "https://name@lab.invalid/", "mailto:test@example.invalid", "https://lab.invalid/connect" })
+        {
+            var invalid = local with { Servers = [new("lab", true, origin)] };
+            Assert.ThrowsExactly<ArgumentException>(() => ViewerAddress.Select(invalid, port));
+        }
     }
 
     [TestMethod]
@@ -688,6 +767,27 @@ public sealed class WindowsUiTests
 
 public sealed partial class ServiceTests
 {
+    [TestMethod]
+    public async Task WindowsRefreshRetiresTheOldViewerProfileAndRetriesLockedFiles()
+    {
+        var viewer = stateDirectory.CreateSubdirectory("viewer");
+        var profile = viewer.CreateSubdirectory(Path.Combine("EBWebView", "Default", "Network"));
+        var cookies = Path.Combine(profile.FullName, "Cookies");
+        File.WriteAllText(cookies, "synthetic viewer state");
+        using (File.Open(cookies, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            UpdateMigrations.Run(stateDirectory.FullName, RecordEvent);
+            Assert.IsTrue(File.Exists(cookies));
+            Assert.Contains("install --refresh", events.Single());
+            Assert.DoesNotContain(stateDirectory.FullName, events.Single());
+        }
+        await UpdateInstallation.FinishInstallAsync("fixture.exe", stateDirectory.FullName, (_, _, _) => Task.CompletedTask,
+            refreshOnly: true, CancellationToken.None);
+        Assert.IsFalse(Directory.Exists(viewer.FullName));
+        UpdateMigrations.Run(stateDirectory.FullName, RecordEvent);
+        Assert.HasCount(1, events);
+    }
+
     [TestMethod]
     public async Task ManagedLogoutPreventsAnElevatedAppReturningWithThePersonalWorker()
     {

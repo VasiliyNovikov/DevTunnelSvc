@@ -44,7 +44,7 @@ internal sealed class StreamPair(HostLease host, int port, CancellationToken wit
 public sealed partial class TunnelRegistry
 {
     private readonly Dictionary<Guid, StreamPair> pending = [];
-    private readonly Dictionary<long, int> streams = [], watchers = [];
+    private readonly Dictionary<long, int> streams = [], watchers = [], viewerControls = [];
 
     private static void Reserve(Dictionary<long, int> usage, long user)
     {
@@ -78,6 +78,16 @@ public sealed partial class TunnelRegistry
     internal void Unwatch(long user)
     {
         lock (gate) Return(watchers, user);
+    }
+
+    internal void ReserveViewerControl(long user)
+    {
+        lock (gate) Reserve(viewerControls, user);
+    }
+
+    internal void ReleaseViewerControl(long user)
+    {
+        lock (gate) Return(viewerControls, user);
     }
 
     internal BrowserRoute Capture(long user, string name, int port)

@@ -70,12 +70,12 @@ internal sealed class TrayManageDialog
     {
         try
         {
-            var page = createViewer(TrayViewer.Address(tables.Local, port), tabs);
+            var page = createViewer(ViewerAddress.Select(tables.Local, port), tabs);
             tabs.Add($"{port.Tunnel}:{port.Number}", page);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
-            Activity.Text = $"Could not open the viewer. Refresh the relay list and check WebView2. ({AppLog.ErrorCode(ex)})";
+            Activity.Text = $"Could not open the viewer. Refresh the relay list and try again. ({AppLog.ErrorCode(ex)})";
         }
     }
 

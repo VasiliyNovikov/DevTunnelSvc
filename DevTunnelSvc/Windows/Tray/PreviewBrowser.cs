@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Text.Encodings.Web;
 using Avalonia.Controls;
 using Avalonia.Platform;
 using Microsoft.Web.WebView2.Core;
@@ -14,6 +14,12 @@ internal sealed class PreviewBrowser(Uri site) : IAsyncDisposable
     private CoreWebView2Environment? environment;
     private PreviewController? controller;
     private Uri? probe;
+
+    internal static void RequireRuntime()
+    {
+        if (!WebViewAdapterInfo.GetAdapterInfo(WebViewAdapterType.WebView2).IsInstalled)
+            throw new InvalidOperationException("Install the Microsoft Edge WebView2 Runtime to use web previews.");
+    }
 
     internal void Configure(WindowsWebView2EnvironmentRequestedEventArgs options, Uri check)
     {
@@ -90,8 +96,8 @@ internal sealed class PreviewBrowser(Uri site) : IAsyncDisposable
     {
         probe = null;
         // The routing check is not a history entry the Back button can revisit.
-        var destination = JsonSerializer.Serialize(site.AbsoluteUri, AccountJson.Default.String);
-        return browser.InvokeScript($"location.replace({destination})");
+        var destination = JavaScriptEncoder.Default.Encode(site.AbsoluteUri);
+        return browser.InvokeScript($"location.replace(\"{destination}\")");
     }
 
     internal void Zoom(double factor) => controller?.Zoom(factor);

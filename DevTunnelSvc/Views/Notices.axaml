@@ -1,0 +1,6 @@
+<ScrollViewer xmlns="https://github.com/avaloniaui"
+              Background="{DynamicResource ApplicationPageBackgroundThemeBrush}"
+              Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+              FontFamily="{DynamicResource ContentControlThemeFontFamily}">
+    <SelectableTextBlock Name="Notices" Margin="16" TextWrapping="Wrap" />
+</ScrollViewer>

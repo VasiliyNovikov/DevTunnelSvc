@@ -42,4 +42,4 @@ bind('Fullscreen', async () => {
     } catch { report('Full screen unavailable.', true); }
 });
 bind('Reconnect', () => location.assign(state.reconnect));
-bind('Licenses', () => window.open('/viewer/notices.txt', '_blank', 'noopener'));
+bind('Licenses', () => window.open('/vendor/ui/workspace.html#licenses', '_blank', 'noopener'));

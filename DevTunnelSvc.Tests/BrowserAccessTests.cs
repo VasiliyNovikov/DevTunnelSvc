@@ -23,7 +23,7 @@ namespace DevTunnelSvc.Tests;
 
 public sealed partial class RelayTests
 {
-    private sealed class TestVault : ISshVault, IDisposable
+    internal sealed class TestVault : ISshVault, IDisposable
     {
         internal RSA Key { get; } = RSA.Create(2048);
         internal int Signatures { get; private set; }
@@ -114,13 +114,7 @@ public sealed partial class RelayTests
     private static void AssertViewerLaunch(LoopbackRelay relay, Dictionary<string, string> fields, HttpResponseMessage result, string content)
     {
         var policy = result.Headers.GetValues("Content-Security-Policy").Single();
-        if (fields.GetValueOrDefault("native") == "true")
-        {
-            Assert.Contains("default-src 'none'", policy);
-            Assert.Contains("form-action 'none'", policy);
-            Assert.DoesNotContain("<script", content);
-            return;
-        }
+        Assert.DoesNotContain("data-ticket", content);
         Assert.AreEqual("origin", result.Headers.GetValues("Referrer-Policy").Single());
         var kind = fields["protocol"] == "ssh" ? "terminal" : "preview";
         var viewer = "https://" + ViewerHost(relay, kind);
@@ -130,7 +124,7 @@ public sealed partial class RelayTests
         Assert.DoesNotContain("could not start", content);
     }
 
-    private static async Task WithBrowserAsync(Func<LoopbackRelay, TestVault, Task> run, string? webRoot = null, bool sharedHost = false)
+    internal static async Task WithBrowserAsync(Func<LoopbackRelay, TestVault, Task> run, string? webRoot = null, bool sharedHost = false)
     {
         using var vault = new TestVault();
         await using var relay = await LoopbackRelay.StartAsync(vault: vault, webRoot: webRoot, sharedHost: sharedHost);
@@ -167,41 +161,195 @@ public sealed partial class RelayTests
         ["key"] = key.ToString()
     };
 
-    private static async Task<DesktopTicket> DesktopTicketAsync(LoopbackRelay relay, int port)
+    [TestMethod]
+    public Task DesktopSetupUsesTheRelaySessionWithoutADashboardLogin() => WithBrowserAsync(async (relay, _) =>
     {
-        var key = relay.Profiles.Read(42).Keys.Single();
-        var form = SshForm(port, key.Id, username: "app");
-        form["native"] = "true";
-        var response = await SubmitAsync(relay, "/connect", form, HttpStatusCode.OK);
-        return JsonSerializer.Deserialize(PageAttribute(response, "data-ticket"), PortalJson.Default.DesktopTicket)!;
+        var machine = await relay.MachineAsync();
+        var ct = relay.Token;
+        var host = PublishPort(relay, "web", 8022);
+        try
+        {
+            var token = await machine.Login.TokenAsync(ct);
+            using var socket = AuthorizedSocket($"Bearer {token}");
+            var endpoint = new UriBuilder(relay.Origin) { Scheme = "wss", Path = "/api/v1/viewer" };
+            await socket.ConnectAsync(endpoint.Uri, relay.Transport, ct);
+            var request = """{"action":"open","name":"web","port":8022}"""u8.ToArray();
+            await socket.SendAsync(request.AsMemory(), WebSocketMessageType.Text, true, ct);
+            var buffer = new byte[4096];
+            var size = await RelayWire.ReadMessageAsync(socket, buffer, WebSocketMessageType.Text, ct);
+            using var reply = JsonDocument.Parse(buffer.AsMemory(0, size));
+            var screen = reply.RootElement.GetProperty("document").GetProperty("screen");
+            Assert.AreEqual("connect", screen.GetProperty("page").GetString());
+            Assert.AreEqual("web", screen.GetProperty("name").GetString());
+            Assert.AreEqual(8022, screen.GetProperty("port").GetInt32());
+            Assert.IsTrue(screen.GetProperty("terminal").GetBoolean());
+            Assert.IsTrue(screen.GetProperty("preview").GetBoolean());
+            Assert.DoesNotContain(token, reply.RootElement.GetRawText());
+            Assert.IsEmpty(relay.Profiles.Read(42).Logins);
+        }
+        finally { relay.Registry.Release(host); }
+    });
+
+    private static async Task<DesktopTicket> DesktopTicketAsync(RelayViewers viewers, int port, CancellationToken ct)
+    {
+        var setup = await viewers.RequestAsync(new(DesktopAction.Open, "web", port, "ssh"), ct);
+        var request = DesktopRequest.Select(setup.Document!, new("connect", "app", 0, "ssh"));
+        var reply = await viewers.RequestAsync(request, ct);
+        return reply.Ticket!;
+    }
+
+    private static async Task<RelayTunnelProvider> DesktopWithKeyAsync(LoopbackRelay relay)
+    {
+        var machine = await relay.MachineAsync();
+        var form = await machine.Viewers.RequestAsync(new(DesktopAction.Add, Value: "desktop"), relay.Token);
+        Assert.AreEqual("desktop", form.Document!.Screen.Keys.Single().Label);
+        return machine;
     }
 
     [TestMethod]
-    public Task DesktopTicketsRequireTheIssuingDashboardAndAnActiveLogin() => WithBrowserAsync(async (relay, _) =>
+    public Task DesktopSetupRespectsPerAccountCapacityBeforeUpgrade() => WithBrowserAsync(async (relay, _) =>
     {
-        await SignInBrowserAsync(relay);
-        await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "native" });
+        var owner = await relay.MachineAsync();
+        var other = await relay.MachineAsync("other");
+        var keys = new DesktopRequest(DesktopAction.Keys);
+        // Fill the account budget in memory without opening a pool of idle connections.
+        for (var i = 0; i < RelayApi.StreamLimit; i++) relay.Registry.ReserveViewerControl(42);
+        try
+        {
+            var full = await Assert.ThrowsExactlyAsync<RelayRequestException>(() => owner.Viewers.RequestAsync(keys, relay.Token));
+            Assert.AreEqual(HttpStatusCode.TooManyRequests, full.StatusCode);
+            var independent = await other.Viewers.RequestAsync(keys, relay.Token);
+            Assert.AreEqual("other-user", independent.Document!.Screen.User);
+        }
+        finally
+        {
+            for (var i = 0; i < RelayApi.StreamLimit; i++) relay.Registry.ReleaseViewerControl(42);
+        }
+        Assert.AreEqual("test-user", (await owner.Viewers.RequestAsync(keys, relay.Token)).Document!.Screen.User);
+    });
+
+    [TestMethod]
+    public Task ClosingAViewerAfterRelayRotationKeepsTheExistingHostLease() => WithBrowserAsync(async (relay, _) =>
+    {
+        var ct = relay.Token;
+        var machine = await relay.MachineAsync();
+        var original = await machine.Login.TokenAsync(ct);
+        var owner = relay.Sessions.Find(original)!;
+        await machine.CreateAsync("web", ct);
+        var lease = relay.Registry.Claim(owner, "web");
+        var rotated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        relay.BeforeExchangeReply = () =>
+        {
+            rotated.TrySetResult();
+            return release.Task.WaitAsync(ct);
+        };
+        using var tab = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            relay.Registry.Publish(owner, lease.Id, 443);
+            relay.Clock.Advance(TimeSpan.FromMinutes(13));
+            var setup = machine.Viewers.RequestAsync(new(DesktopAction.Open, "web", 443), tab.Token);
+            await rotated.Task.WaitAsync(ct);
+            Assert.IsNull(relay.Sessions.Find(original));
+            await tab.CancelAsync();
+            release.TrySetResult();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => setup);
+            var renewed = relay.Sessions.Find(await machine.Login.TokenAsync(ct));
+            Assert.AreSame(owner, renewed);
+            Assert.AreSame(lease, relay.Registry.Owner(renewed!, lease.Id));
+        }
+        finally
+        {
+            release.TrySetResult();
+            relay.Registry.Release(lease);
+        }
+    });
+
+    [TestMethod]
+    public Task DesktopRejectsRetargetedFormsAndAmbiguousLaunchReplies() => WithBrowserAsync(async (relay, _) =>
+    {
+        var viewers = (await relay.MachineAsync()).Viewers;
+        var open = new DesktopRequest(DesktopAction.Open, "web", 443, "https");
+        var screen = new PortalPage("connect") { Name = "web", Port = 443, Protocol = "https", Preview = true };
+        var connect = open with { Action = DesktopAction.Connect, Value = "site.invalid" };
+        var ticket = new DesktopTicket(Guid.NewGuid(), new string('A', 64));
+        async Task Reject(DesktopRequest request, DesktopReply reply)
+        {
+            relay.ViewerHandler = (socket, ct) => DesktopWire.SendAsync(socket, reply, DesktopJson.Default.DesktopReply, ct);
+            await Assert.ThrowsExactlyAsync<InvalidDataException>(() => viewers.RequestAsync(request, relay.Token));
+        }
+
+        foreach (var mismatch in new[]
+        {
+            screen with { Name = "other" }, screen with { Port = 8443 }, screen with { Protocol = "http" },
+            screen with { Page = "keys" }, screen with { Keys = [new("unbound")] },
+            screen with { Imports = [""] }, screen with { Hosts = [null!] }
+        })
+            await Reject(open, new(Document: new(mismatch, [])));
+        await Reject(connect, new());
+        await Reject(connect, new(new(screen, []), ticket));
+        await Reject(connect, new(Ticket: ticket with { Proof = "short" }));
+    });
+
+    [TestMethod]
+    public Task DesktopKeyChangesStayWithTheSignedInOwnerAndDisplayedKey() => WithBrowserAsync(async (relay, _) =>
+    {
+        var ct = relay.Token;
+        var owner = (await relay.MachineAsync()).Viewers;
+        var other = (await relay.MachineAsync("other")).Viewers;
+        var form = (await owner.RequestAsync(new(DesktopAction.Keys), ct)).Document!;
+        Assert.AreEqual("operator-key", form.Screen.Imports.Single());
+        var added = await owner.RequestAsync(DesktopRequest.Select(form, new("add", "work", 0)), ct);
+        var key = added.Document!.KeyIds.Single();
+        Assert.IsEmpty(added.Document.Screen.Imports);
+        Assert.StartsWith("ssh-rsa ", added.Document.Screen.Keys.Single().PublicKey!);
+        var duplicate = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            owner.RequestAsync(new(DesktopAction.Add, Value: "work"), ct));
+        Assert.AreEqual(PortalFields.DuplicateKeyName, duplicate.Message);
+        var foreign = (await other.RequestAsync(new(DesktopAction.Keys), ct)).Document!;
+        Assert.IsEmpty(foreign.Screen.Imports);
+        Assert.IsEmpty(foreign.Screen.Keys);
+        var revoke = DesktopRequest.Select(added.Document, new("revoke", Index: 0));
+        Assert.AreEqual(key, revoke.Key);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => other.RequestAsync(revoke, ct));
+        relay.Profiles.Update(42, p => p with { Hosts = [new("lab", 22, "one"), new("lab", 8022, "two")] });
+        var trusted = (await owner.RequestAsync(new(DesktopAction.Keys), ct)).Document!;
+        var changed = await owner.RequestAsync(DesktopRequest.Select(trusted, new("forget", Index: 1)), ct);
+        Assert.AreEqual(new PortalHost("lab", 22, "one"), changed.Document!.Screen.Hosts.Single());
+        var after = (await owner.RequestAsync(revoke, ct)).Document!;
+        Assert.IsEmpty(after.KeyIds);
+        Assert.IsEmpty(after.Screen.Imports);
+        var generated = await owner.RequestAsync(DesktopRequest.Select(after, new("add", "new")), ct);
+        Assert.AreEqual("new", generated.Document!.Screen.Keys.Single().Label);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => owner.RequestAsync(revoke, ct));
+        Assert.AreEqual("new", relay.Profiles.Read(42).Keys.Single().Label);
+        Assert.IsEmpty(relay.Profiles.Read(42).Logins.Concat(relay.Profiles.Read(73).Logins));
+    });
+
+    [TestMethod]
+    public Task DesktopTicketsRequireTheIssuingRelayAndLiveServiceAuthorization() => WithBrowserAsync(async (relay, _) =>
+    {
+        var machine = await DesktopWithKeyAsync(relay);
+        var viewers = machine.Viewers;
         var host = PublishPort(relay, "web", 22);
         try
         {
-            await SubmitAsync(relay, "/connect", new()
-            {
-                ["name"] = "web",
-                ["port"] = "80",
-                ["native"] = "true",
-                ["protocol"] = "http"
-            }, HttpStatusCode.NotFound);
-            var ticket = await DesktopTicketAsync(relay, 22);
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+                viewers.RequestAsync(new(DesktopAction.Connect, "web", 80, "http", "localhost"), relay.Token));
+            var ticket = await DesktopTicketAsync(viewers, 22, relay.Token);
+            await SignInBrowserAsync(relay);
             using var web = await PostFormAsync(relay, "/connect/launch", new() { ["code"] = ticket.Id.ToString() });
             Assert.AreEqual(HttpStatusCode.NotFound, web.StatusCode);
             await Rejected(ticket, host: ViewerHost(relay, "terminal"));
             await Rejected(ticket, origin: relay.Origin.GetLeftPart(UriPartial.Authority));
             relay.Clock.Advance(TimeSpan.FromMinutes(1));
             await Rejected(ticket);
-            await SignInBrowserAsync(relay);
-            var fresh = await DesktopTicketAsync(relay, 22);
-            await SubmitAsync(relay, "/?handler=Logout", []);
+            var fresh = await DesktopTicketAsync(viewers, 22, relay.Token);
+            var another = await DesktopTicketAsync(viewers, 22, relay.Token);
+            await machine.ReplaceLoginAsync(new("other"), relay.Token);
             await Rejected(fresh);
+            await Rejected(another);
         }
         finally { relay.Registry.Release(host); }
 
@@ -221,15 +369,10 @@ public sealed partial class RelayTests
         WithPreviewAsync(8080, async (relay, application, _) =>
         {
             var ct = relay.Token;
-            var response = await SubmitAsync(relay, "/connect", new()
-            {
-                ["native"] = "true",
-                ["protocol"] = "http",
-                ["address"] = "app.invalid",
-                ["port"] = "8080",
-                ["name"] = "web"
-            }, HttpStatusCode.OK);
-            var ticket = JsonSerializer.Deserialize(PageAttribute(response, "data-ticket"), PortalJson.Default.DesktopTicket)!;
+            var machine = await relay.MachineAsync();
+            var grant = await machine.Viewers.RequestAsync(new(DesktopAction.Connect, "web", 8080, "http", "app.invalid"), ct);
+            var ticket = grant.Ticket!;
+            await SubmitAsync(relay, "/?handler=Logout", []);
             var site = new Uri("http://app.invalid:8080/");
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var session = DesktopPreview.ConnectAsync(relay.Origin, ticket, site, Serve, relay.Transport, ct);
@@ -238,7 +381,7 @@ public sealed partial class RelayTests
             Assert.IsTrue(ready.Task.IsCompletedSuccessfully);
             await Assert.ThrowsAsync<WebSocketException>(() =>
                 DesktopPreview.ConnectAsync(relay.Origin, ticket, site, Serve, relay.Transport, ct));
-            await SubmitAsync(relay, "/?handler=Logout", []);
+            await machine.ReplaceLoginAsync(null, ct);
             try { await session.WaitAsync(ct); }
             catch (Exception ex) when (!ct.IsCancellationRequested && RelayWire.IsStreamEnd(ex)) { }
             await WaitForConnectionsAsync(relay);
@@ -346,20 +489,20 @@ public sealed partial class RelayTests
         }
     }
 
-    private static Task WithDesktopViewerAsync(Func<LoopbackRelay, TestVault, int, string, Task> run) => WithBrowserAsync(async (relay, vault) =>
+    private static Task WithDesktopViewerAsync(Func<LoopbackRelay, TestVault, RelayViewers, int, string, Task> run) => WithBrowserAsync(async (relay, vault) =>
     {
-        await SignInBrowserAsync(relay);
-        await SubmitAsync(relay, "/keys?handler=Add", new() { ["label"] = "desktop" });
-        await WithHostedViewerAsync(relay, vault, (port, fingerprint) => run(relay, vault, port, fingerprint));
+        var viewers = (await DesktopWithKeyAsync(relay)).Viewers;
+        await WithHostedViewerAsync(relay, vault, (port, fingerprint) => run(relay, vault, viewers, port, fingerprint));
+        Assert.IsEmpty(relay.Profiles.Read(42).Logins);
     });
 
     [TestMethod]
     public Task DesktopSshRequiresAOneUseProofAndTrustBeforeSigning() =>
-        WithDesktopViewerAsync(async (relay, vault, port, fingerprint) =>
+        WithDesktopViewerAsync(async (relay, vault, viewers, port, fingerprint) =>
         {
             var ct = relay.Token;
             var terminal = new SampleTerminal(fingerprint, accept: false);
-            var ticket = await DesktopTicketAsync(relay, port);
+            var ticket = await DesktopTicketAsync(viewers, port, ct);
             Task Open(DesktopTicket grant) => DesktopSsh.ConnectAsync(relay.Origin, grant, terminal, relay.Transport, ct);
             Assert.DoesNotContain(ticket.Proof, ticket.ToString());
             await Assert.ThrowsAsync<InvalidDataException>(() => Open(ticket with { Proof = "short" }));
@@ -369,7 +512,7 @@ public sealed partial class RelayTests
             await ExpectRejectedAsync(relay, new(relay.Origin.Authority, ticket.Id, ""), HttpStatusCode.NotFound);
 
             // Rejecting one tab's host must not revoke another tab's pending grant.
-            var accepted = await DesktopTicketAsync(relay, port);
+            var accepted = await DesktopTicketAsync(viewers, port, ct);
             await Open(ticket);
             Assert.AreEqual("Host not trusted.", terminal.Failure);
             AssertHostRejected(relay, vault);
@@ -396,11 +539,27 @@ public sealed partial class RelayTests
         });
 
     [TestMethod]
+    public Task DesktopSshKeyRevocationOffersReconnectInTheTab() =>
+        WithDesktopViewerAsync(async (relay, _, viewers, port, fingerprint) =>
+        {
+            var ct = relay.Token;
+            var ticket = await DesktopTicketAsync(viewers, port, ct);
+            var terminal = new SampleTerminal(fingerprint, accept: true);
+            var running = DesktopSsh.ConnectAsync(relay.Origin, ticket, terminal, relay.Transport, ct);
+            await terminal.WaitForOutputAsync(running, ct);
+            var keys = await viewers.RequestAsync(new(DesktopAction.Keys), ct);
+            await viewers.RequestAsync(DesktopRequest.Select(keys.Document!, new("revoke", Index: 0)), ct);
+            await running.WaitAsync(ct);
+            Assert.AreEqual("SSH connection ended. Reconnect to try again.", terminal.Failure);
+            await WaitForConnectionsAsync(relay);
+        });
+
+    [TestMethod]
     public Task DesktopSshTreatsRemoteProgramExitAsADisconnect() =>
-        WithDesktopViewerAsync(async (relay, _, port, fingerprint) =>
+        WithDesktopViewerAsync(async (relay, _, viewers, port, fingerprint) =>
         {
             var viewer = new SampleTerminal(fingerprint, accept: true);
-            var ticket = await DesktopTicketAsync(relay, port);
+            var ticket = await DesktopTicketAsync(viewers, port, relay.Token);
             var session = DesktopSsh.ConnectAsync(relay.Origin, ticket, viewer, relay.Transport, relay.Token);
             await viewer.WaitForOutputAsync(session, relay.Token);
             await viewer.ExitAsync(relay.Token);
@@ -410,12 +569,12 @@ public sealed partial class RelayTests
 
     [TestMethod]
     public Task DesktopSshRejectsAChangedHostWithoutPromptingOrSigning() =>
-        WithDesktopViewerAsync(async (relay, vault, port, fingerprint) =>
+        WithDesktopViewerAsync(async (relay, vault, viewers, port, fingerprint) =>
         {
             var pin = AppAccess.Fingerprint("previous host"u8);
             relay.Profiles.Update(42, profile => profile with { Hosts = [new("web", port, pin)] });
             var viewer = new SampleTerminal(fingerprint, accept: false);
-            var ticket = await DesktopTicketAsync(relay, port);
+            var ticket = await DesktopTicketAsync(viewers, port, relay.Token);
             await DesktopSsh.ConnectAsync(relay.Origin, ticket, viewer, relay.Transport, relay.Token);
             Assert.IsFalse(viewer.Prompted);
             Assert.Contains("host key changed", viewer.Failure!);
@@ -529,7 +688,6 @@ public sealed partial class RelayTests
         "/relay.css", "/devtunnelsvc.png", "/viewer/browser.js", "/vendor/ui/workspace.html", "/vendor/ui/client.js",
         "/vendor/ui/_framework/dotnet.js", "/vendor/ui/_framework/dotnet.native.012345abcd.wasm"];
     private static readonly string[] NonDashboardHosts = ["terminal.localhost", "unconfigured.localhost"];
-    private static readonly string[] InvalidDesktopTargets = ["name=UPPER&port=22", "name=web&port=0", "name=web&port=65536"];
 
     [TestMethod]
     public Task KeyManagerPreservesOtherPinsAndTheWebPreviewOnTheSamePort() => WithPreviewAsync(22, async (relay, _, _) =>
@@ -650,9 +808,10 @@ public sealed partial class RelayTests
         var dashboard = await relay.Http.GetStringAsync("/", relay.Token);
         Assert.IsFalse(Screen(dashboard).Terminal);
         Assert.IsFalse(Screen(dashboard).Preview);
-        using var desktop = await relay.Http.GetAsync("/connect?desktop=1&name=web&port=443", relay.Token);
-        Assert.AreEqual(HttpStatusCode.NotFound, desktop.StatusCode);
-        Assert.Contains("not enabled", await desktop.Content.ReadAsStringAsync(relay.Token));
+        var machine = await relay.MachineAsync();
+        var failure = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
+            machine.Viewers.RequestAsync(new(DesktopAction.Open, "web", 443), relay.Token));
+        Assert.Contains("enable viewer access", failure.Message);
     }
 
     [TestMethod]
@@ -843,30 +1002,41 @@ public sealed partial class RelayTests
     });
 
     [TestMethod]
-    public Task DesktopViewerSignsInSeparatelyAndReturnsToTheValidatedLivePort() => WithBrowserAsync(async (relay, _) =>
+    public Task DesktopSetupRequiresTheOwnersBearerAndDoesNotAcceptBrowserCredentials() => WithBrowserAsync(async (relay, _) =>
     {
-        foreach (var query in InvalidDesktopTargets)
-        {
-            using var denied = await relay.Http.GetAsync("/connect?desktop=1&" + query, relay.Token);
-            Assert.AreEqual(HttpStatusCode.NotFound, denied.StatusCode);
-        }
-        const string page = "/connect?name=web&port=8022";
-        using var unsigned = await relay.Http.GetAsync(page, relay.Token);
+        var ct = relay.Token;
+        using var unsigned = await relay.Http.GetAsync("/connect?name=web&port=8022&desktop=1", ct);
         Assert.AreEqual(HttpStatusCode.Unauthorized, unsigned.StatusCode);
-        using var invalid = await relay.Http.GetAsync(page + "&desktop=1&protocol=other", relay.Token);
-        Assert.AreEqual(HttpStatusCode.BadRequest, invalid.StatusCode);
-        using var signedIn = await AuthorizeBrowserAsync(relay, page + "&desktop=1&protocol=https&returnUrl=https://example.invalid/");
-        Assert.AreEqual(HttpStatusCode.Redirect, signedIn.StatusCode);
-        Assert.AreEqual(new Uri(relay.Origin, page + "&protocol=https"), new Uri(relay.Origin, signedIn.Headers.Location!));
-        using var offline = await relay.Http.GetAsync(page + "&desktop=1", relay.Token);
-        Assert.AreEqual(HttpStatusCode.NotFound, offline.StatusCode);
+        Assert.IsNull(unsigned.Headers.Location);
+        var login = await SignInBrowserAsync(relay);
+        var uri = new UriBuilder(relay.Origin) { Scheme = "wss", Path = "/api/v1/viewer" }.Uri;
+        using var browser = new ClientWebSocket();
+        browser.Options.CollectHttpResponseDetails = true;
+        browser.Options.SetRequestHeader("Cookie", $"{login.Name}={login.Value}");
+        await Assert.ThrowsAsync<WebSocketException>(() => browser.ConnectAsync(uri, relay.Transport, ct));
+        Assert.AreEqual(HttpStatusCode.Unauthorized, browser.HttpStatusCode);
+        var owner = await relay.MachineAsync();
+        using var crossOrigin = AuthorizedSocket($"Bearer {await owner.Login.TokenAsync(ct)}");
+        crossOrigin.Options.SetRequestHeader("Origin", relay.Origin.GetLeftPart(UriPartial.Authority));
+        await Assert.ThrowsAsync<WebSocketException>(() => crossOrigin.ConnectAsync(uri, relay.Transport, ct));
+        Assert.AreEqual(HttpStatusCode.NotFound, crossOrigin.HttpStatusCode);
+        var open = new DesktopRequest(DesktopAction.Open, "web", 8022);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => owner.Viewers.RequestAsync(open, ct));
         var host = PublishPort(relay, "web", 8022);
         try
         {
-            for (var i = 0; i < 33; i++) await CheckProtocolAsync(relay, "port=8022&desktop=1", "ssh");
+            var other = await relay.MachineAsync("other");
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => other.Viewers.RequestAsync(open, ct));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => owner.Viewers.RequestAsync(open with { Protocol = "unknown" }, ct));
+            Assert.AreEqual("ssh", (await owner.Viewers.RequestAsync(open, ct)).Document!.Screen.SelectedProtocol);
             Assert.HasCount(1, relay.Profiles.Read(42).Logins);
-            await SignInBrowserAsync(relay);
-            Assert.HasCount(2, relay.Profiles.Read(42).Logins);
+            await SubmitAsync(relay, "/connect", new()
+            {
+                ["name"] = "web",
+                ["port"] = "8022",
+                ["protocol"] = "http",
+                ["native"] = "true"
+            }, HttpStatusCode.OK);
         }
         finally { relay.Registry.Release(host); }
     });

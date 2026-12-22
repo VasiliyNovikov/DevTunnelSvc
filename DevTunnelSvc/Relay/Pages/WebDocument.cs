@@ -44,12 +44,6 @@ internal static class WebDocument
         <p id="startup" role="status">Opening viewer...</p>
         """, "/connect.js");
 
-    internal static ContentResult Native(DesktopTicket ticket) => new()
-    {
-        ContentType = "text/html; charset=utf-8",
-        Content = $"""<!doctype html><html><body data-ticket="{Encode(JsonSerializer.Serialize(ticket, PortalJson.Default.DesktopTicket))}"></body></html>"""
-    };
-
     internal static ContentResult Viewer(string title, string? address, string reconnect, Guid? socket)
     {
         var terminal = address is null;

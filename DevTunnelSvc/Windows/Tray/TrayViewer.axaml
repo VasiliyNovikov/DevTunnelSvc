@@ -1,15 +1,11 @@
 <UserControl xmlns="https://github.com/avaloniaui">
     <Grid RowDefinitions="Auto,*">
-        <Grid Name="Setup" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6" Margin="12,2,12,6">
-            <Button Classes="icon" Name="Back" ToolTip.Tip="Back" AutomationProperties.Name="Back">
-                <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE72B;" FontSize="16" />
-            </Button>
-            <TextBlock Grid.Column="1" Name="Origin" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-            <Button Grid.Column="2" Classes="icon" Name="Connect" AutomationProperties.Name="Open connection" ToolTip.Tip="Open connection">
+        <Grid Name="Setup" ColumnDefinitions="*,Auto" ColumnSpacing="6" Margin="12,2,12,6">
+            <TextBlock Name="Origin" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <Button Grid.Column="1" Classes="icon" Name="Connect" AutomationProperties.Name="Open connection" ToolTip.Tip="Open connection">
                 <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE71B;" FontSize="16" />
             </Button>
         </Grid>
-        <ContentControl Grid.Row="1" Name="Page" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
-        <ContentControl Grid.Row="1" Name="Native" IsVisible="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+        <ContentControl Grid.Row="1" Name="Native" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
     </Grid>
 </UserControl>

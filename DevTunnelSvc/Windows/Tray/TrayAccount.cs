@@ -1,174 +1,113 @@
-using System.Security.Cryptography;
-using System.Text;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Avalonia.Controls;
-using Avalonia.Platform;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Views;
 
 namespace DevTunnelSvc.Platform;
 
-// WebView2 owns the dashboard cookie and antiforgery POST. It never receives a native
-// callback. Pull only a display model or a requested one-use ticket from the pinned origin.
-internal sealed class TrayAccount
+internal sealed class TrayAccount(ViewerAddress address, TrayTabs tabs, ViewerRequest send, ViewerClipboard? clipboard,
+    UserControl page, Action<string, Uri?, DesktopTicket> start)
 {
-    private readonly string origin;
-    private readonly string encodedOrigin;
-    private readonly UserControl page;
-    private readonly NativeWebView browser;
-    private readonly ViewerClipboard? clipboard;
-    private readonly Action showTunnels;
-    private readonly Action<string, Uri?, DesktopTicket> start;
-    private readonly ContentControl native;
-    private int navigation;
-    private (PortalPage Page, PortalRequest Request)? pending;
+    private readonly ContentControl content = page.GetControl<ContentControl>("Native");
+    private readonly Button reload = page.GetControl<Button>("Connect");
+    private CancellationToken closed;
+    private string? protocol;
+    private Portal? current;
 
-    internal static NativeWebView CreateBrowser(Uri address, string dataDirectory)
+    internal void Attach(string? preferred)
     {
-        var browser = new NativeWebView { AdapterPreference = [WebViewAdapterType.WebView2] };
-        browser.EnvironmentRequested += (_, args) =>
-        {
-            if (args is not WindowsWebView2EnvironmentRequestedEventArgs options) return;
-            options.UserDataFolder = dataDirectory;
-            // InPrivate loses the expiring cookie without revoking its login, eventually exhausting the account's slots.
-            options.ProfileName = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(address.GetLeftPart(UriPartial.Authority))));
-        };
-        return browser;
+        var lifetime = new CancellationTokenSource();
+        closed = lifetime.Token;
+        page.DetachedFromVisualTree += (_, _) => { lifetime.Cancel(); lifetime.Dispose(); };
+        page.GetControl<TextBlock>("Origin").Text = address.Origin.GetLeftPart(UriPartial.Authority);
+        protocol = preferred;
+        reload.Click += (_, _) => Open();
+        page.Loaded += (_, _) => Open();
     }
 
-    internal TrayAccount(Uri address, UserControl page, NativeWebView browser, ViewerClipboard? clipboard,
-        Action showTunnels, Action<string, Uri?, DesktopTicket> start)
+    private void Open() => Submit(new(DesktopAction.Open, address.Name, address.Port, protocol));
+
+    private void Submit(DesktopRequest request)
     {
-        origin = address.GetLeftPart(UriPartial.Authority);
-        encodedOrigin = JsonSerializer.Serialize(origin, AccountJson.Default.String);
-        this.page = page;
-        this.browser = browser;
-        this.clipboard = clipboard;
-        this.showTunnels = showTunnels;
-        this.start = start;
-        native = page.GetControl<ContentControl>("Native");
-        page.DetachedFromVisualTree += (_, _) => navigation++;
+        if (closed.IsCancellationRequested || !reload.IsEnabled) return;
+        reload.IsEnabled = false;
+        if (current is null) content.Content = TrayEditor.Hint("Opening connection...");
+        else current.Root.IsEnabled = false;
+        tabs.Track(SubmitAsync(request));
     }
 
-    internal void Navigating()
+    private async Task SubmitAsync(DesktopRequest request)
     {
-        ClearForm();
-        browser.IsVisible = true;
-    }
-
-    private void ClearForm()
-    {
-        navigation++;
-        native.IsVisible = false;
-        native.Content = null;
-    }
-
-    internal void Terminated()
-    {
-        var host = page.GetControl<ContentControl>("Page");
-        if (host.Content != browser) return;
-        ClearForm();
-        pending = null;
-        page.GetControl<Button>("Back").IsEnabled = false;
-        page.GetControl<Button>("Connect").IsEnabled = false;
-        page.GetControl<TextBlock>("Origin").Text = "The viewer stopped. Close this tab and reconnect.";
-        host.Content = null;
-    }
-
-    internal async Task ShowAsync()
-    {
-        var current = navigation;
-        if (!IsAccount(browser.Source)) return;
-        try { await ReadDocumentAsync(current); }
-        catch (Exception ex) when (IsNavigationError(ex))
-        {
-            if (current == navigation) page.GetControl<TextBlock>("Origin").Text = "Could not load the connection controls. Reopen the connection.";
-        }
-    }
-
-    private static bool IsNavigationError(Exception ex) =>
-        ex is JsonException or InvalidOperationException or InvalidDataException or System.Runtime.InteropServices.COMException;
-
-    private bool IsAccount(Uri? source) => source is { AbsolutePath: "/connect" or "/keys" } &&
-        source.GetLeftPart(UriPartial.Authority) == origin;
-
-    private async Task ReadDocumentAsync(int current)
-    {
-        var raw = await browser.InvokeScript($$"""
-            location.origin === {{encodedOrigin}} && (window.portal?.attach()
-                ?? { ticket: JSON.parse(document.body.dataset.ticket || 'null') })
-            """);
-        if (current != navigation || string.IsNullOrEmpty(raw)) return;
-        var document = JsonSerializer.Deserialize(raw, AccountJson.Default.AccountDocument);
-        if (document is not null) Apply(document, current);
-    }
-
-    private void Apply(AccountDocument document, int current)
-    {
-        if (document.Page is { } model && document.Id != Guid.Empty) ShowForm(model, document.Id, current);
-        else if (document.Ticket is { } ticket) Start(ticket);
-    }
-
-    private void Start(DesktopTicket ticket)
-    {
-        if (pending is not { } choice || browser.Source?.AbsolutePath != "/connect") return;
-        pending = null;
-        var label = $"{choice.Page.Name}:{choice.Page.Port}";
-        if (choice.Request.Protocol == "ssh") start($"{choice.Request.Value}@{label}", null, ticket);
-        else start(label, PreviewSite.Create(choice.Request, choice.Page.Port), ticket);
-    }
-
-    private void ShowForm(PortalPage model, Guid id, int current)
-    {
-        pending = null;
-        var form = new Portal(model);
-        form.Requested += Submit;
-        form.ShowAccount(model);
-        form.Root.GetControl<Button>("Tunnels").Content = "Tunnels";
-        form.Root.GetControl<Button>("Logout").Content = "Sign out of viewer";
-        // WebView2 can report a failed navigation for a fully rendered 4xx form response.
-        page.GetControl<TextBlock>("Origin").Text = origin;
-        browser.IsVisible = false;
-        native.Content = form.Root;
-        native.IsVisible = true;
-
-        async void Submit(PortalRequest request)
-        {
-            if (current != navigation) return;
-            if (request.Action == "home")
-            {
-                showTunnels();
-                return;
-            }
-            if (request.Action == "copy")
-            {
-                await CopyAsync(form, model.Keys[request.Index]);
-                return;
-            }
-            await SubmitAsync(form, model, request, id, current);
-        }
-    }
-
-    private async Task SubmitAsync(Portal form, PortalPage model, PortalRequest request, Guid id, int current)
-    {
-        if (request.Action == "connect") pending = (model, request);
-        form.Root.IsEnabled = false;
-        if (await PostAsync(id, request) || current != navigation) return;
-        pending = null;
-        form.Fail("The form has expired. Reopen the connection.");
-        form.Root.IsEnabled = true;
-    }
-
-    private async Task<bool> PostAsync(Guid id, PortalRequest request)
-    {
-        var json = JsonSerializer.Serialize(request, PortalJson.Default.PortalRequest);
         try
         {
-            var result = await browser.InvokeScript($"location.origin === {encodedOrigin} && window.portal?.submit('{id}', {json})");
-            return result == "true";
+            if (request is { Action: DesktopAction.Connect, Protocol: "http" or "https" }) PreviewBrowser.RequireRuntime();
+            Present(request, await send(request, closed));
         }
-        catch (Exception ex) when (IsNavigationError(ex)) { return false; }
+        catch (Exception ex) when (Unavailable(ex)) { Fail(ex); }
+        finally
+        {
+            reload.IsEnabled = true;
+            if (current is not null) current.Root.IsEnabled = true;
+        }
+    }
+
+    private void Present(DesktopRequest request, DesktopReply reply)
+    {
+        if (closed.IsCancellationRequested) return;
+        if (reply.Document is { } document) Show(document);
+        else if (reply.Ticket is { } ticket) Start(request, ticket);
+        else throw new InvalidDataException("Unexpected viewer response.");
+    }
+
+    private static bool Unavailable(Exception error) => error is InvalidOperationException or InvalidDataException or IOException or
+        UnauthorizedAccessException or Win32Exception or OperationCanceledException or JsonException or COMException or
+        NotSupportedException or NotImplementedException;
+
+    private void Fail(Exception error)
+    {
+        if (closed.IsCancellationRequested) return;
+        var message = error is InvalidOperationException ? AppLog.Detail(error) :
+            $"Could not contact the viewer. Open the connection again. ({AppLog.ErrorCode(error)})";
+        if (current is not null) current.Fail(message);
+        else content.Content = TrayEditor.Hint(message);
+    }
+
+    private void Start(DesktopRequest request, DesktopTicket ticket)
+    {
+        var title = $"{address.Name}:{address.Port}";
+        if (request.Protocol == "ssh") start($"{request.Value}@{title}", null, ticket);
+        else start(title, PreviewSite.Create(request), ticket);
+        current = null;
+    }
+
+    private void Show(PortalDocument document)
+    {
+        var form = new Portal(document.Screen);
+        form.ShowAccount(document.Screen);
+        form.Root.GetControl<Button>("Tunnels").Content = "Tunnels";
+        form.Root.GetControl<Button>("Logout").IsVisible = false;
+        form.Requested += action =>
+        {
+            if (form == current && form.Root.IsEnabled) Handle(form, document, action);
+        };
+        current = form;
+        content.Content = form.Root;
+    }
+
+    private void Handle(Portal form, PortalDocument document, PortalRequest action)
+    {
+        switch (action.Action)
+        {
+            case "home": tabs.ShowTunnels(); break;
+            case "keys":
+                protocol = "ssh";
+                Submit(new(DesktopAction.Keys));
+                break;
+            case "copy": tabs.Track(CopyAsync(form, document.Screen.Keys[action.Index])); break;
+            default: Submit(DesktopRequest.Select(document, action)); break;
+        }
     }
 
     private async Task CopyAsync(Portal form, PortalKey key)
@@ -186,10 +125,3 @@ internal sealed class TrayAccount
         }
     }
 }
-
-internal sealed record AccountDocument(Guid Id = default, PortalPage? Page = null, DesktopTicket? Ticket = null);
-
-[JsonSourceGenerationOptions(JsonSerializerDefaults.Web, RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
-[JsonSerializable(typeof(string))]
-[JsonSerializable(typeof(AccountDocument))]
-internal sealed partial class AccountJson : JsonSerializerContext;

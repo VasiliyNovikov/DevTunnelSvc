@@ -210,7 +210,7 @@ In either viewer, use **-** and **+** to zoom out or in. Click the percentage to
 
 **SSH terminal:** open **SSH keys**, give the key a name and generate an RSA-3072 key or link an operator-provisioned key. Add the displayed public key to the target user's `authorized_keys`. **My tunnels** or the browser's Back button returns to the dashboard without reloading the app. Select the SSH port, username and key. On first connection verify the server's SHA-256 fingerprint with the administrator. For `host-app` or `host-ssh`, use the SSH username `app` and verify the fingerprint shown by `devtunnelsvc status`. Changed host keys are rejected; after independent verification you can forget a pin under **SSH keys**. The [Ghostty](https://github.com/coder/ghostty-web) terminal and [C# WebAssembly SSH client](DevTunnelSvc/BrowserSsh) run in the browser. Your login key uses RSA SHA-2, not SHA-1.
 
-**Trust:** GitHub is the only dashboard sign-in. There is no vault password or extra login prompt. Anyone with a signed-in browser can manage and use that account's keys. Key Vault generates and signs without returning a private key, but the relay's managed identity can request signatures. Trust the operator and anyone who can deploy to the app. Use dedicated keys and a restricted GitHub allowlist. Revoking a key in the dashboard closes its terminals and unlinks it; it doesn't delete the vault object or remove the public key on SSH servers. Sign out on shared devices.
+**Trust:** GitHub is the only dashboard sign-in. There is no vault password or extra login prompt. A signed-in browser or an authenticated relay client can manage and use that account's keys. Key Vault generates and signs without returning a private key, but the relay's managed identity can request signatures. Trust the operator and anyone who can deploy to the app. Use dedicated keys and a restricted GitHub allowlist. Revoking a key closes its terminals and unlinks it; it doesn't delete the vault object or remove the public key on SSH servers. Sign out on shared devices.
 
 Dashboard sign-out, session expiry, service restart and port withdrawal close browser connections. **Reconnect** requests a fresh connection. The CLI bearer and API remain separate from the dashboard login.
 
@@ -331,6 +331,8 @@ Under `/api/v1`, `PUT /tunnels/{name}` ensures the allocation exists. A WebSocke
 
 Clients subscribe at `/tunnels/{name}/ports/{port}/listen` and open a separate `/connect` WebSocket under the same port for each TCP connection. The host receives a notice with the port and a single-use stream ID and opens `/streams/{id}` within 15 seconds.
 
+For native viewers the service sends one [desktop request](DevTunnelSvc/RelayProtocol/DesktopViewer.cs) per authenticated WebSocket at `/api/v1/viewer`. Setup and SSH key operations return form data. **Connect** returns a one-use ticket for the desktop's `/view-socket/{id}` connection. The service keeps the authorization socket open for that tab and renews its relay session. Each account can have up to 64 setup and authorization sockets combined, including up to 16 viewer grants. Neither the GitHub grant nor the relay bearer is passed to the viewer.
+
 Each binary WebSocket message can carry up to 16 KiB in total, even when split across frames. An empty message signals a TCP half-close; an empty final fragment after data does not. Limits per account are 64 names, 32 sessions, 64 listener subscriptions and 64 concurrent TCP streams, with up to 32 published ports per tunnel.
 
 ## Saved sign-in
@@ -366,15 +368,15 @@ For `unhost` and `disconnect`, omit the local port. The `host:` or `connect:` pr
 - Use **+** beside the published ports to host a **Port**, a fixed **App** or an **SSH** server. The local port defaults to the tunnel port. For an app, enter a full executable path or a name on `PATH`. Its working folder defaults to the executable's folder. [App](#forward-an-interactive-cli-app-over-ssh) and [SSH](#host-an-ssh-server-for-remote-commands) require the per-user service. Check `authorized_keys` first: SSH grants full shell and file access. Verify the fingerprint with `devtunnelsvc status`.
 - **Tunnels** shows who is hosting each tunnel: **This PC**, **Remote** or **Offline**. Click the port number, keep or change the **Local listen port** and choose **Connect**. Already mapped ports are disabled.
 - Choose the **open viewer icon** beside a live port for an SSH terminal or web preview, even if a listener already exists. Each click opens the selected relay's [connection form](#connect-from-the-dashboard) in a new tab, not a new local mapping. The operator must enable the viewer.
-- Check the displayed origin and sign in separately. Each relay has its own WebView2 sign-in profile for your Windows account. The dashboard sign-in lasts up to seven days across restarts, independent of CLI `logout`. Choose **Sign out of viewer** on the connection or key screen to end it. **Tunnels** selects the native tab without closing the form. **Open connection** (link) returns to the selected port after setting up an SSH key.
+- Setup, **Manage SSH keys** and **Reconnect** use the selected server's existing sign-in. There is no second GitHub login. **Tunnels** selects the native tab without closing the form. **Open connection** returns to the selected port after setting up an SSH key. If the server or account changes, refresh the list and open a new tab. Signing out disconnects desktop viewers, not the separate browser dashboard.
 - **Web preview** renders the application directly in a private WebView2 session, not in Gecko. Only the selected hostname and port are available through the tunnel. WebView2 checks HTTPS certificates. If your WebView2 configuration prevents the isolated route, the preview stops rather than opening a local site.
-- **Manage SSH keys** uses the same relay account and Key Vault keys as the browser, not your Windows SSH files. Once connected, the Windows SSH tab releases WebView2 and uses native [libghostty-vt](https://github.com/ghostty-org/ghostty) and Avalonia. The browser uses Ghostty WASM with the same C# SSH client, terminal renderer and toolbar.
+- **SSH terminal** uses native [libghostty-vt](https://github.com/ghostty-org/ghostty) and Avalonia. It shares the account's Key Vault keys and trusted host fingerprints with the dashboard, not your Windows SSH files. The browser uses Ghostty WASM with the same C# SSH client, terminal renderer and toolbar.
 - The setup row disappears when a session starts. **Full screen** on the viewer toolbar hides the tabs. Press **Esc** or use the same button to restore them. Outside full screen, **Esc** still goes to the terminal or web app.
 - The **×** on a local row disconnects and forgets just that mapping, even if the relay list is unavailable. The **×** on a viewer tab ends only that session. With viewer tabs open, closing **Manage** hides it to the tray without disconnecting them. Double-click the tray icon to return. **Exit** closes all viewer tabs.
 
 **About** shows the version. **Exit** stops the default sign-in service; in [Windows Service mode](#optional-windows-service), it closes only the tray.
 
-**Try Windows without a service.** From a checkout with the .NET 11 SDK, run `dotnet eng\demo.cs`. It opens the native Avalonia Manage window and adds a separate **DevTunnelSvc Demo** notification-area icon (look in the overflow if hidden). Try `8080` on `demo/atlas-web` with local port `5000`, disconnect either row, or host another port with **+**. You can also add a sample server such as `https://relay.example.net` and create a tunnel. **Exit** removes only the demo icon. All server and tunnel data stays in memory; only window layout is saved in `demo-layout` beside the standalone demo. No real sign-in, app launches, listeners, tunnels, downloads or service restarts occur.
+**Try Windows without a service.** From a checkout with the .NET 11 SDK, run `dotnet eng\demo.cs`. It opens the native Avalonia Manage window and adds a separate **DevTunnelSvc Demo** notification-area icon (look in the overflow if hidden). Try `8080` on `demo/atlas-web` with local port `5000`, disconnect either row, or host another port with **+**. You can also add a sample server such as `https://relay.example.net` and create a tunnel. **Exit** removes only the demo icon. All server and tunnel data stays in memory; only window layout is saved in `demo-layout` beside the standalone demo. No real sign-in, shell, tunnel or service restart occurs. Only the simulated web preview opens a private loopback proxy.
 
 Use `--scenario signed-out`, `offline`, `current`, or `update-error` to explore those states. `dotnet eng\demo.cs --capture manage.png` saves the sample window and tray menu (`manage.tray.png`) without capturing the desktop. The standalone demo is written under `artifacts\avalonia-demo\<rid>\standalone`.
 
@@ -391,7 +393,7 @@ Under **SSH keys**, try generating or linking a sample key, copying its public t
 
 ### Updates
 
-On upgrade, the first registered WebSocket relay becomes the default. Existing relay sign-ins and mappings keep their original aliases. The service silently removes saved Microsoft Dev Tunnels and OpenSSH relay mappings at startup. SSH applications and browser terminals still work through the WebSocket relay.
+On upgrade, the first registered WebSocket relay becomes the default. Existing relay sign-ins and mappings keep their original aliases. Windows removes the obsolete embedded viewer profile without clearing your service sign-ins or your regular browser's cookies. If an older client still has it open, close that client and run `devtunnelsvc install --refresh`. The service silently removes saved Microsoft Dev Tunnels and OpenSSH relay mappings at startup. SSH applications and browser terminals still work through the WebSocket relay.
 
 Updates install only newer stable releases and verify the download's SHA-256 digest. If already current, no mode stops, starts, or reinstalls anything.
 
@@ -436,7 +438,7 @@ Report the version and sign-in state from devtunnelsvc --version and devtunnelsv
 
 ### Manual download
 
-Choose a [release asset](https://github.com/VasiliyNovikov/DevTunnelSvc/releases). These self-contained, single-file ReadyToRun binaries include .NET. Windows bundles Avalonia and extracts the full runtime to a per-user cache on first launch. Only the optional Windows **View** action requires the Microsoft Edge WebView2 runtime. Linux does not include the UI.
+Choose a [release asset](https://github.com/VasiliyNovikov/DevTunnelSvc/releases). These self-contained, single-file ReadyToRun binaries include .NET. Windows bundles Avalonia and extracts the full runtime to a per-user cache on first launch. Only the Windows **Web preview** component requires the Microsoft Edge WebView2 runtime. Linux does not include the UI.
 
 | OS | x64 | Arm64 |
 | --- | --- | --- |

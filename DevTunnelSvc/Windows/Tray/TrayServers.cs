@@ -22,7 +22,7 @@ internal static class TrayServers
 
     internal static TrayEditor SignOut() => new("Sign out of all servers?", "Sign out", () => new("logout"),
         TrayEditor.Hint("This stops all local hosts and connections and removes saved mappings, sign-ins and elevated approvals for every relay on this PC."),
-        TrayEditor.Hint("Server registrations, tunnels on the relay and separate viewer sign-ins are kept."));
+        TrayEditor.Hint("Desktop viewers disconnect. Server registrations, tunnels on the relay and browser dashboard sign-ins are kept."));
 
     internal static void Show(StackPanel registered, LocalStatus local, IReadOnlyDictionary<string, string> accounts, Func<Request, Task> submit)
     {
@@ -81,7 +81,7 @@ internal static class TrayServers
     private static Flyout ConfirmRemoval(LocalServerStatus server, Func<Request, Task> submit)
     {
         var button = new Button { Content = "Remove server", HorizontalAlignment = HorizontalAlignment.Right };
-        var question = TrayEditor.Hint($"Remove {server.Name} and forget its sign-in on this PC? Tunnels on the relay will not be deleted.");
+        var question = TrayEditor.Hint($"Remove {server.Name} and forget its sign-in on this PC? Its desktop viewers will disconnect. Tunnels on the relay will not be deleted.");
         var flyout = new Flyout { Content = new StackPanel { MaxWidth = 290, Spacing = 12, Children = { question, button } } };
         button.Click += async (_, _) =>
         {

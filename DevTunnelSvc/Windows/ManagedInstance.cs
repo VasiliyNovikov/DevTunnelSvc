@@ -10,12 +10,10 @@ namespace DevTunnelSvc.Platform;
 
 internal sealed record ManagedPipe(string PipeName, SecurityIdentifier ServerSid, SecurityIdentifier OwnerSid, int? Session = null) : ControlPipe(PipeName)
 {
-    internal override NamedPipeServerStream Listen() => Listen(successor: false);
-
     internal override Task AcceptAsync(NamedPipeServerStream listener, CancellationToken ct) =>
         ApprovalPipes.AcceptAsync(listener, ct);
 
-    internal NamedPipeServerStream Listen(bool successor)
+    internal override NamedPipeServerStream Listen(int capacity = 1, bool successor = false)
     {
         var acl = new PipeSecurity();
         acl.SetOwner(ServerSid);
@@ -23,7 +21,7 @@ internal sealed record ManagedPipe(string PipeName, SecurityIdentifier ServerSid
         acl.AddAccessRule(new(ServerSid, PipeAccessRights.FullControl, AccessControlType.Allow));
         if (OwnerSid != ServerSid) acl.AddAccessRule(new(OwnerSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
         var options = successor ? PipeOptions.Asynchronous : PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance;
-        return NamedPipeServerStreamAcl.Create(Name, PipeDirection.InOut, Session.HasValue ? 2 : 1, PipeTransmissionMode.Byte, options, 0, 0, acl);
+        return NamedPipeServerStreamAcl.Create(Name, PipeDirection.InOut, Session.HasValue ? 2 : capacity, PipeTransmissionMode.Byte, options, 0, 0, acl);
     }
 
     internal override NamedPipeClientStream Open() => new(".", Name, PipeAccessRights.ReadWrite, PipeOptions.Asynchronous,

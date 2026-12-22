@@ -9,7 +9,7 @@ namespace DevTunnelSvc.RelayClient;
 
 internal delegate Task PreviewHost(Func<Stream, CancellationToken, Task> forward, CancellationToken ct);
 
-// One dashboard grant per tab, one Wisp stream per browser connection. The
+// One service-authorized grant per tab, one Wisp stream per browser connection. The
 // destination comes from the connection form, never from a browser request.
 internal sealed class DesktopPreview(Uri site, CancellationToken ct) : IDisposable
 {

@@ -23,12 +23,17 @@ internal static class DesktopSsh
 
 internal static class DesktopSocket
 {
-    internal static async Task OpenAsync(ClientWebSocket socket, Uri origin, DesktopTicket ticket,
-        HttpMessageInvoker transport, CancellationToken ct)
+    internal static void Validate(Uri origin, DesktopTicket ticket)
     {
         if (origin.Scheme != Uri.UriSchemeHttps || origin.UserInfo.Length != 0 || ticket.Id == Guid.Empty ||
             ticket.Proof.Length != 64 || !ticket.Proof.All(Uri.IsHexDigit))
             throw new InvalidDataException("Invalid desktop viewer ticket.");
+    }
+
+    internal static async Task OpenAsync(ClientWebSocket socket, Uri origin, DesktopTicket ticket,
+        HttpMessageInvoker transport, CancellationToken ct)
+    {
+        Validate(origin, ticket);
         var relay = new UriBuilder(origin) { Scheme = "wss", Path = $"/view-socket/{ticket.Id}", Query = "", Fragment = "" };
         socket.Options.SetRequestHeader("Authorization", "Viewer " + ticket.Proof);
         socket.Options.KeepAliveInterval = socket.Options.KeepAliveTimeout = RelayApi.Heartbeat;

@@ -1,10 +1,18 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DevTunnelSvc.Service;
+using DevTunnelSvc.Tunnels;
 using DevTunnelSvc.Updates;
 
 namespace DevTunnelSvc.Platform;
 
 internal sealed record DesktopStatus(int ServicePid, bool Automatic, string? AvailableTag, bool SupportsCatalog = false);
+
+[JsonSourceGenerationOptions(RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
+[JsonSerializable(typeof(DesktopStatus))]
+[JsonSerializable(typeof(TunnelListing))]
+[JsonSerializable(typeof(TunnelSummary[]))]
+internal sealed partial class CatalogJson : JsonSerializerContext;
 
 // Slow read-only catalog queries have their own bounded, authenticated pipe. Mutations
 // still use the CLI control pipe and remain serialized by the service.
@@ -30,7 +38,7 @@ internal sealed class DesktopQueries(ControlPipe name) : ITrayReleases
     private async Task<DesktopStatus> ReadStatusAsync(CancellationToken ct)
     {
         var message = await Control.ExchangeAsync(new(State), name.Child("-desktop"), 1500, TimeSpan.FromSeconds(2), ct);
-        var current = JsonSerializer.Deserialize(message, StatusJson.Default.DesktopStatus);
+        var current = JsonSerializer.Deserialize(message, CatalogJson.Default.DesktopStatus);
         return current is { ServicePid: > 0 } ? current : throw new InvalidDataException("Invalid tray status.");
     }
 
@@ -47,9 +55,9 @@ internal sealed class DesktopQueries(ControlPipe name) : ITrayReleases
         // Manage can open by double-click before the tray menu has read the capabilities.
         var current = status ?? await ReadStatusAsync(ct);
         if (current.SupportsCatalog)
-            return JsonSerializer.Deserialize(await SendAsync(TunnelListing.Command, ct), StatusJson.Default.TunnelListing)
+            return JsonSerializer.Deserialize(await SendAsync(TunnelListing.Command, ct), CatalogJson.Default.TunnelListing)
                 ?? throw new InvalidDataException("Invalid tunnel catalog.");
-        return new(JsonSerializer.Deserialize(await SendAsync(List, ct), StatusJson.Default.TunnelSummaryArray)
+        return new(JsonSerializer.Deserialize(await SendAsync(List, ct), CatalogJson.Default.TunnelSummaryArray)
             ?? throw new InvalidDataException("Invalid tunnel list."));
     }
 
@@ -66,7 +74,7 @@ internal sealed class DesktopQueries(ControlPipe name) : ITrayReleases
         return request.Command switch
         {
             State => JsonSerializer.Serialize(new DesktopStatus(Environment.ProcessId, queries.AutoUpdateEnabled(), queries.Releases.AvailableTag, SupportsCatalog: true),
-                StatusJson.Default.DesktopStatus),
+                CatalogJson.Default.DesktopStatus),
             TunnelListing.Command or List => Catalog(request, await queries.ListTunnels(ct)),
             Check => await queries.Releases.CheckAsync(ct) ?? "",
             _ => throw new ArgumentException("Unknown desktop query.")
@@ -78,10 +86,10 @@ internal sealed class DesktopQueries(ControlPipe name) : ITrayReleases
         // Released readers have a 32 KiB frame budget and don't display counters.
         if (!request.TrafficCatalog)
             listing = new([.. listing.Tunnels.Select(row => row with { Bytes = null, PortTraffic = null })], listing.Error);
-        return request.Command == List ? LegacyList(listing) : JsonSerializer.Serialize(listing, StatusJson.Default.TunnelListing);
+        return request.Command == List ? LegacyList(listing) : JsonSerializer.Serialize(listing, CatalogJson.Default.TunnelListing);
     }
 
     // Older desktop clients expect an array; never send them the new catalog envelope.
     private static string LegacyList(TunnelListing listing) => listing.Error is { } error ? throw new InvalidOperationException(error) :
-        JsonSerializer.Serialize(listing.Tunnels.ToArray(), StatusJson.Default.TunnelSummaryArray);
+        JsonSerializer.Serialize(listing.Tunnels.ToArray(), CatalogJson.Default.TunnelSummaryArray);
 }

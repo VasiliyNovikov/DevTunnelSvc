@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace DevTunnelSvc.Protocol;
 
-// Data that can leave the authenticated document. Form tokens, key IDs and viewer grants stay there.
+// Only the display data can enter the browser's untrusted XAML frame.
 public sealed record PortalKey(string Label, string? PublicKey = null);
 public sealed record PortalHost(string Name, int Port, string Fingerprint)
 {
@@ -45,7 +45,7 @@ public sealed record PortalPage(string Page)
 
 public sealed record PortalRequest(string Action, string? Value = null, int Index = -1, string? Protocol = null);
 
-// Only the authenticated parent reads this envelope. It forwards Screen, never KeyIds, to the XAML frame.
+// Windows reads the envelope natively. In a browser only the parent sees KeyIds.
 public sealed record PortalDocument(PortalPage Screen, Guid[] KeyIds);
 public sealed record PortalLaunch(Guid Launch)
 {
@@ -74,5 +74,4 @@ public static class PortalFields
 [JsonSerializable(typeof(PortalRequest))]
 [JsonSerializable(typeof(PortalDocument))]
 [JsonSerializable(typeof(PortalLaunch))]
-[JsonSerializable(typeof(DesktopTicket))]
 public sealed partial class PortalJson : JsonSerializerContext;

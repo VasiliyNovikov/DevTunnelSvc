@@ -8,13 +8,14 @@ internal sealed class SessionCredential(CredentialFile file, Func<string, Cancel
     private readonly SemaphoreSlim changes = new(1, 1);
     private GitHubCredential? pendingRotation;
 
-    internal bool IsSignedIn
+    internal bool IsSignedIn => SignInId.HasValue;
+    internal Guid? SignInId
     {
         get
         {
             var value = Volatile.Read(ref pendingRotation) ?? file.Read();
             var now = clock.GetUtcNow();
-            return value is not null && (value.AccessValidAt(now) || value.CanRefreshAt(now));
+            return value is not null && (value.AccessValidAt(now) || value.CanRefreshAt(now)) ? value.SignInId : null;
         }
     }
 
@@ -29,7 +30,8 @@ internal sealed class SessionCredential(CredentialFile file, Func<string, Cancel
                 file.Delete();
                 return;
             }
-            file.Write(value);
+            // Only the service can assign a new sign-in identity, never the caller supplying the grant.
+            file.Write(value with { SignInId = Guid.NewGuid() });
             Volatile.Write(ref pendingRotation, null);
         }
         finally { changes.Release(); }
@@ -45,21 +47,27 @@ internal sealed class SessionCredential(CredentialFile file, Func<string, Cancel
             var now = clock.GetUtcNow();
             if (value.AccessValidAt(now.AddMinutes(1))) return value.AccessToken;
             if (value.CanRefreshAt(now))
-                return await RenewAsync(value.RefreshToken!, ct);
+                return await RenewAsync(value, ct);
             if (value.AccessValidAt(now)) return value.AccessToken;
             throw new SignInExpiredException();
         }
         finally { changes.Release(); }
     }
 
-    private async Task<string> RenewAsync(string refreshToken, CancellationToken ct)
+    private async Task<string> RenewAsync(GitHubCredential current, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        // Once sent, GitHub may consume the old refresh token. Let the bounded HTTP exchange and save
+        // finish even if the requesting tab closes, then honor cancellation before using the new pair.
         GitHubCredential rotated;
-        try { rotated = await renew(refreshToken, ct); }
+        try { rotated = await renew(current.RefreshToken!, CancellationToken.None); }
         catch (SignInExpiredException) { file.Delete(); throw; }
-        // GitHub invalidates the old pair on rotation. Retry a failed disk write, not the old grant.
+        rotated = rotated with { SignInId = current.SignInId };
+        // Retry a failed disk write, not the old grant.
         Volatile.Write(ref pendingRotation, rotated);
-        return CommitRotation(rotated).AccessToken;
+        var saved = CommitRotation(rotated);
+        ct.ThrowIfCancellationRequested();
+        return saved.AccessToken;
     }
 
     private GitHubCredential CommitRotation(GitHubCredential value)

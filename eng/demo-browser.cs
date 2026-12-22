@@ -5,12 +5,12 @@
 #:package Microsoft.Playwright
 #:include Repository.cs
 #:include BrowserFixture.cs
+#:include DemoKeys.cs
 #:project ../DevTunnelSvc/RelayProtocol/DevTunnelSvc.RelayProtocol.csproj
 #:include ../DevTunnelSvc/Relay/Pages/WebDocument.cs
 using System.Collections.Concurrent;
 using System.ComponentModel.DataAnnotations;
 using System.Diagnostics;
-using System.Security.Cryptography;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Relay.Pages;
 using Microsoft.AspNetCore.DataProtection;
@@ -39,8 +39,7 @@ if (!File.Exists(Path.Combine(vendor, "ui", "client.js")) ||
 }
 
 var output = options is ["--capture", var path] ? Path.GetFullPath(path, Repository.Root) : null;
-var host = new DemoHost(output is not null);
-await using var app = host.Build(root, gecko);
+await using var app = DemoHost.Build(root, gecko);
 await app.StartAsync();
 var origin = app.Urls.Single();
 Console.WriteLine($"DevTunnelSvc Demo: {origin}/ (loopback, synthetic data and simulated shell only)");
@@ -49,21 +48,16 @@ if (windows)
 {
     var demo = Path.Combine(Repository.Root, "eng", "demo.cs");
     string[] capture = output is null ? [] : ["--capture", Path.Combine(output, "windows.png")];
-    var result = await Process.RunAsync("dotnet", [demo, "--viewers", origin, .. capture]);
+    var result = await Process.RunAsync("dotnet", [demo, "--viewers", .. capture]);
     if (result.ExitCode != 0) return result.ExitCode;
-    if (output is not null && !host.Reused)
-        throw new InvalidOperationException("Reopening a Windows viewer discarded the dashboard login.");
 }
 else if (output is null) await app.WaitForShutdownAsync();
 await app.StopAsync();
 return 0;
 
-internal sealed class DemoHost(bool capture)
+internal static class DemoHost
 {
-    private readonly string marker = Guid.NewGuid().ToString("N");
-    internal bool Reused { get; private set; }
-
-    internal WebApplication Build(string root, string gecko)
+    internal static WebApplication Build(string root, string gecko)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { WebRootPath = root, ContentRootPath = Repository.Root });
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
@@ -77,19 +71,13 @@ internal sealed class DemoHost(bool capture)
         return app;
     }
 
-    private Task ServeAsync(HttpContext context, RequestDelegate next)
+    private static Task ServeAsync(HttpContext context, RequestDelegate next)
     {
         var request = context.Request;
         if (request.Host.Host != "127.0.0.1")
         {
             context.Response.StatusCode = 400;
             return Task.CompletedTask;
-        }
-        if (capture && request.Path == "/connect" && HttpMethods.IsGet(request.Method) && request.Query["desktop"] == "1")
-        {
-            const string name = "demo-viewer";
-            if (request.Cookies[name] == marker) Reused = true;
-            else context.Response.Cookies.Append(name, marker, new CookieOptions { HttpOnly = true, MaxAge = TimeSpan.FromMinutes(5) });
         }
         Policy(context);
         return next(context);
@@ -325,18 +313,11 @@ namespace DevTunnelSvc.Demo
             });
 
         [HttpGet("/connect")]
-        public IActionResult Connect(int port, string name, string? protocol)
-        {
-            if (SignedOut && Request.Query["desktop"] == "1")
-            {
-                Response.Cookies.Delete(SignedOutCookie);
-                return RedirectToAction(nameof(Connect), new { port, name, protocol });
-            }
-            return Account(new("connect") { Name = name, Port = port, Protocol = protocol, Terminal = true, Preview = true });
-        }
+        public IActionResult Connect(int port, string name, string? protocol) =>
+            Account(new("connect") { Name = name, Port = port, Protocol = protocol, Terminal = true, Preview = true });
 
         [HttpPost("/connect")]
-        public IActionResult Launch(int port, string name, string protocol, string? address, string? username, Guid key, bool native)
+        public IActionResult Launch(int port, string name, string protocol, string? address, string? username, Guid key)
         {
             if (SignedOut) return Unauthorized();
             if (protocol == "ssh" && (string.IsNullOrWhiteSpace(username) || !keys.Contains(key)))
@@ -344,7 +325,6 @@ namespace DevTunnelSvc.Demo
             if (protocol != "ssh" && Uri.CheckHostName(address) == UriHostNameType.Unknown)
                 ModelState.AddModelError("", "Enter a hostname without a URL or port.");
             if (!ModelState.IsValid) return Connect(port, name, protocol);
-            if (native) return WebDocument.Native(new(Guid.NewGuid(), "demo-only"));
             return new JsonResult(new { launch = Url.Action(nameof(Viewer), new { port, name, protocol, address }) });
         }
 
@@ -388,60 +368,4 @@ namespace DevTunnelSvc.Demo
         }
     }
 
-    internal sealed class DemoKeys
-    {
-        private readonly Lock gate = new();
-        private readonly Dictionary<Guid, PortalKey> keys = new() { [Guid.NewGuid()] = new("demo", $"{SampleKey()} demo") };
-        private readonly Dictionary<string, string> imports = new() { ["lab-key"] = SampleKey() };
-        private readonly List<PortalHost> hosts = [Host(22), Host(2222)];
-
-        // Match the size of a public key for wrapping and copying, but never produce a usable credential.
-        private static string SampleKey() => $"ssh-rsa DEMO-ONLY-{Convert.ToBase64String(RandomNumberGenerator.GetBytes(396))}";
-        private static PortalHost Host(int port) => new("lab-tools", port,
-            "SHA256:" + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('='));
-
-        internal PortalDocument Read(PortalPage page)
-        {
-            lock (gate)
-            {
-                var manage = page.Page == "keys";
-                var list = keys.OrderBy(pair => pair.Value.Label, StringComparer.Ordinal).ToArray();
-                return new(page with
-                {
-                    Keys = [.. list.Select(pair => manage ? pair.Value : new PortalKey(pair.Value.Label))],
-                    Imports = manage ? [.. imports.Keys] : [],
-                    Hosts = manage ? [.. hosts] : []
-                }, [.. list.Select(pair => pair.Key)]);
-            }
-        }
-
-        internal bool Contains(Guid id)
-        {
-            lock (gate) return keys.ContainsKey(id);
-        }
-
-        internal bool Add(string? label, string? import)
-        {
-            lock (gate)
-            {
-                if (label is null || PortalFields.NameError(label) is not null || keys.Count >= 16 ||
-                    keys.Values.Any(key => key.Label == label)) return false;
-                string? material;
-                if (string.IsNullOrEmpty(import)) material = SampleKey();
-                else if (!imports.Remove(import, out material)) return false;
-                keys.Add(Guid.NewGuid(), new(label, $"{material} {label}"));
-                return true;
-            }
-        }
-
-        internal bool Revoke(Guid id)
-        {
-            lock (gate) return keys.Remove(id);
-        }
-
-        internal bool Forget(string? name, int port)
-        {
-            lock (gate) return hosts.RemoveAll(host => host.Name == name && host.Port == port) != 0;
-        }
-    }
 }

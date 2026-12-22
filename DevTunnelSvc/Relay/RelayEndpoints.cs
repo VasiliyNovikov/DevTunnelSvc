@@ -47,6 +47,7 @@ internal static class RelayEndpoints
         sockets.MapGet("/tunnels/{name}/host", relay.HostAsync);
         sockets.MapGet("/tunnels/{name}/ports/{port:int}/listen", relay.WatchAsync);
         sockets.MapGet("/tunnels/{name}/ports/{port:int}/connect", relay.ConnectAsync);
+        sockets.MapGet(DesktopWire.Path, DesktopViewer.OpenAsync);
         sockets.MapGet("/streams/{stream:guid}", relay.AcceptAsync);
     }
 }

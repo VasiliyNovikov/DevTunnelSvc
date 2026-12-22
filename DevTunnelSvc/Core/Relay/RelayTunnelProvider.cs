@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
+using DevTunnelSvc.Auth;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Tunnels;
 
@@ -11,6 +12,14 @@ internal sealed class RelayTunnelProvider(RelayTransport relay) : IAsyncDisposab
     private readonly ConcurrentDictionary<TunnelKey, HostedTunnel> hosts = new();
     internal RelayServer Server => relay.Server;
     internal RelayLogin Login => relay.Login;
+    internal RelayViewers Viewers { get; } = new(relay);
+
+    internal async Task ReplaceLoginAsync(GitHubCredential? signIn, CancellationToken ct)
+    {
+        await Viewers.CancelSetupAsync();
+        await Login.ReplaceAsync(signIn, ct);
+        await Viewers.CloseAsync();
+    }
 
     public async Task<string> CreateAsync(string? name, CancellationToken cancellation)
     {
@@ -49,6 +58,7 @@ internal sealed class RelayTunnelProvider(RelayTransport relay) : IAsyncDisposab
 
     public async ValueTask DisposeAsync()
     {
+        await Viewers.CloseAsync();
         foreach (var host in hosts.Values) await host.DisposeAsync();
         Login.Dispose();
     }

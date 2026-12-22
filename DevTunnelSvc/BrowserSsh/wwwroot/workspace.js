@@ -62,8 +62,7 @@ function bindClipboard(selection, replace) {
     for (const type of ['copy', 'cut', 'paste']) window.addEventListener(type, edit, true);
 }
 
-try {
-    const { run } = await import('./client.js');
+async function portal(run) {
     const initial = new Promise(resolve => { port.onmessage = event => resolve(event.data); });
     parent.postMessage('portal-ready', origin, [channel.port2]);
     const screen = await initial;
@@ -82,6 +81,15 @@ try {
         request(json) { port.postMessage({ ...JSON.parse(json), revision }); }
     });
     ready();
+}
+
+try {
+    const { run } = await import('./client.js');
+    if (self === top && location.hash === '#licenses') {
+        document.title = 'DevTunnelSvc Licenses';
+        await run('licenses', {});
+    } else await portal(run);
 } catch {
-    parent.postMessage('portal-failed', origin);
+    if (self === top) document.getElementById('app').textContent = 'Could not display licenses. See /viewer/notices.txt.';
+    else parent.postMessage('portal-failed', origin);
 }

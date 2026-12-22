@@ -13,6 +13,7 @@ using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using DevTunnelSvc.Demo;
 using DevTunnelSvc.Platform;
 using DevTunnelSvc.Protocol;
 using DevTunnelSvc.RelayClient;
@@ -263,6 +264,7 @@ internal static class DemoUpdate
 internal sealed class DemoViewer(string[] args)
 {
     private string? copied;
+    private readonly DemoKeys keys = new();
 
     private Task CopyAsync(string text)
     {
@@ -270,26 +272,45 @@ internal sealed class DemoViewer(string[] args)
         return Task.CompletedTask;
     }
 
-    internal Control Create(Uri link, TrayTabs tabs)
+    internal Control Create(ViewerAddress address, TrayTabs tabs)
     {
         if (args is ["--test"])
-        {
-            Require(link.AbsoluteUri == "https://demo.invalid/connect?name=atlas-web&port=8080&desktop=1",
+            Require(address is { Name: "atlas-web", Port: 8080, Server.Name: "demo", Origin.Host: "demo.invalid" },
                 "The viewer must use the selected relay and published port, not the listener.");
-            return new TextBlock { Name = "Simulated", Text = "Simulated connection" };
-        }
-        if (args is ["--viewers", var origin, ..])
-        {
-            var page = new Uri(new Uri(origin), link.PathAndQuery);
-            var session = args.Length == 6 ? args[3] : Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var profile = Path.Combine(AppContext.BaseDirectory, "demo-viewer", session);
-            var preview = new DemoPreview(initiallyOffline: args is ["--viewers", _, "webview2", ..]);
-            var clipboard = new ViewerClipboard(CopyAsync, () => Task.FromResult(copied), Name: "demo clipboard");
-            return new TrayViewer(page, profile, tabs, DemoShell.ConnectAsync, preview.ConnectAsync, clipboard).CreatePage(page);
-        }
-        return TrayEditor.Hint("Run dotnet eng\\demo-browser.cs --windows for interactive viewer samples.");
+        if (address.Origin.Host != "demo.invalid") return TrayEditor.Hint("Only the sample server offers demo viewers.");
+        var preview = new DemoPreview(initiallyOffline: args is ["--viewers", "webview2", ..]);
+        var clipboard = new ViewerClipboard(CopyAsync, () => Task.FromResult(copied), Name: "demo clipboard");
+        return new TrayViewer(address, tabs, SubmitAsync, DemoShell.ConnectAsync, preview.ConnectAsync, clipboard).CreatePage();
     }
 
+    private async Task<DesktopReply> SubmitAsync(DesktopRequest action, CancellationToken ct)
+    {
+        await Task.Yield();
+        ct.ThrowIfCancellationRequested();
+        if (action.Action == DesktopAction.Connect)
+        {
+            Require(action.Protocol != "ssh" || keys.Contains(action.Key), "The selected key was not sent.");
+            return new(Ticket: new(Guid.NewGuid(), "demo-only"));
+        }
+        var success = action.Action switch
+        {
+            DesktopAction.Add => keys.Add(action.Value, action.Import),
+            DesktopAction.Revoke => keys.Revoke(action.Key),
+            DesktopAction.Forget => keys.Forget(action.Name, action.Port),
+            DesktopAction.Keys or DesktopAction.Open => true,
+            _ => false
+        };
+        if (!success) throw new InvalidOperationException("Invalid demo key or host.");
+        var form = new PortalPage(action.Action == DesktopAction.Open ? "connect" : "keys")
+        {
+            Name = action.Name, Port = action.Port, Protocol = action.Protocol, Demo = true, User = "demo-user", Terminal = true, Preview = true
+        };
+        return new(Document: keys.Read(form));
+    }
+}
+
+internal static class DemoViewerTabs
+{
     internal static Button CloseButton(TabStrip tabs) => ((TabStripItem)tabs.SelectedItem!).GetControl<Button>("CloseTab");
 
     internal static async Task CheckHideAsync(TrayManageDialog view, TrayWindows windows, NotificationArea icon)
@@ -297,7 +318,10 @@ internal sealed class DemoViewer(string[] args)
         var app = view.Window;
         var tabs = app.GetControl<TabStrip>("Tabs");
         tabs.SelectedIndex = 2;
-        var viewer = app.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "Simulated");
+        var page = (UserControl)((TabStripItem)tabs.SelectedItem!).Tag!;
+        var viewer = await DemoViewerCapture.TestShellAsync(app, page);
+        await CheckLinkedTabAsync(tabs, viewer, "Licenses");
+        await CheckLinkedTabAsync(tabs, viewer, "Reconnect", "ssh");
         var detached = false;
         viewer.DetachedFromVisualTree += (_, _) => detached = true;
         app.Close();
@@ -348,17 +372,26 @@ internal sealed class DemoViewer(string[] args)
         Invoke(viewer.GetControl<Button>(action));
         await WaitFor(() => tabs.ItemCount == 4 && tabs.SelectedItem is TabStripItem tab &&
             AutomationProperties.GetName(tab) == title && !viewer.IsEffectivelyVisible, $"{title} did not open in another tab.");
-        if (protocol is not null)
-        {
-            var next = (UserControl)((TabStripItem)tabs.SelectedItem!).Tag!;
-            var browser = (NativeWebView)next.GetControl<ContentControl>("Page").Content!;
-            await WaitFor(() => browser.Source?.Query.Contains($"&protocol={protocol}", StringComparison.Ordinal) == true,
-                "Reconnect lost the selected protocol.");
-            if (protocol == "http" && DemoBrowserExit.Scenario == "account")
-                await DemoBrowserExit.CheckAccountAsync(browser, next);
-        }
+        var next = (Control)((TabStripItem)tabs.SelectedItem!).Tag!;
+        await CheckContentAsync(next, protocol);
+        Require(!next.GetVisualDescendants().OfType<NativeWebView>().Any(), $"{action} opened a browser.");
         Invoke(CloseButton(tabs));
         await WaitFor(() => tabs.ItemCount == 3 && viewer.IsEffectivelyVisible, $"Closing {title} did not return to the viewer.");
+    }
+
+    private static async Task CheckContentAsync(Control next, string? protocol)
+    {
+        if (protocol is null)
+        {
+            Require(next is ScrollViewer { Content: SelectableTextBlock text } &&
+                text.Text?.Contains("libghostty-vt", StringComparison.Ordinal) == true, "Missing native license notices.");
+        }
+        else
+        {
+            var expected = protocol == "ssh" ? "SSH terminal" : "Web browser (HTTP)";
+            await WaitFor(() => next.GetVisualDescendants().OfType<ComboBox>().Any(box => box.Name == "Protocol" && Equals(box.SelectedItem, expected)),
+                "Reconnect lost the selected protocol.");
+        }
     }
 }
 
@@ -544,7 +577,7 @@ internal sealed class DemoShell(IViewerTerminal terminal)
 
     internal static Task ConnectAsync(Uri origin, DesktopTicket ticket, IViewerTerminal terminal, CancellationToken ct)
     {
-        Require(origin.IsLoopback && ticket.Proof == "demo-only", "The simulator only accepts a demo connection.");
+        Require(origin.Host == "demo.invalid" && ticket.Proof == "demo-only", "The simulator only accepts a demo connection.");
         var shell = new DemoShell(terminal);
         terminal.Ready(shell.Read, (_, _) => { });
         shell.Write($"\u001b[1;96mDevTunnelSvc  /  Ghostty terminal\u001b[0m\r\n{Usage}\r\n\r\n{Prompt}status\r\n");
@@ -593,12 +626,12 @@ internal static class DemoUI
         else await menu.SelectAsync(TrayMenu.Command.Manage, ct);
         var view = windows.Manage ?? throw new InvalidOperationException("No Manage window.");
         view.Window.Title = "DevTunnelSvc Demo - synthetic tunnels";
-        if (args is [] or ["--scenario", _] or ["--viewers", _]) return;
+        if (args is [] or ["--scenario", _] or ["--viewers"]) return;
         if (args is [.., "--capture", var path])
         {
-            if (args is not ["--viewers", _, "terminal", ..])
+            if (args is not ["--viewers", "terminal", ..])
                 await DemoCapture.SaveManageAsync(view.Window, icon, path);
-            if (args is ["--viewers", _, var viewer, _, ..]) await new DemoManage(view, menu).CaptureViewerAsync(path, viewer);
+            if (args is ["--viewers", var viewer, ..]) await new DemoManage(view, menu).CaptureViewerAsync(path, viewer);
         }
         else
         {
@@ -611,7 +644,7 @@ internal static class DemoUI
             await manage.CheckMappingsAsync();
             await manage.CheckHostingAsync();
             await manage.CheckRemovalAsync();
-            await DemoViewer.CheckHideAsync(view, windows, icon);
+            await DemoViewerTabs.CheckHideAsync(view, windows, icon);
             await manage.CheckLogoutAsync();
             await Task.WhenAll(DemoTerminalInput.CheckAsync(), DemoViewerCapture.CheckValidationAsync(), DemoPreview.CheckStartupFailuresAsync());
             await CheckReopenAsync(view, menu, windows, icon);
@@ -814,7 +847,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
         var open = PortButton(DemoCatalog.Web, 8080, "View");
         Invoke(open);
         await WaitFor(() => Tabs.SelectedIndex == 2 && !Cloud.IsEffectivelyVisible, "The viewer did not open beside the local connection.");
-        var close = DemoViewer.CloseButton(Tabs);
+        var close = DemoViewerTabs.CloseButton(Tabs);
         CheckIcon(close, "Close demo/atlas-web:8080");
         Tabs.SelectedIndex = 0;
         Invoke(open);
@@ -854,7 +887,7 @@ internal sealed class DemoManage(TrayManageDialog view, TrayMenu menu)
         var page = (UserControl)((TabStripItem)Tabs.SelectedItem!).Tag!;
         var output = Path.ChangeExtension(path, viewer + ".png");
         var surface = await DemoViewerCapture.SaveViewerAsync(view.Window, page, output);
-        await DemoViewer.CheckSessionAsync(view.Window, Tabs, surface, output);
+        await DemoViewerTabs.CheckSessionAsync(view.Window, Tabs, surface, output);
     }
 
     internal async Task CheckHostingAsync()

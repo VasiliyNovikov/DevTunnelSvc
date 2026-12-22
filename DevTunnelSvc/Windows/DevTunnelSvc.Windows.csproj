@@ -33,7 +33,7 @@
     <DefineConstants>$(DefineConstants);WINDOWS_FIXTURE</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(WindowsFixture)' == 'Demo' or '$(WindowsFixture)' == 'DemoTest'">
-    <Compile Include="..\..\eng\Demo.Windows.cs;..\..\eng\DemoCapture.Windows.cs;..\..\eng\DemoOptions.cs" />
+    <Compile Include="..\..\eng\Demo.Windows.cs;..\..\eng\DemoCapture.Windows.cs;..\..\eng\DemoOptions.cs;..\..\eng\DemoKeys.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(WindowsFixture)' == 'UpdateSmoke'">
     <Compile Include="..\..\eng\update-smoke.cs" />

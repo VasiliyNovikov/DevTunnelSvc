@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Auth;
+using DevTunnelSvc.Protocol;
 using DevTunnelSvc.Tunnels;
 
 namespace DevTunnelSvc.Service;
@@ -39,6 +40,11 @@ internal abstract record AppSelection
     }
 }
 
+internal sealed record ViewerCommand(Guid SignInId, DesktopRequest Action)
+{
+    internal const string Name = "tray-viewer";
+}
+
 internal sealed record Request(string Command, string? Tunnel = null, int TunnelPort = 0, int LocalPort = 0,
     GitHubCredential? SignIn = null, int Version = Control.ProtocolVersion, int? ServicePid = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Server = null) : AppSelection
@@ -50,6 +56,12 @@ internal sealed record Request(string Command, string? Tunnel = null, int Tunnel
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RelayOrigin { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ViewerCommand? Viewer { get; init; }
+
+    internal static Request ForViewer(LocalServerStatus server, DesktopRequest action) =>
+        new(ViewerCommand.Name, Server: server.Name) { RelayOrigin = server.Origin, Viewer = new(server.SignInId, action) };
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TargetIp { get; init; }
@@ -94,9 +106,13 @@ internal static class Control
     internal const PipeOptions Options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
     internal const int MaxFrame = 32 * 1024;
 
-    // Only a desktop that opts into counters can read this larger reply. Allow for 32 relays
-    // with 64 tunnels and 32 port counters each, including JSON escaping inside Reply.Message.
-    internal static int ReplyLimit(Request request) => request.TrafficCatalog ? 4 * 1024 * 1024 : MaxFrame;
+    // Allow for escaping inside Reply.Message. Viewer forms can include 16 public keys and 128 host pins.
+    internal static int ReplyLimit(Request request) => request switch
+    {
+        { TrafficCatalog: true } => 4 * 1024 * 1024,
+        { Command: ViewerCommand.Name } => 6 * DesktopWire.MaxReply,
+        _ => MaxFrame
+    };
 
     public static Task<string> SendAsync(Request request, ControlPipe endpoint, CancellationToken cancellation) =>
         ExchangeAsync(request, endpoint, 1500, TimeSpan.FromSeconds(65), cancellation);

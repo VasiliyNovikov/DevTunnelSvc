@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Themes.Fluent2" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)..\Relay\wwwroot\viewer\notices.txt" LogicalName="viewer-notices.txt" />
     <Compile Include="$(MSBuildThisFileDirectory)*.cs" Link="Views\%(Filename)%(Extension)" />
     <AvaloniaXaml Include="$(MSBuildThisFileDirectory)*.axaml" Link="Views\%(Filename)%(Extension)" />
   </ItemGroup>

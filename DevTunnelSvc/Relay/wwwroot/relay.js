@@ -2,7 +2,6 @@ let page = JSON.parse(document.body.dataset.screen);
 let ids = document.body.dataset.keys.split(',');
 const startup = document.getElementById('startup');
 const failure = startup.textContent;
-const canAttach = !!window.chrome?.webview && ['connect', 'keys'].includes(page.page);
 let channel, timer, snapshot, refreshing, navigation, submitted = false;
 let revision = 0, displayed = location.href;
 
@@ -93,18 +92,18 @@ window.addEventListener('popstate', () => {
     if (channel && !submitted && document.body.dataset.ready) restoreHistory();
 });
 
-function account({ action, index, value, protocol }, native = false) {
-    const change = (url, fields) => native ? post(url, fields) : navigate(url, { fields });
+function account({ action, index, value, protocol }) {
+    const change = (url, fields) => navigate(url, { fields });
     if (action === 'home') return navigate('/');
     if (action === 'logout' && page.user) return change('/?handler=Logout', {});
-    if (action === 'keys' && page.terminal) return native ? location.assign('/keys') : navigate('/keys');
+    if (action === 'keys' && page.terminal) return navigate('/keys');
     if (page.page === 'connect') {
         if (action !== 'connect' || typeof value !== 'string') return;
         const route = { name: page.name, port: page.port, protocol };
         if (protocol === 'ssh' && page.terminal && Number.isInteger(index) && ids[index])
-            change('/connect', { ...route, username: value, key: ids[index], native });
+            change('/connect', { ...route, username: value, key: ids[index] });
         else if (page.preview && ['http', 'https'].includes(protocol))
-            change('/connect', { ...route, address: value, native });
+            change('/connect', { ...route, address: value });
         return;
     }
     if (page.page !== 'keys' || !Number.isInteger(index)) return;
@@ -260,30 +259,11 @@ function mount() {
     window.addEventListener('message', pair);
     frame.title = 'DevTunnelSvc';
     frame.sandbox = 'allow-scripts';
-    if (canAttach) frame.loading = 'lazy';
     frame.src = '/vendor/ui/workspace.html';
     document.getElementById('workspace').append(frame);
-    return unmount;
 }
 
-let unmount;
 if (typeof WebAssembly !== 'undefined') {
     startup.textContent = 'Loading DevTunnelSvc...';
-    unmount = mount();
-}
-if (canAttach) {
-    // WebView2 alone is not a native viewer. Only a host that takes over this document can request a ticket.
-    let id;
-    window.portal = {
-        attach() {
-            id ??= crypto.randomUUID();
-            unmount?.();
-            return { id, page };
-        },
-        submit(expected, request) {
-            if (!id || id !== expected) return false;
-            account(request, true);
-            return true;
-        }
-    };
+    mount();
 }

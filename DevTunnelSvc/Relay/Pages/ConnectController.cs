@@ -1,5 +1,4 @@
 using DevTunnelSvc.Protocol;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Mvc;
 
 namespace DevTunnelSvc.Relay.Pages;
@@ -12,7 +11,6 @@ public sealed class ConnectionInput
     public string? Address { get; set; } = "localhost";
     public string? Username { get; set; }
     public Guid Key { get; set; }
-    public bool Native { get; set; }
 
     internal ViewerTarget Validate()
     {
@@ -26,6 +24,23 @@ public sealed class ConnectionInput
         if (PortalFields.HostnameError(host) is { } invalid) throw new RelayError(400, invalid);
         return new(Protocol, host.ToLowerInvariant());
     }
+
+    internal PortalDocument Document(BrowserSites sites, BrowserProfile profile)
+    {
+        var keys = profile.Keys;
+        return new(new("connect")
+        {
+            Name = Name ?? "",
+            Port = Port,
+            Protocol = Protocol,
+            Address = Address ?? "",
+            Username = Username,
+            SelectedKey = Math.Max(0, Array.FindIndex(keys, key => key.Id == Key)),
+            Preview = sites.Preview is not null,
+            Terminal = sites.Terminal is not null,
+            Keys = [.. keys.Select(key => new PortalKey(key.Label))]
+        }, [.. keys.Select(key => key.Id)]);
+    }
 }
 
 public sealed class ConnectController : AccountController
@@ -33,11 +48,6 @@ public sealed class ConnectController : AccountController
     [HttpGet("/connect")]
     public IActionResult Connect(string name, int port, string? protocol)
     {
-        if (Request.Query["desktop"] == "1")
-        {
-            if (!Sites.Enabled) return NotFound("Browser access is not enabled on this relay.");
-            if (Account is null) return SignInViewer(name, port, protocol);
-        }
         var user = RequireOwner();
         HttpContext.RequestServices.GetRequiredService<TunnelRegistry>().Capture(user, name, port);
         return Form(user, new() { Name = name, Port = port, Protocol = protocol });
@@ -45,32 +55,8 @@ public sealed class ConnectController : AccountController
 
     private ContentResult Form(long user, ConnectionInput input, RelayError? error = null)
     {
-        var keys = Profiles.Read(user).Keys;
-        return Screen(new("connect")
-        {
-            Name = input.Name ?? "",
-            Port = input.Port,
-            Protocol = input.Protocol,
-            Address = input.Address ?? "",
-            Username = input.Username,
-            SelectedKey = Math.Max(0, Array.FindIndex(keys, key => key.Id == input.Key)),
-            Preview = Sites.Preview is not null,
-            Terminal = Sites.Terminal is not null,
-            Keys = [.. keys.Select(key => new PortalKey(key.Label))]
-        }, error, keys.Select(key => key.Id));
-    }
-
-    private ChallengeResult SignInViewer(string name, int port, string? protocol)
-    {
-        Sites.RequireDashboard(Request);
-        if (!RelayApi.IsName(name) || port is < 1 or > 65535) throw RelayError.Missing();
-        var path = FormattableString.Invariant($"/connect?name={name}&port={port}");
-        if (protocol is not null)
-        {
-            Sites.Site(protocol);
-            path += "&protocol=" + protocol;
-        }
-        return Challenge(new AuthenticationProperties { RedirectUri = path }, BrowserLogin.Provider);
+        var document = input.Document(Sites, Profiles.Read(user));
+        return Screen(document.Screen, error, document.KeyIds);
     }
 
     [HttpPost("/connect")]
@@ -81,12 +67,6 @@ public sealed class ConnectController : AccountController
         {
             var target = input.Validate();
             var access = HttpContext.RequestServices.GetRequiredService<BrowserAccess>();
-            if (input.Native)
-            {
-                var ticket = access.IssueDesktop(User, input.Name, input.Port, target);
-                Response.Headers.ContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-                return WebDocument.Native(ticket);
-            }
             var code = access.Issue(User, input.Name, input.Port, target);
             return WebDocument.WantsJson(HttpContext)
                 ? new JsonResult(new PortalLaunch(code), PortalJson.Default.Options)

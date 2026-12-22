@@ -99,7 +99,7 @@ internal static class ManagedServiceCommands
     {
         if (operation == "migrate")
         {
-            UpdateMigrations.Run(managed.State, Console.Error.WriteLine);
+            UpdateMigrations.Run(managed.State, Console.Error.WriteLine, MigrationTarget.ManagedService);
             return;
         }
         if (operation == "start") await WindowsServiceRegistration.ChangeAsyncCore(managed.Name, start: true, CancellationToken.None);

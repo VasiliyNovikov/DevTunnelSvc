@@ -664,9 +664,9 @@ public sealed partial class RelayTests
         await AssertDashboardSignedOutAsync(relay);
     }
 
-    private static async Task<HttpResponseMessage> AuthorizeBrowserAsync(LoopbackRelay relay, string loginPath = "/login")
+    private static async Task<HttpResponseMessage> AuthorizeBrowserAsync(LoopbackRelay relay)
     {
-        using var login = await relay.Http.GetAsync(loginPath, relay.Token);
+        using var login = await relay.Http.GetAsync("/login", relay.Token);
         var query = System.Web.HttpUtility.ParseQueryString(login.Headers.Location!.Query);
         Assert.AreEqual(RelayApi.ClientId, query["client_id"]);
         Assert.AreEqual("S256", query["code_challenge_method"]);
@@ -996,6 +996,166 @@ public sealed partial class ServiceTests
 
     private RelayServers OpenRelays(LoopbackRelay relay) =>
         new(stateDirectory.FullName, Cli.Credentials, relay.GitHub, relay.Transport, relay.Clock, events.Enqueue);
+
+    private Task WithViewerServiceAsync(Func<LoopbackRelay, RelayServers, TestPipe, LocalServerStatus, Task> exercise) =>
+        RelayTests.WithBrowserAsync(async (relay, _) =>
+    {
+        await using var registry = OpenRelays(relay);
+        await using var service = CreateService(registry);
+        registry.Add("other", relay.Origin.AbsoluteUri);
+        registry.Add("lab", relay.Origin.AbsoluteUri);
+        using var pipe = new TestPipe(30);
+        using var errors = new StringWriter();
+        var server = pipe.ServeAsync(service, errors, events.Enqueue);
+        try
+        {
+            await pipe.SendAsync(Login("fixture") with { RelayOrigin = relay.Origin.AbsoluteUri });
+            var status = LocalStatus.Parse(await pipe.SendAsync(new(LocalStatus.Command)));
+            await exercise(relay, registry, pipe, status.Servers.Single(s => s.Name == "lab"));
+            Assert.AreEqual("", errors.ToString());
+        }
+        finally { await pipe.StopAsync(server); }
+    });
+
+    [TestMethod]
+    public Task NativeViewerUsesTheSelectedServiceSignInAndRejectsStaleTabs() =>
+        WithViewerServiceAsync(async (relay, registry, pipe, lab) =>
+        {
+            var source = await relay.MachineAsync();
+            await using var hosting = await source.OpenAsync(Mapping.Create(true, "lab/web", 8443, relay.Ports.Reserve()), pipe.Token);
+            var open = Request.ForViewer(lab, new(DesktopAction.Open, "web", 8443));
+            async Task<PortalDocument> SetupAsync() =>
+                JsonSerializer.Deserialize(await pipe.SendAsync(open), DesktopJson.Default.DesktopReply)!.Document!;
+            var setup = await SetupAsync();
+            Assert.AreEqual("test-user", setup.Screen.User);
+            Assert.AreEqual("https", setup.Screen.SelectedProtocol);
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => pipe.SendAsync(open with { Server = "other" }));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => pipe.SendAsync(open with { RelayOrigin = "https://changed.invalid/" }));
+            var action = DesktopRequest.Select(setup, new("connect", "site.invalid", Protocol: "https"));
+            Assert.AreEqual(Guid.Empty, action.Key);
+            var result = await pipe.SendAsync(Request.ForViewer(lab, action));
+            var ticket = JsonSerializer.Deserialize(result, DesktopJson.Default.DesktopReply)!.Ticket!;
+            var bearer = await registry.Get("lab").Login.TokenAsync(pipe.Token);
+            Assert.DoesNotContain(bearer, result);
+            Assert.IsEmpty(relay.Profiles.Read(42).Logins);
+            Assert.IsEmpty(mappings.Read());
+            using var preview = new ClientWebSocket();
+            await DesktopSocket.OpenAsync(preview, relay.Origin, ticket, relay.Transport, pipe.Token);
+            var first = new byte[64];
+            await RelayWire.ReadMessageAsync(preview, first, WebSocketMessageType.Binary, pipe.Token);
+            Assert.AreEqual(Wisp.Continue, first[0]);
+            relay.Clock.Advance(TimeSpan.FromMinutes(12));
+            await relay.UntilAsync(() => relay.Sessions.Find(bearer) is null);
+            Assert.AreEqual(setup.Screen.User, (await SetupAsync()).Screen.User);
+            await pipe.SendAsync(new("logout"));
+            await Assert.ThrowsAsync<WebSocketException>(() => RelayWire.WatchAsync(preview, pipe.Token));
+            await pipe.SendAsync(Login("other") with { RelayOrigin = lab.Origin });
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => pipe.SendAsync(Request.ForViewer(lab, new(DesktopAction.Add, Value: "stale"))));
+            Assert.IsEmpty(relay.Profiles.Read(73).Keys);
+            Assert.IsFalse(events.Any(line => line.Contains(ticket.Proof, StringComparison.Ordinal) || line.Contains("site.invalid", StringComparison.Ordinal)));
+        });
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task NativeViewerReconnectSurvivesServiceRestartButNotAccountReplacement(bool releasedGrant)
+    {
+        using var vault = new RelayTests.TestVault();
+        await using var relay = await LoopbackRelay.StartAsync(vault: vault);
+        var ct = relay.Token;
+        var host = await relay.MachineAsync();
+        await using var route = await host.OpenAsync(Mapping.Create(true, "lab/web", 22, relay.Ports.Reserve()), ct);
+        LocalServerStatus selected;
+        await using (var registered = OpenRelays(relay))
+        await using (var service = CreateService(registered))
+        {
+            registered.Add("lab", relay.Origin.AbsoluteUri);
+            if (releasedGrant)
+            {
+                var file = registered.Get("lab").Server.Credentials(stateDirectory.FullName, Cli.Credentials);
+                Assert.IsNull(file.Read());
+                var released = """{"access_token":"fixture","expires_at":null,"refresh_token":null,"refresh_expires_at":null}"""u8.ToArray();
+                StateFile.WriteAtomically(file.FilePath, Cli.Credentials.Protect(released));
+            }
+            else
+            {
+                var expiring = new GitHubCredential("fixture", relay.Clock.GetUtcNow().AddSeconds(30), "renew-me");
+                await service.ExecuteAsync(new("relay-login", SignIn: expiring, Server: "lab") { RelayOrigin = relay.Origin.AbsoluteUri }, ct);
+            }
+            selected = LocalStatus.Parse(await service.ExecuteAsync(new(LocalStatus.Command), ct)).Servers.Single();
+            Assert.AreNotEqual(Guid.Empty, selected.SignInId);
+            await service.ExecuteAsync(new("shutdown"), ct);
+        }
+
+        var reopen = Request.ForViewer(selected, new(DesktopAction.Open, "web", 22, "ssh"));
+        for (var restart = 0; restart < 2; restart++)
+        {
+            await using var relays = OpenRelays(relay);
+            await using var resumed = CreateService(relays);
+            var setup = JsonSerializer.Deserialize(await resumed.ExecuteAsync(reopen, ct), DesktopJson.Default.DesktopReply)!.Document!;
+            Assert.AreEqual("test-user", setup.Screen.User);
+            if (!releasedGrant)
+                Assert.AreEqual("rotated", relays.Get("lab").Server.Credentials(stateDirectory.FullName, Cli.Credentials).Read()!.RefreshToken);
+            if (restart == 0) continue;
+            var replacement = new GitHubCredential("other") { SignInId = selected.SignInId };
+            await resumed.ExecuteAsync(new("relay-login", SignIn: replacement, Server: "lab") { RelayOrigin = selected.Origin }, ct);
+            var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => resumed.ExecuteAsync(reopen, ct));
+            Assert.Contains("sign-in changed", error.Message);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("close")]
+    [DataRow("logout")]
+    [DataRow("replace")]
+    public Task PendingViewerDoesNotBlockOtherTabsOrServiceControl(string change) =>
+        WithViewerServiceAsync(async (relay, _, pipe, lab) =>
+        {
+            var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            relay.ViewerHandler = async (socket, ct) =>
+            {
+                waiting.SetResult();
+                try { await RelayWire.WatchAsync(socket, ct); }
+                finally { ended.SetResult(); }
+            };
+            using var tab = CancellationTokenSource.CreateLinkedTokenSource(pipe.Token);
+            var open = Request.ForViewer(lab, new(DesktopAction.Open, "web", 22));
+            var pending = pipe.SendAsync(open, tab.Token);
+            await waiting.Task.WaitAsync(pipe.Token);
+            relay.ViewerHandler = null;
+            Assert.Contains("signed in", await pipe.SendAsync(new("status")));
+            var keys = await pipe.SendAsync(Request.ForViewer(lab, new(DesktopAction.Keys)));
+            Assert.AreEqual("test-user", JsonSerializer.Deserialize(keys, DesktopJson.Default.DesktopReply)!.Document!.Screen.User);
+            Assert.IsFalse(pending.IsCompleted);
+            if (change == "close")
+            {
+                await tab.CancelAsync();
+                await Assert.ThrowsAsync<OperationCanceledException>(() => pending);
+            }
+            else
+            {
+                var command = change == "logout" ? new Request("logout") : Login("other") with { RelayOrigin = lab.Origin };
+                await pipe.SendAsync(command);
+                var cancelled = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => pending);
+                Assert.Contains("changing", cancelled.Message);
+            }
+            await ended.Task.WaitAsync(pipe.Token);
+            Assert.Contains("running", await pipe.SendAsync(new("status")));
+        });
+
+    [TestMethod]
+    public Task NativeKeyManagerReadsAFullProfileOverTheServicePipe() =>
+        WithViewerServiceAsync(async (relay, _, pipe, lab) =>
+        {
+            var pins = Enumerable.Range(1, 128).Select(i => new HostPin(new string('a', 32), i, $"SHA256:{new string('b', 43)}")).ToArray();
+            var keys = Enumerable.Range(1, 16).Select(i => new SshKey(Guid.NewGuid(), $"key-{i}", "vault", "one", new byte[535], false)).ToArray();
+            relay.Profiles.Update(42, profile => profile with { Hosts = pins, Keys = keys });
+            var wire = await pipe.SendAsync(Request.ForViewer(lab, new(DesktopAction.Keys)));
+            var document = JsonSerializer.Deserialize(wire, DesktopJson.Default.DesktopReply)!.Document!;
+            CollectionAssert.AreEqual(pins.Select(p => new PortalHost(p.Tunnel, p.Port, p.Fingerprint)).ToArray(), document.Screen.Hosts);
+            CollectionAssert.AreEqual(keys.Select(k => k.Id).ToArray(), document.KeyIds);
+        });
 
     private async Task WithRelayServiceAsync(Func<LoopbackRelay, RelayServers, TunnelService, Task> exercise)
     {

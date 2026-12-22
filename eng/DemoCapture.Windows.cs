@@ -149,40 +149,26 @@ internal static class DemoBrowserExit
     internal static string? Scenario { get; } = Environment.GetEnvironmentVariable("DEVTUNNELSVC_TEST_BROWSER_EXIT") switch
     {
         null or "" => null,
-        var value when value is "preview" or "account" => value,
-        _ => throw new InvalidOperationException("Expected an account or preview browser exit exercise.")
+        "preview" => "preview",
+        _ => throw new InvalidOperationException("Expected a preview browser exit exercise.")
     };
-
-    internal static async Task CheckAccountAsync(NativeWebView browser, UserControl page)
-    {
-        var native = page.GetControl<ContentControl>("Native");
-        await DemoUI.WaitFor(() => native.Content is UserControl, "No account form.");
-        await ObserveAsync(browser, preview: false);
-        DemoUI.Require(native.Content is null && page.GetControl<ContentControl>("Page").Content is null &&
-            !page.GetControl<Button>("Connect").IsEffectivelyEnabled && !page.GetControl<Button>("Back").IsEffectivelyEnabled &&
-            page.GetControl<TextBlock>("Origin").Text?.Contains("stopped", StringComparison.Ordinal) == true,
-            "A stopped sign-in browser left a usable form or navigation.");
-    }
 
     internal static async Task CheckPreviewAsync(NativeWebView browser, Control viewer)
     {
-        var folder = await ObserveAsync(browser, preview: true);
+        var folder = await ObserveAsync(browser);
         await DemoUI.WaitFor(() => !Directory.Exists(folder), "The stopped preview did not release its private profile.");
         DemoUI.Require(viewer.GetControl<TextBlock>("Status").Classes.Contains("error") &&
             viewer.GetControl<Button>("Reconnect").IsEffectivelyEnabled, "A stopped preview must offer Reconnect.");
     }
 
-    private static async Task<string> ObserveAsync(NativeWebView browser, bool preview)
+    private static async Task<string> ObserveAsync(NativeWebView browser)
     {
         var core = DemoPreview.BrowserCore(browser);
         var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(core.Environment.UserDataFolder));
         var parent = Path.GetDirectoryName(folder);
         var name = Path.GetFileName(folder);
-        var isolated = preview
-            ? core.Profile.IsInPrivateModeEnabled && name.StartsWith("dts-webview-", StringComparison.Ordinal) &&
-                string.Equals(parent, Path.TrimEndingDirectorySeparator(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase)
-            : Guid.TryParseExact(name, "N", out _) &&
-                string.Equals(parent, Path.Combine(AppContext.BaseDirectory, "demo-viewer"), StringComparison.OrdinalIgnoreCase);
+        var isolated = core.Profile.IsInPrivateModeEnabled && name.StartsWith("dts-webview-", StringComparison.Ordinal) &&
+            string.Equals(parent, Path.TrimEndingDirectorySeparator(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase);
         DemoUI.Require(isolated && new Uri(core.Source).IsLoopback, "The exit scenario requires an isolated loopback demo.");
         using var process = System.Diagnostics.Process.GetProcessById(checked((int)core.BrowserProcessId));
         DemoUI.Require(process.ProcessName == "msedgewebview2" && !process.HasExited, "Expected the running demo WebView2.");
@@ -197,47 +183,61 @@ internal static class DemoBrowserExit
 
 internal static class DemoViewerCapture
 {
+    internal static async Task<Control> TestShellAsync(Window window, UserControl page)
+    {
+        var native = page.GetControl<ContentControl>("Native");
+        await CheckSetupAsync(window, native, ssh: false);
+        DemoUI.Field<ComboBox>(native, "Protocol").SelectedIndex = 2;
+        await CheckKeysAsync(window, page, native, output: null);
+        DemoUI.Field<TextBox>(native, "Username").Text = "demo";
+        DemoUI.Invoke(DemoUI.Field<Button>(native, "Connect"));
+        await DemoUI.WaitFor(() => native.GetVisualDescendants().OfType<TextBlock>().Any(b => b.Name == "Status" && b.Text == "Connected"),
+            "The native SSH tab did not start.");
+        DemoUI.Require(!page.GetVisualDescendants().OfType<NativeWebView>().Any(), "SSH created a WebView2.");
+        return (UserControl)native.Content!;
+    }
+
     internal static async Task<Control> SaveViewerAsync(Window window, UserControl page, string output)
     {
         var native = page.GetControl<ContentControl>("Native");
-        var web = (NativeWebView)page.GetControl<ContentControl>("Page").Content!;
         var ssh = output.EndsWith(".terminal.png", StringComparison.Ordinal);
-        await CheckSetupAsync(window, native, web, ssh);
+        await CheckSetupAsync(window, native, ssh);
         if (ssh) await CheckKeysAsync(window, page, native, output);
         await CheckFieldAsync((UserControl)native.Content!, ssh,
             () => DemoCapture.SaveAsync(window, Path.ChangeExtension(output, "validation.png")));
         await DemoCapture.SaveAsync(window, Path.ChangeExtension(output, "connect.png"));
-        var destroyed = false;
-        web.AdapterDestroyed += (_, _) => destroyed = true;
         DemoUI.Invoke(DemoUI.Field<Button>(native, "Connect"));
         if (ssh)
         {
-            await DemoUI.WaitFor(() => destroyed && native.GetVisualDescendants().OfType<Avalonia.Controls.Image>()
-                .Any(image => image.Name == "Display" && image.Source is not null), "No native Ghostty display after sign-in.");
+            await DemoUI.WaitFor(() => native.GetVisualDescendants().OfType<Avalonia.Controls.Image>()
+                .Any(image => image.Name == "Display" && image.Source is not null), "No native Ghostty display.");
         }
-        else await DemoPreviewCapture.CheckAsync(native, () => destroyed);
+        else await DemoPreviewCapture.CheckAsync(native);
         await DemoCapture.SaveAsync(window, output);
         return (UserControl)native.Content!;
     }
 
-    private static async Task CheckSetupAsync(Window window, ContentControl native, NativeWebView web, bool ssh)
+    private static async Task CheckSetupAsync(Window window, ContentControl native, bool ssh)
     {
-        await DemoUI.WaitFor(() => native.IsEffectivelyVisible && native.Content is UserControl, "No native connection form.");
+        await DemoUI.WaitFor(() => native.GetVisualDescendants().OfType<ComboBox>()
+            .Any(field => field.Name == "Protocol" && field.IsEffectivelyVisible), "No native connection form.");
         var protocol = DemoUI.Field<ComboBox>(native, "Protocol");
         var expected = ssh ? "SSH terminal" : "Web browser (HTTP)";
-        DemoUI.Require(!web.IsEffectivelyVisible && Equals(protocol.SelectedItem, expected),
-            "The viewer did not offer the expected protocol.");
+        DemoUI.Require(Equals(protocol.SelectedItem, expected), "The viewer did not offer the expected protocol.");
+        DemoUI.Require(!window.GetVisualDescendants().OfType<NativeWebView>().Any() &&
+            !((UserControl)native.Content!).GetControl<Button>("Logout").IsVisible, "The viewer requires its own sign-in.");
         await CheckNavigationAsync(window, (UserControl)native.Content!);
     }
 
-    private static async Task CheckKeysAsync(Window window, UserControl page, ContentControl native, string output)
+    private static async Task CheckKeysAsync(Window window, UserControl page, ContentControl native, string? output)
     {
         IEnumerable<Button> Buttons(string name) => native.GetVisualDescendants().OfType<Button>()
             .Where(b => b.Name == name && b.IsEffectivelyVisible);
         DemoUI.Invoke(Buttons("ManageKeys").Single());
         await DemoUI.WaitFor(() => Buttons("Forget").Count() == 2 && Buttons("Copy").Count() == 1,
             "The key manager did not show a public key and both trusted hosts.");
-        await DemoCapture.SaveAsync(window, Path.ChangeExtension(output, "keys.png"));
+        DemoUI.Require(!page.GetVisualDescendants().OfType<NativeWebView>().Any(), "SSH key management created a browser.");
+        if (output is not null) await DemoCapture.SaveAsync(window, Path.ChangeExtension(output, "keys.png"));
         DemoUI.Invoke(Buttons("Copy").Single());
         var status = ((UserControl)native.Content!).GetControl<TextBlock>("Status");
         await DemoUI.WaitFor(() => status.Text == "Public key copied to the demo clipboard.", "Could not copy the sample key.");
@@ -322,11 +322,11 @@ internal static class DemoViewerCapture
 
 internal static class DemoPreviewCapture
 {
-    internal static async Task CheckAsync(ContentControl native, Func<bool> destroyed)
+    internal static async Task CheckAsync(ContentControl native)
     {
-        await DemoUI.WaitFor(() => destroyed() && native.GetVisualDescendants().OfType<NativeWebView>().Any(),
-            "No private preview after releasing the sign-in WebView.");
+        await DemoUI.WaitFor(() => native.GetVisualDescendants().OfType<NativeWebView>().Any(), "No private preview.");
         var page = native.GetVisualDescendants().OfType<NativeWebView>().Single();
+        await WaitForAdapterAsync(page);
         await RetryPreviewAsync((UserControl)native.Content!, page);
         const string ready = "location.origin === 'http://localhost:8080' && document.body?.dataset.renderer === 'webview2' && !document.querySelector('canvas,iframe')";
         await WaitForPageAsync(native, page, ready);
@@ -356,6 +356,17 @@ internal static class DemoPreviewCapture
             })()
             """);
         await WaitForPageAsync(native, page, "document.body.dataset.frames === 'ready'");
+    }
+
+    // The preview now starts the first browser process, even when the connection form has been open for a while.
+    private static async Task WaitForAdapterAsync(NativeWebView page)
+    {
+        if (page.TryGetPlatformHandle() is not null) return;
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Created(object? sender, EventArgs args) => ready.TrySetResult();
+        page.AdapterCreated += Created;
+        try { await ready.Task.WaitAsync(TimeSpan.FromSeconds(30)); }
+        finally { page.AdapterCreated -= Created; }
     }
 
     private static async Task CheckZoomAsync(ContentControl native, NativeWebView page)
@@ -493,7 +504,7 @@ internal sealed class DemoPreview(bool initiallyOffline)
 
     internal Task ConnectAsync(Uri origin, DesktopTicket ticket, NativePreview viewer, CancellationToken ct)
     {
-        DemoUI.Require(origin.IsLoopback && ticket.Proof == "demo-only", "The preview requires a demo connection.");
+        DemoUI.Require(origin.Host == "demo.invalid" && ticket.Proof == "demo-only", "The preview requires a demo connection.");
         // Supply synthetic HTTPS documents in memory, without changing certificate validation.
         viewer.Browser.AdapterCreated += (_, _) => ConfigureDemo(viewer);
         // The capture retries a blocked initial redirect, then an offline application.

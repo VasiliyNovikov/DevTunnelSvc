@@ -40,11 +40,9 @@ try
 catch (AbandonedMutexException) { /* The previous driver exited; this thread now owns the mutex. */ }
 try
 {
-    if (args is not ["--viewers", var origin, "--capture", var path]) return RunDemo(args);
-    // A new process is essential: WebView2 can retain an InPrivate session between windows.
-    var profile = Guid.NewGuid().ToString("N");
-    var first = RunDemo(["--viewers", origin, "webview2", profile, "--capture", path]);
-    return first == 0 ? RunDemo(["--viewers", origin, "terminal", profile, "--capture", path]) : first;
+    if (args is not ["--viewers", "--capture", var path]) return RunDemo(args);
+    var first = RunDemo(["--viewers", "webview2", "--capture", path]);
+    return first == 0 ? RunDemo(["--viewers", "terminal", "--capture", path]) : first;
 }
 finally { focus.ReleaseMutex(); }
 

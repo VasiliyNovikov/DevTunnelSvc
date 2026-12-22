@@ -16,6 +16,15 @@ internal sealed class RelayLogin(RelayServer server, SessionCredential credentia
 
     internal bool SignedIn => credential.IsSignedIn;
     internal string? Account => account;
+    internal Guid? SignInId
+    {
+        get
+        {
+            // The original grant for an existing registration has no separate generation yet.
+            var id = credential.SignInId;
+            return id == Guid.Empty ? server.Registration : id;
+        }
+    }
 
     internal async Task ReplaceAsync(GitHubCredential? signIn, CancellationToken ct)
     {
@@ -49,7 +58,12 @@ internal sealed class RelayLogin(RelayServer server, SessionCredential credentia
         try
         {
             var github = await credential.RequireTokenAsync(ct);
-            return Remember(await ExchangeAsync(github, token, ct));
+            ct.ThrowIfCancellationRequested();
+            // A rotation invalidates the old bearer for every lease on this registration.
+            // Finish the bounded exchange before letting an individual tab or mapping stop waiting.
+            var renewed = Remember(await ExchangeAsync(github, token, token is null ? ct : CancellationToken.None));
+            ct.ThrowIfCancellationRequested();
+            return renewed;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is TaskCanceledException or
             HttpRequestException { StatusCode: null or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError })

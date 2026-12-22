@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using DevTunnelSvc.Apps;
 using DevTunnelSvc.Tunnels;
 
@@ -25,7 +24,7 @@ internal sealed class TunnelService : IAsyncDisposable
         foreach (var map in mappings.Read()) sessions.Add(map.Name, Track(map));
     }
 
-    // The local control server serializes commands; relay sessions continue independently.
+    // Control serializes state changes. Viewer setup is registered here before the dispatcher accepts the next command.
     public async Task<string> ExecuteAsync(Request request, CancellationToken ct)
     {
         var operation = "request";
@@ -47,7 +46,7 @@ internal sealed class TunnelService : IAsyncDisposable
         return request.Command switch
         {
             "status" => () => Task.FromResult(Status()),
-            LocalStatus.Command => () => Task.FromResult(StatusDetails()),
+            LocalStatus.Command => () => Task.FromResult(LocalStatus.Describe(relays, sessions.Values)),
             "service-pid" => () => Task.FromResult(Environment.ProcessId.ToString(CultureInfo.InvariantCulture)),
             "logout" => () => EndSessionAsync(logout: true),
             "host" or Mapping.HostWithIp or "host-app" or "host-elevated-app" or "host-ssh" or Mapping.ConfiguredSsh or "host-elevated-ssh" or "connect"
@@ -72,6 +71,7 @@ internal sealed class TunnelService : IAsyncDisposable
         "relay-add" => () => Task.FromResult(relays.Add(request.Server, request.RelayOrigin)),
         "relay-origin" => () => Task.FromResult(relays.Get(request.Server).Server.Origin.AbsoluteUri),
         "relay-login" => () => LoginRelayAsync(request, ct),
+        ViewerCommand.Name => () => relays.Get(TunnelKey.RequireName(request.Server)).Viewers.ExecuteAsync(request, ct),
         "server-default" => () => Task.FromResult(request.Server is { } name ? relays.SetDefault(name) : relays.Get(null).Server.Name),
         "server-remove" => () => RemoveServerAsync(request, ct),
         "server-list" => () => Task.FromResult(relays.Registered()),
@@ -89,7 +89,7 @@ internal sealed class TunnelService : IAsyncDisposable
             throw new InvalidOperationException("Remove the relay's mappings before changing accounts.");
         // A failed logout must not carry a previous account's saved routes into a new grant.
         mappings.Save(SavedMappings);
-        await provider.Login.ReplaceAsync(request.SignIn ?? throw new ArgumentException("Missing relay sign-in."), ct);
+        await provider.ReplaceLoginAsync(request.SignIn ?? throw new ArgumentException("Missing relay sign-in."), ct);
         return $"Signed in to {provider.Server.Name}.";
     }
 
@@ -106,16 +106,6 @@ internal sealed class TunnelService : IAsyncDisposable
     private string Status() => string.Join(Environment.NewLine,
         sessions.Values.Select(s => $"{s.Map.Name}  {s.State}  {s.Description}")
             .Prepend(relays.SignedIn ? "Service running; signed in." : "Service running; signed out."));
-
-    private string StatusDetails()
-    {
-        // A registered server may have no tunnels yet. Keep the default first and never include grants.
-        var status = new LocalStatus(relays.SignedIn, [.. sessions.Values.Select(LocalMappingStatus.From)], relays.All.Count != 0)
-        {
-            Servers = [.. relays.All.Select(r => new LocalServerStatus(r.Server.Name, r.Login.SignedIn, r.Server.Origin.AbsoluteUri))]
-        };
-        return JsonSerializer.Serialize(status, StatusJson.Default.LocalStatus);
-    }
 
     private Task<string> PrepareElevationAsync(Request request)
     {
@@ -208,7 +198,7 @@ internal sealed class TunnelService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        try { await relays.CloseMappingsAsync(sessions.Values); }
+        try { await relays.CloseConnectionsAsync(sessions.Values); }
         finally { sessions.Clear(); }
     }
 }
