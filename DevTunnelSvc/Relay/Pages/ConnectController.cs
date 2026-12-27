@@ -20,9 +20,9 @@ public sealed class ConnectionInput
             if (PortalFields.UsernameError(Username) is { } error) throw new RelayError(400, error);
             return new(Protocol, "", Username, Key);
         }
-        var host = Address ?? "";
-        if (PortalFields.HostnameError(host) is { } invalid) throw new RelayError(400, invalid);
-        return new(Protocol, host.ToLowerInvariant());
+        if (PortalFields.PreviewHost(Address) is not { } host)
+            throw new RelayError(400, PortalFields.HostnameError(Address) ?? PortalFields.InvalidEncodedHostname);
+        return new(Protocol, host);
     }
 
     internal PortalDocument Document(BrowserSites sites, BrowserProfile profile)

@@ -1,3 +1,6 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -55,6 +58,7 @@ public sealed record PortalLaunch(Guid Launch)
 public static class PortalFields
 {
     public const string DuplicateKeyName = "This key name is already in use.";
+    private const int MaxHostnameLength = 253;
 
     public static string? NameError(string? name) => RelayApi.IsName(name) ? null :
         "Use 1-32 lowercase letters, digits or hyphens, starting with a letter or digit.";
@@ -63,9 +67,50 @@ public static class PortalFields
         string.IsNullOrWhiteSpace(username) || username.Length > 128 || username.Any(char.IsControl)
             ? "Enter an SSH username." : null;
 
-    public static string? HostnameError(string? address) =>
-        address is { Length: > 0 and <= 253 } && Uri.CheckHostName(address) is UriHostNameType.Dns or UriHostNameType.IPv4
-            ? null : "Enter the web application's hostname without a URL, port or path.";
+    public static string? HostnameError(string? address) => HasHostnameSyntax(address) ? null :
+        "Enter the web application's hostname without a URL, port or path.";
+
+    internal static string InvalidEncodedHostname =>
+        $"Use the application's exact Punycode hostname: at most 63 bytes per label and {MaxHostnameLength} bytes total, including any trailing dot.";
+
+    private static bool HasHostnameSyntax([NotNullWhen(true)] string? address)
+    {
+        if (string.IsNullOrEmpty(address) || address.Length > MaxHostnameLength) return false;
+        // The WebAssembly form uses invariant globalization. Leave IDN conversion and encoded sizes to the relay.
+        return Ascii.IsValid(address)
+            ? Uri.CheckHostName(address) is UriHostNameType.Dns or UriHostNameType.IPv4
+            : address.All(c => !char.IsAscii(c) || char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_');
+    }
+
+    public static string? PreviewHost(string? address)
+    {
+        if (!HasHostnameSyntax(address)) return null;
+        if (!Ascii.IsValid(address))
+        {
+            address = EncodeHostname(address);
+            if (!HasHostnameSyntax(address)) return null;
+        }
+        return new UriBuilder(Uri.UriSchemeHttp, address).Uri.IdnHost;
+    }
+
+    private static string? EncodeHostname(string address)
+    {
+        var idn = new IdnMapping();
+        var labels = address.Split('.', '\u3002', '\uff0e', '\uff61');
+        try
+        {
+            for (var i = 0; i < labels.Length; i++)
+            {
+                if (Ascii.IsValid(labels[i])) continue;
+                var label = labels[i].ToLowerInvariant();
+                labels[i] = idn.GetAscii(label);
+                // Normalize only for comparison: NFKC could turn a disallowed character like U+2024 into a dot before IDNA sees it.
+                if (idn.GetUnicode(labels[i]) != label.Normalize(NormalizationForm.FormKC)) return null;
+            }
+            return string.Join('.', labels);
+        }
+        catch (ArgumentException) { return null; }
+    }
 }
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web, IgnoreReadOnlyProperties = true, RespectNullableAnnotations = true,

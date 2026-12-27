@@ -7,9 +7,9 @@ internal static class PreviewSite
     internal static Uri Create(DesktopRequest request)
     {
         if (request.Protocol is not ("http" or "https") || request.Port is < 1 or > 65535 ||
-            PortalFields.HostnameError(request.Value) is not null)
+            PortalFields.PreviewHost(request.Value) is not { } host)
             throw new InvalidDataException("Invalid preview address.");
-        return new UriBuilder(request.Protocol, request.Value, request.Port).Uri;
+        return new UriBuilder(request.Protocol, host, request.Port).Uri;
     }
 
     internal static bool Allows(Uri site, Uri url) => url.UserInfo.Length == 0 &&

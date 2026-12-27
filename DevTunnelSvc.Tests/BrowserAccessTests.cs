@@ -860,7 +860,8 @@ public sealed partial class RelayTests
     private static string ViewerHost(LoopbackRelay relay, string kind) =>
         relay.SharedHost ? relay.Origin.Authority : $"{kind}.localhost:{relay.Origin.Port}";
 
-    private static async Task<Viewer> GrantAsync(LoopbackRelay relay, string protocol, int port, Guid? key = null)
+    private static async Task<Viewer> GrantAsync(LoopbackRelay relay, string protocol, int port, Guid? key = null,
+        (string Input, string Ascii)? previewHost = null)
     {
         var host = ViewerHost(relay, protocol == "ssh" ? "terminal" : "preview");
         var page = await SubmitAsync(relay, "/connect", new()
@@ -868,7 +869,7 @@ public sealed partial class RelayTests
             ["name"] = "web",
             ["port"] = port.ToString(CultureInfo.InvariantCulture),
             ["protocol"] = protocol,
-            ["address"] = "localhost",
+            ["address"] = previewHost?.Input ?? "localhost",
             ["username"] = "tester",
             ["key"] = key.ToString()!
         }, HttpStatusCode.OK);
@@ -888,13 +889,15 @@ public sealed partial class RelayTests
         Assert.AreEqual($"__Host-view-{code:N}", cookie.Name.ToString());
         Assert.AreEqual("/", cookie.Path.ToString());
         Assert.AreEqual(SameSiteMode.Strict, cookie.SameSite);
-        AssertViewer(launch, await launch.Content.ReadAsStringAsync(relay.Token), host, protocol, port, relay.Origin);
+        AssertViewer(launch, await launch.Content.ReadAsStringAsync(relay.Token), host, protocol, port, relay.Origin,
+            previewHost?.Ascii ?? "localhost");
         using var repeat = await TransferAsync();
         Assert.AreEqual(HttpStatusCode.NotFound, repeat.StatusCode);
         return new(host, code, $"{cookie.Name}={cookie.Value}");
     }
 
-    private static void AssertViewer(HttpResponseMessage response, string html, string host, string protocol, int port, Uri dashboard)
+    private static void AssertViewer(HttpResponseMessage response, string html, string host, string protocol, int port, Uri dashboard,
+        string applicationHost)
     {
         string Header(string name) => response.Headers.GetValues(name).Single();
         Assert.AreEqual("require-corp", Header("Cross-Origin-Embedder-Policy"));
@@ -916,7 +919,8 @@ public sealed partial class RelayTests
         Assert.Contains($"https://{host}/vendor/ui/", csp);
         Assert.DoesNotContain("/vendor/ssh/", csp);
         Assert.Contains(web ? "/viewer/browser.js" : "/viewer/terminal.js", html);
-        Assert.Contains(web ? $"{protocol}://localhost:{port}/" : $"tester@web:{port}", html);
+        if (web) Assert.AreEqual($"{protocol}://{applicationHost}:{port}/", PageAttribute(html, "data-address"));
+        else Assert.Contains($"tester@web:{port}", html);
         Assert.Contains($"{dashboard}connect?name=web&port={port}&protocol={protocol}", WebUtility.HtmlDecode(html));
     }
 
@@ -990,8 +994,8 @@ public sealed partial class RelayTests
         await CheckProtocolAsync(relay, "port=8080&protocol=ssh", "ssh");
         Task<string> Invalid(string protocol, string field, string value, HttpStatusCode expected = HttpStatusCode.BadRequest) =>
             SubmitAsync(relay, "/connect", new() { ["name"] = "web", ["port"] = "8080", ["protocol"] = protocol, [field] = value }, expected);
-        Assert.Contains("hostname", await Invalid("http", "address", "x/../"));
-        await Invalid("http", "address", "");
+        Assert.Contains("hostname without a URL, port or path", await Invalid("http", "address", "x/../"));
+        Assert.AreEqual("", Screen(await Invalid("http", "address", "")).Address);
         await Invalid("http", "port", "0", HttpStatusCode.NotFound);
         await Invalid("http", "name", "UPPER", HttpStatusCode.NotFound);
         await Invalid("", "address", "localhost", HttpStatusCode.NotFound);
@@ -1113,6 +1117,95 @@ public sealed partial class RelayTests
         var machine = await relay.MachineAsync();
         await using var publishing = await machine.OpenAsync(Host(target, port), relay.Token);
         await exercise(relay, target, publishing);
+    });
+
+    private static string LongPreviewHost(string firstLabel)
+    {
+        // Leave 13 bytes for the first label (xn--bcher-kva) in a 253-byte Wisp hostname.
+        var label = new string('a', 63);
+        return $"{firstLabel}.{label}.{label}.{label}.{new string('b', 39)}.invalid";
+    }
+
+    [TestMethod]
+    [DataRow("B\u00fccher", "xn--bcher-kva", "bucher")]
+    [DataRow("stra\u00dfe", "xn--strae-oqa", "strasse")]
+    [DataRow("\u03c2", "xn--3xa", "xn--4xa")]
+    public Task BrowserAndDesktopPreviewsUseOnlyTheSelectedInternationalizedHost(string label, string encoded, string other) =>
+        WithPreviewAsync(8080, async (relay, target, _) =>
+        {
+            var address = LongPreviewHost(label);
+            var expected = LongPreviewHost(encoded);
+            await GrantAsync(relay, "http", 8080, previewHost: (address, expected));
+
+            var ct = relay.Token;
+            var machine = await relay.MachineAsync();
+            var request = new DesktopRequest(DesktopAction.Connect, "web", 8080, "http", address);
+            var reply = await machine.Viewers.RequestAsync(request, ct);
+            using var socket = new ClientWebSocket();
+            await DesktopSocket.OpenAsync(socket, relay.Origin, reply.Ticket!, relay.Transport, ct);
+            await ReceiveAsync(socket, ct);
+
+            Task Open(uint id, string host) => socket.SendAsync(new ArraySegment<byte>(Wisp.Open(id, new UriBuilder("http", host, 8080).Uri)),
+                WebSocketMessageType.Binary, true, ct);
+            await Open(1, expected);
+            await Open(2, LongPreviewHost(other));
+            CollectionAssert.AreEqual(new byte[] { 4, 2, 0, 0, 0, 0x48 }, await ReceiveAsync(socket, ct));
+            using var app = await target.AcceptTcpClientAsync(ct);
+            await app.GetStream().WriteAsync(new byte[] { 42 }, ct);
+            CollectionAssert.AreEqual(new byte[] { 2, 1, 0, 0, 0, 42 }, await ReceiveAsync(socket, ct));
+        });
+
+    [TestMethod]
+    public void PreviewFormChecksHostSyntaxWithoutApplyingIdnRules()
+    {
+        const string host = "\u05d01.invalid";
+        Assert.IsNull(PortalFields.HostnameError(host));
+        Assert.IsNotNull(PortalFields.HostnameError($"https://{host}"));
+        Assert.IsNotNull(PortalFields.HostnameError($"{host}:443"));
+        Assert.IsNotNull(PortalFields.HostnameError($"{host}/path"));
+    }
+
+    [TestMethod]
+    [DataRow("Bu\u0308cher\u3002xn--3xa.invalid", "xn--bcher-kva.xn--3xa.invalid")]
+    [DataRow("\u0e04\u0e33.invalid", "xn--42c6g8c.invalid")]
+    [DataRow("\uff37\uff45\uff42.invalid", "web.invalid")]
+    [DataRow("co\u2024op.invalid", null)]
+    [DataRow("co\u00adop.invalid", null)]
+    [DataRow("coop.invalid", "coop.invalid")]
+    public void PreviewNormalizesUnicodeLabelsWithoutLosingCharacters(string address, string? expected) =>
+        Assert.AreEqual(expected, PortalFields.PreviewHost(address));
+
+    [TestMethod]
+    public Task PreviewChecksTheHostnameLimitAfterIdnEncoding() => WithPreviewAsync(80, async (relay, _, _) =>
+    {
+        Task<string> Submit(string host, HttpStatusCode expected) => SubmitAsync(relay, "/connect",
+            new() { ["protocol"] = "http", ["name"] = "web", ["port"] = "80", ["address"] = host }, expected);
+
+        var limit = LongPreviewHost("b\u00fccher");
+        Assert.IsNull(PortalFields.HostnameError(limit));
+        await Submit(limit, HttpStatusCode.OK);
+        await Submit(LongPreviewHost("xn--bcher-kva"), HttpStatusCode.OK);
+        await Submit("\u05d01.invalid", HttpStatusCode.OK);
+        var cyrillic = new string('\u0430', 57) + ".invalid";
+        Assert.IsNull(PortalFields.HostnameError(cyrillic));
+        await GrantAsync(relay, "http", 80, previewHost: (cyrillic, "xn--80" + new string('a', 57) + ".invalid"));
+
+        var oversizedAscii = new string('a', 64) + ".invalid";
+        var rejected = Screen(await Submit(oversizedAscii, HttpStatusCode.BadRequest));
+        Assert.AreEqual(PortalFields.HostnameError(oversizedAscii), rejected.Error);
+
+        // A trailing DNS root dot also consumes a byte on the wire.
+        var oversizedLabel = new string('\u00fc', 58) + ".invalid";
+        foreach (var host in new[] { oversizedLabel, LongPreviewHost("b\u00fcchers"), limit + ".", "co\u00adop.invalid" })
+        {
+            Assert.IsNull(PortalFields.HostnameError(host));
+            var form = Screen(await Submit(host, HttpStatusCode.BadRequest));
+            Assert.IsNotNull(form.Error);
+            Assert.Contains("Punycode", form.Error);
+            Assert.Contains("63 bytes per label", form.Error);
+            Assert.Contains("253 bytes total", form.Error);
+            Assert.AreEqual(host, form.Address);
+        }
     });
 
     [TestMethod]

@@ -634,6 +634,16 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    public void DesktopPreviewNavigatesToTheEncodedApplicationHost()
+    {
+        var address = new string('\u0430', 30) + ".invalid";
+        var host = "xn--80" + new string('a', 30) + ".invalid";
+        var site = PreviewSite.Create(new(DesktopAction.Connect, "web", 8443, "https", address));
+        Assert.AreEqual($"https://{host}:8443/", site.AbsoluteUri);
+        Assert.IsTrue(PreviewSite.Allows(site, new Uri($"wss://{host}:8443/socket")));
+    }
+
+    [TestMethod]
     public void DesktopPreviewKeepsDocumentsAndWebSocketsOnTheSelectedSite()
     {
         var site = PreviewSite.Create(new(DesktopAction.Connect, "web", 8443, "https", "app.invalid"));
