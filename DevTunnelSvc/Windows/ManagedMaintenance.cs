@@ -79,7 +79,7 @@ internal sealed class ManagedMaintenance(ManagedInstance instance, HttpClient ht
         {
             if (previous is { HasExited: false }) throw new IOException("Waiting for the previous worker to exit.");
             return UpdateWorker.AcquireLease(image, installed, instance.State);
-        }, () => MigrateAsync(installed));
+        }, _ => MigrateAsync(installed));
         var automatic = request.Command == "automatic";
         var flow = request.Command == "apply" ? null : new UpdateHandoff((r, t) => Control.SendAsync(r, instance.Pipe, t),
             () => UpdateHandoff.StartInstalledAsync(installed, ServiceLifetime.ExitCodeAsync, log.Write, ControlCommand, instance.Owner),

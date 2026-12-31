@@ -16,8 +16,11 @@ internal sealed class ManagedClientUpdate(ManagedInstance service, HttpClient ht
     {
         var release = await AvailableAsync(ct);
         if (release is null) return ReleaseUpdate.UpToDate(CliApplication.Version);
-        if (options.CheckOnly) return $"Available: {release.TagName} (client: {CliApplication.Version}, service: {service.Version}).";
+        var client = CliApplication.Version;
+        var worker = service.Version;
+        if (options.CheckOnly) return release.Describe($"Available: {release.TagName} (client: {client}, service: {worker}).", client, worker);
         var target = installation();
+        target.Announce(client, release.TagName, BreakingChanges.Since(release, client, worker));
         return await UpdateWorker.RunAsync(target.Image, options.Force ? ["update", "--force"] : ["update"], release.TagName, target.Log, ct);
     }
 
@@ -48,7 +51,7 @@ internal sealed class ManagedClientUpdate(ManagedInstance service, HttpClient ht
             var release = await AvailableAsync(token);
             if (release is null) return ReleaseUpdate.UpToDate(CliApplication.Version);
             UpdateWorker.RequireTag(tag, release.TagName);
-            if (confirm is not null && !await confirm(UpdateHandoff.Question(service.Version, tag))) return "";
+            if (confirm is not null && !await confirm(UpdateHandoff.Question(service.Version, release, CliApplication.Version))) return "";
             return await ApplySelectedAsync(release, claim, force, selected, token);
         }, ct);
     }
@@ -73,7 +76,7 @@ internal sealed class ManagedClientUpdate(ManagedInstance service, HttpClient ht
             return await UpdateWorker.RunAsync(target.Image, [Sync], tag, target.Log, ct);
         }
         var local = installation();
-        using var claim = local.ClaimForWorker();
+        using var claim = local.ClaimForWorker(unattendedFrom: CliApplication.Version);
         return await UpdateWorker.UntilParentClosesAsync(local.ParentClosed(), async token =>
         {
             UpdateWorker.RequireTag(expected, "v" + service.Version);

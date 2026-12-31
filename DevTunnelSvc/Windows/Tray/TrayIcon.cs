@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Threading;
 using DevTunnelSvc.Auth;
 using DevTunnelSvc.Service;
+using DevTunnelSvc.Updates;
 using Point = System.Drawing.Point;
 
 namespace DevTunnelSvc.Platform;
@@ -21,8 +22,14 @@ internal sealed class TrayIcon : IDisposable
             requirePublished();
             return TrayMenu.StartWorker(ServiceLifetime.ApplicationExecutable(), Environment.ProcessId, tag, Process.Start);
         }, ShellIconData.TryShowToast, WindowsPlatform.SignInFromTrayAsync, TrayViewer.ForService(pipe, Service.Control.SendAsync),
-            InstanceLease.DefaultDirectory, (icon, _, _) => icon.Show())
+            InstanceLease.DefaultDirectory, (icon, _, windows) => Show(icon, windows, InstanceLease.DefaultDirectory, log))
     { }
+
+    internal static void Show(NotificationArea icon, TrayWindows windows, string directory, Action<string> log)
+    {
+        icon.Show();
+        new PendingChanges(directory, log).Present((text, dismiss) => windows.ShowUpdate(text, dismiss));
+    }
 
     internal TrayIcon(ControlPipe pipe, TraySend send, Action<string> log, TrayQueries queries, Action<Exception?> stopped,
         string title, Func<string, Process> launchUpdate, Func<ShellIconData, string, string, bool> tryShowToast,
@@ -34,7 +41,7 @@ internal sealed class TrayIcon : IDisposable
             await using var windows = new TrayWindows(title, login, createViewer, allowApps: pipe is not ManagedPipe, new TrayLayoutFile(layoutDirectory, log));
             using var flyout = new TrayFlyout();
             using var icon = new NotificationArea(flyout, title, tryShowToast, shutdown.Token);
-            using var actions = new TrayMenu(pipe, send, shutdown.Cancel, queries, launchUpdate, windows.Open, windows.Show, icon.NotifyUpToDate, log);
+            using var actions = new TrayMenu(pipe, send, shutdown.Cancel, queries, launchUpdate, windows.Open, content => windows.Show(content), icon.NotifyUpToDate, log);
             var popup = new TrayPopup(flyout, windows, actions, shutdown.Token);
             icon.MenuRequested += popup.Show;
             icon.ManageRequested += popup.OpenManage;
@@ -151,6 +158,7 @@ internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory c
 {
     private readonly Dictionary<string, TrayDialog> notices = new(StringComparer.Ordinal);
     private readonly List<Task> sessions = [];
+    private bool exiting;
     private TrayManageDialog? manage;
     internal TrayManageDialog? Manage => manage;
 
@@ -167,7 +175,27 @@ internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory c
         return target;
     }
 
-    internal void Show(TrayDialogContent content)
+    internal Window ShowUpdate(string text, Action dismissed)
+    {
+        var window = Notice(new("DevTunnelSvc updated", text, Scrollable: true));
+        // The restarted tray has no foreground activation rights or taskbar button to flash.
+        window.Topmost = true;
+        window.Closing += (_, e) =>
+        {
+            if (!exiting && e.CloseReason == WindowCloseReason.WindowClosing) dismissed();
+        };
+        TrayWindowHost.Present(window);
+        return window;
+    }
+
+    internal Window Show(TrayDialogContent content)
+    {
+        var window = Notice(content);
+        TrayWindowHost.Present(window);
+        return window;
+    }
+
+    private Window Notice(TrayDialogContent content)
     {
         if (!notices.TryGetValue(content.Title, out var dialog))
         {
@@ -175,7 +203,7 @@ internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory c
             dialog.Window.Closed += (_, _) => notices.Remove(content.Title);
         }
         else dialog.UpdateText(content.Text);
-        TrayWindowHost.Present(dialog.Window);
+        return dialog.Window;
     }
 
     private void Track(Task session)
@@ -186,6 +214,7 @@ internal sealed class TrayWindows(string title, TrayLogin login, ViewerFactory c
 
     public async ValueTask DisposeAsync()
     {
+        exiting = true;
         foreach (var dialog in notices.Values.ToArray()) dialog.Window.Close();
         manage?.CloseForExit();
         await Task.WhenAll(sessions);

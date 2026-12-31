@@ -6,9 +6,14 @@ using System.Text.Json.Serialization;
 
 namespace DevTunnelSvc.Updates;
 
-internal sealed record ReleaseInfo(string TagName, ReleaseAsset[] Assets, bool Draft = false, bool Prerelease = false);
+internal sealed record ReleaseInfo(string TagName, ReleaseAsset[] Assets, bool Draft = false, bool Prerelease = false, string? Body = null)
+{
+    internal string Describe(string message, string current, string? otherVersion = null) =>
+        BreakingChanges.Since(this, current, otherVersion) is { } notice ? $"{message}\n\n{notice}" : message;
+}
+
 internal sealed record ReleaseAsset(string Name, long Size, string? Digest);
-internal sealed record ReleaseTarget(string Executable, Func<IDisposable> AcquireLease, Func<Task> RefreshStartup);
+internal sealed record ReleaseTarget(string Executable, Func<IDisposable> AcquireLease, Func<ReleaseInfo, Task> AfterReplacement);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower)]
 [JsonSerializable(typeof(ReleaseInfo))]
@@ -28,7 +33,7 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
         if (release is null)
             return UpToDate(current);
         if (checkOnly)
-            return $"Available: {release.TagName} (installed: {current}).";
+            return release.Describe($"Available: {release.TagName} (installed: {current}).", current);
         return await apply(release, ct);
     }
 
@@ -84,7 +89,7 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
     {
         await DownloadImageAsync(release, target.Executable, createNew: false, ct);
         // After replacement, even a cancelled caller owes the new binary its startup refresh.
-        await target.RefreshStartup();
+        await target.AfterReplacement(release);
     }
 
     internal async Task DownloadImageAsync(ReleaseInfo release, string executable, bool createNew, CancellationToken ct)
@@ -105,11 +110,15 @@ internal sealed class ReleaseUpdate(HttpClient http, UpdateHandoff? force = null
         return windows ? $"devtunnelsvc-win-{arch}.zip" : $"devtunnelsvc-linux-{arch}";
     }
 
-    internal static bool IsNewer(string current, string? tag)
+    internal static Version? StableVersion(string? tag) =>
+        tag is not null && tag.StartsWith('v') && Version.TryParse(tag[1..], out var version) &&
+        version.Build >= 0 && version.Revision < 0 && version.ToString() == tag[1..] ? version : null;
+
+    internal static bool IsNewer(string current, string? tag) => IsNewer(current, StableVersion(tag) ??
+        throw new InvalidDataException("GitHub did not return a stable vMAJOR.MINOR.PATCH release."));
+
+    internal static bool IsNewer(string current, Version latest)
     {
-        if (tag is null || !tag.StartsWith('v') || !Version.TryParse(tag[1..], out var latest) || latest.Build < 0 ||
-            latest.Revision >= 0 || latest.ToString() != tag[1..])
-            throw new InvalidDataException("GitHub did not return a stable vMAJOR.MINOR.PATCH release.");
         var parts = current.Split('-', 2);
         var installed = Version.Parse(parts[0]);
         return latest > installed || (latest == installed && parts.Length > 1);

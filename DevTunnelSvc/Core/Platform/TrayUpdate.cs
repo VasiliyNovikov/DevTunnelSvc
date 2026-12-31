@@ -10,7 +10,7 @@ internal sealed class TrayUpdate(Func<CancellationToken, Task<ReleaseInfo?>> fin
     internal async Task<string?> RunAsync(string current, CancellationToken ct)
     {
         var release = await find(ct);
-        if (release is null || !await confirm(UpdateHandoff.Question(current, release.TagName)))
+        if (release is null || !await confirm(UpdateHandoff.Question(current, release)))
             return null;
 
         ct.ThrowIfCancellationRequested();

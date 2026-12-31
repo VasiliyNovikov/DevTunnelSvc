@@ -399,6 +399,8 @@ On upgrade, the first registered WebSocket relay becomes the default. Existing r
 
 Updates install only newer stable releases and verify the download's SHA-256 digest. If already current, no mode stops, starts, or reinstalls anything.
 
+**Breaking changes** are listed by version with instructions for adapting. `update --check` shows what would change, including skipped releases. Manual CLI updates print the warning before installation, and the Windows tray includes it in the install confirmation. Automatic updates still install without prompting. After an unattended upgrade, notices stay pending until you dismiss them in the tray or see them in an interactive CLI command such as `status`. You can reread them in the [release notes](https://github.com/VasiliyNovikov/DevTunnelSvc/releases).
+
 After replacing the executable, the updater runs `devtunnelsvc install --refresh` **from the new installation**. This migrates saved state and refreshes the arguments in an existing Windows sign-in entry or systemd `ExecStart` for that executable, without enabling startup, creating a missing entry, or taking over another installation. It also installs the [Windows PowerShell module](#windows-powershell-tab-completion) or [Linux completion files](#linux-tab-completion), even without a startup registration. You can run it manually after upgrading with an older updater.
 
 | `devtunnelsvc` command | Behavior |

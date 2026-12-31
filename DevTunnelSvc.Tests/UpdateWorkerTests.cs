@@ -81,16 +81,22 @@ public sealed class UpdateWorkerTests
             var exe = Path.Combine(root.FullName, "fake-cli");
             await File.WriteAllTextAsync(exe, "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$*\"\n");
             File.SetUnixFileMode(exe, (UnixFileMode)0x1c0);
-            using var http = OfferV2();
+            using var http = HttpStub.ReleaseMetadata(() =>
+                """{"tag_name":"v2.0.0","assets":[],"body":"## Breaking changes by version\n- v2.0.0: Old names are no longer valid."}""");
+            List<string> warnings = [];
             var update = new CliUpdate(http, "1.0.0", () => new(exe, root.FullName, "unused", (_, _) => throw new AssertFailedException(),
-                () => throw new AssertFailedException()));
+                () => throw new AssertFailedException())
+            { Notify = warnings.Add });
             var result = (await update.RunAsync(new(false, force, AutoServicePid: pid), CancellationToken.None)).Split('\n');
+            if (pid is null) Assert.Contains("Old names are no longer valid.", warnings.Single());
+            else Assert.IsEmpty(warnings);
             Assert.AreEqual(command + " --update-worker-tag v2.0.0", result[1]);
             var copy = new FileInfo(result[0]);
             Assert.AreEqual(root.FullName, copy.Directory?.Parent?.FullName);
             Assert.AreEqual("fake-cli", copy.Name);
             Assert.IsFalse(copy.Exists);
             var log = File.ReadAllText(Path.Combine(root.FullName, "app.log"));
+            Assert.DoesNotContain("Old names are no longer valid.", log);
             Assert.Contains("Updating 1.0.0 to v2.0.0", log);
             Assert.Contains("Launching stable update worker", log);
             Assert.Contains("Update worker completed", log);

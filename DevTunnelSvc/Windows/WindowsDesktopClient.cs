@@ -71,7 +71,8 @@ internal static class WindowsDesktopClient
         new(registration.Instance!.Pipe, send, log.Write, remote.Queries, stopped, "DevTunnelSvc",
             tag => TrayMenu.StartWorker(registration.Worker, remote.ServicePid, tag, Process.Start, Environment.ProcessId),
             (area, title, _) => ShellIconData.TryShowToast(area, title, "The tunnel service is already up to date."),
-            WindowsPlatform.SignInFromTrayAsync, TrayViewer.ForService(registration.Instance.Pipe, send), directory, (area, _, _) => area.Show());
+            WindowsPlatform.SignInFromTrayAsync, TrayViewer.ForService(registration.Instance.Pipe, send), directory,
+            (area, _, windows) => TrayIcon.Show(area, windows, directory, log.Write));
 
     private static async Task<bool> WatchVersionAsync(WindowsServiceRegistration registration, AppLog log, CancellationToken ct)
     {

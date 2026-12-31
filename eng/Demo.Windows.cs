@@ -250,7 +250,7 @@ internal static class DemoUpdate
 {
     internal static async Task<int> ShowUpdate(string tag, string outcome)
     {
-        var notice = new TrayDialogContent("DevTunnelSvc Demo Update", UpdateHandoff.Question("1.0.0", tag) + "\n\nDemo only: no files or services will be changed.");
+        var notice = new TrayDialogContent("DevTunnelSvc Demo Update", UpdateHandoff.Question("1.0.0", new(tag, [])) + "\n\nDemo only: no files or services will be changed.");
         if (!await TrayDialog.PromptAsync(notice, "Install", CancellationToken.None)) return 0;
         var result = outcome == "update-error"
             ? new TrayDialogContent("DevTunnelSvc Demo Update Error", "Demo: install failed checksum verification.\nThe simulated service was restarted.", true)
@@ -259,6 +259,46 @@ internal static class DemoUpdate
         return 0;
     }
 
+    internal static async Task CheckMenuAsync(TrayMenu menu, NotificationArea icon, CancellationToken ct)
+    {
+        await menu.ConfigureAutoUpdateAsync(true, (question, _) => Task.FromResult(question == AutoUpdateConsent.Question), ct);
+        DemoCapture.ActivateTray(icon, 100, 100, keyboard: true);
+        await DemoCapture.PresenterAsync(icon.Flyout);
+        var automatic = icon.Flyout.Menu.GetControl<MenuItem>("Automatic");
+        await WaitFor(() => automatic.IsEnabled && automatic.IsChecked, "Menu consent state missing on reopen.");
+        icon.Flyout.Dismiss();
+        await menu.ConfigureAutoUpdateAsync(false, (_, _) => throw new InvalidOperationException("Opt-out prompted."), ct);
+        await menu.RefreshAsync(ct);
+        await menu.SelectAsync(TrayMenu.Command.About, ct);
+        DemoPlacement.CheckButtons(new TrayDialog(new("Demo notice", "Settings saved.")).Window, "Dismiss");
+        var dialog = new TrayDialog(new("Demo confirmation", "Keep current settings?"), "Enable").Window;
+        var cancel = dialog.GetControl<Button>("Dismiss");
+        Require(Equals(cancel.Content, "Cancel") && !menu.AutoUpdateEnabled, "Incorrect default dismissal.");
+        DemoPlacement.CheckButtons(dialog, "Accept", "Dismiss");
+        using var stop = new CancellationTokenSource();
+        var consent = TrayDialog.PromptAsync(new("Demo Auto-update", AutoUpdateConsent.Question), "Enable", stop.Token);
+        await stop.CancelAsync();
+        Require(!await consent, "Closing a consent prompt must not opt in.");
+        await CheckNoticeDismissalAsync();
+    }
+
+    private static async Task CheckNoticeDismissalAsync()
+    {
+        var dismissed = 0;
+        await using (var windows = new TrayWindows("Demo", (_, _) => throw new InvalidOperationException(),
+            (_, _) => throw new InvalidOperationException(), allowApps: false, new(null, message => throw new InvalidOperationException(message))))
+        {
+            const string notice = "Breaking changes: rename a flag.";
+            var window = windows.ShowUpdate(notice, () => dismissed++);
+            Require(window.Topmost, "An unattended update notice could be hidden behind the foreground app.");
+            Invoke(window.GetControl<Button>("Dismiss"));
+            await WaitFor(() => !window.IsVisible, "The update notice did not close.");
+            Require(dismissed == 1, "Dismissing the update did not clear its notice.");
+            Require(!windows.Show(new("Demo about", "Version information")).Topmost, "An ordinary tray dialog became topmost.");
+            windows.ShowUpdate(notice, () => dismissed++);
+        }
+        Require(dismissed == 1, "Exiting the tray cleared an unread notice.");
+    }
 }
 
 internal sealed class DemoViewer(string[] args)
@@ -649,7 +689,7 @@ internal static class DemoUI
             await Task.WhenAll(DemoTerminalInput.CheckAsync(), DemoViewerCapture.CheckValidationAsync(), DemoPreview.CheckStartupFailuresAsync());
             await CheckReopenAsync(view, menu, windows, icon);
             DemoPlacement.CheckConstrainedWindow();
-            await CheckMenu(menu, icon, ct);
+            await DemoUpdate.CheckMenuAsync(menu, icon, ct);
             Console.WriteLine("Isolated Avalonia tray passed.");
         }
         await menu.SelectAsync(TrayMenu.Command.Exit, ct);
@@ -709,28 +749,6 @@ internal static class DemoUI
         firstReply.SetResult();
         await WaitFor(() => automatic.IsEnabled && update.IsEnabled && Equals(update.Header, "_Update to v99.0.0"),
             "The open menu did not reflect the service reply.");
-    }
-
-    private static async Task CheckMenu(TrayMenu menu, NotificationArea icon, CancellationToken ct)
-    {
-        await menu.ConfigureAutoUpdateAsync(true, (question, _) => Task.FromResult(question == AutoUpdateConsent.Question), ct);
-        DemoCapture.ActivateTray(icon, 100, 100, keyboard: true);
-        await DemoCapture.PresenterAsync(icon.Flyout);
-        var automatic = icon.Flyout.Menu.GetControl<MenuItem>("Automatic");
-        await WaitFor(() => automatic.IsEnabled && automatic.IsChecked, "Menu consent state missing on reopen.");
-        icon.Flyout.Dismiss();
-        await menu.ConfigureAutoUpdateAsync(false, (_, _) => throw new InvalidOperationException("Opt-out prompted."), ct);
-        await menu.RefreshAsync(ct);
-        await menu.SelectAsync(TrayMenu.Command.About, ct);
-        DemoPlacement.CheckButtons(new TrayDialog(new("Demo notice", "Settings saved.")).Window, "Dismiss");
-        var dialog = new TrayDialog(new("Demo confirmation", "Keep current settings?"), "Enable").Window;
-        var cancel = dialog.GetControl<Button>("Dismiss");
-        Require(Equals(cancel.Content, "Cancel") && !menu.AutoUpdateEnabled, "Incorrect default dismissal.");
-        DemoPlacement.CheckButtons(dialog, "Accept", "Dismiss");
-        using var stop = new CancellationTokenSource();
-        var consent = TrayDialog.PromptAsync(new("Demo Auto-update", AutoUpdateConsent.Question), "Enable", stop.Token);
-        await stop.CancelAsync();
-        Require(!await consent, "Closing a consent prompt must not opt in.");
     }
 
     internal static void Invoke(Button button) => new ButtonAutomationPeer(button).Invoke();

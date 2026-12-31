@@ -68,6 +68,10 @@ internal sealed class CliApplication(IHostPlatform platform)
     // Only the native entry points call this overload. Test callers supply their own pipe and actions.
     public Task<int> RunAsync(string[] args, TrayLifetime.Factory? createTray = null, params Command[] platformCommands)
     {
+        // Installed start/status probes have redirected stdout and must not consume a user's notice.
+        if (!Console.IsOutputRedirected && !Console.IsErrorRedirected)
+            CliUpdate.ShowPending(args, static () => InstanceLease.DefaultDirectory, Console.Error);
+
         Task<string> Send(Request request, CancellationToken ct) => platform.SendAsync(request, ct);
         var actions = new LocalActions(LoginAsync, (options, ct) => (platform.NativeUpdate ?? UpdateAsync)(options, ct),
             ct => ServiceLifetime.StartAsync(platform.ProbeBeforeLaunch, t => Send(new("status"), t), platform.LaunchServiceAsync, ct),

@@ -10,6 +10,18 @@ CI stamps the version without `v`. Only a tag push can create a GitHub Release, 
 
 **Deploy the relay and its UI assets before publishing the Windows client with service-authorized viewers.** Run **Deploy relay** on green `main` before tagging the client. Native Manage requires the authenticated `/api/v1/viewer` WebSocket and a matching service. It never falls back to a second dashboard sign-in. Update the relay and client together: earlier Windows viewers rely on the retired WebView2 setup bridge. Users can use the browser dashboard during rollout.
 
+### Announce a breaking change
+
+In the release commit, prepend a bullet to the list in [breaking-changes.txt](breaking-changes.txt) for each incompatibility. Name the **first stable release** that breaks the old behavior, what stops working, and what users should do instead. For example:
+
+```text
+- v1.2.3: The old flag is no longer accepted. Replace --old with --new in scripts.
+```
+
+Keep the exact heading and `- vMAJOR.MINOR.PATCH: ` prefix. Use one line of plain printable ASCII (up to 512 characters of explanation) per change. Keep earlier entries for users who skip versions. No edit is needed for a compatible release. CI prepends this list to GitHub's generated notes. The updater reads just this section from the selected release, not arbitrary Markdown or a version-number heuristic.
+
+Notices are informational, not a migration or a consent gate. Ship the notice-aware updater before relying on warnings: older installed updaters ignore the release body.
+
 ## Packages
 
 Build on the target architecture. V1 publishes one untrimmed, self-contained **ReadyToRun single-file** executable per OS and architecture, including native runtime libraries. No separate runtime is required. JIT is intentional: hosted terminals still use reflection for SSH activation. Do not suppress dependency warnings or re-enable Native AOT without validating the complete data path.

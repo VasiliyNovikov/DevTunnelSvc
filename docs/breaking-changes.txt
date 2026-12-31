@@ -1,0 +1,3 @@
+## Breaking changes by version
+
+- v0.1.47: The CLI no longer accepts relay/SERVER/NAME. Use SERVER/NAME in commands and scripts. Saved mappings are migrated automatically.

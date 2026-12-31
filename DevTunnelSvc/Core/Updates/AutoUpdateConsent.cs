@@ -7,8 +7,8 @@ internal static class AutoUpdateConsent
     internal const string Status = "auto-update-status", Enable = "auto-update-enable", Disable = "auto-update-disable";
     internal const string Enabled = "Auto-update is enabled.", Disabled = "Auto-update is disabled.";
     internal const string Question = "Enable automatic updates?\n\nDevTunnelSvc will check for new stable releases now and every 5 minutes while the service is running. " +
-        "It will install them without asking again, stopping and restarting the service. Active tunnel connections will be interrupted. " +
-        "Saved port mappings will be restored, but connected applications may need to reconnect.";
+        "It will install them without asking again, stopping and restarting the service. This includes breaking changes, which are shown after installation. " +
+        "Active tunnel connections will be interrupted. Saved port mappings will be restored where supported, but connected applications may need to reconnect.";
 
     internal static async Task<string> ChangeAsync(bool enable, Func<Request, CancellationToken, Task<string>> send,
         Func<string, CancellationToken, Task<bool>> confirm, CancellationToken ct)

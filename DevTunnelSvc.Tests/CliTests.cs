@@ -258,6 +258,7 @@ public sealed class CliTests
         }, input: input));
         Assert.Contains("Active tunnel connections will be interrupted", output.ToString());
         Assert.Contains("Saved port mappings will be restored", output.ToString());
+        Assert.Contains("breaking changes", output.ToString());
         Assert.Contains("[y/N]", output.ToString());
         Assert.Contains(accepted ? "enabled." : "not enabled.", output.ToString());
         Assert.AreEqual(accepted ? "auto-update-status,auto-update-enable" : "auto-update-status", string.Join(',', requests));

@@ -245,6 +245,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/breaking-changes.txt
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
         with:
           pattern: package-*
@@ -262,6 +267,6 @@ jobs:
           for asset in "${assets[@]}"; do
             [[ -s "$asset" ]] || { echo "Missing release asset: $asset" >&2; exit 1; }
           done
-          flags=(--verify-tag --generate-notes)
+          flags=(--verify-tag --generate-notes --notes-file docs/breaking-changes.txt)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease --latest=false); fi
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" "${flags[@]}"

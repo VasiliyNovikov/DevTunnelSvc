@@ -7,8 +7,12 @@ namespace DevTunnelSvc.Updates;
 internal sealed record UpdateHandoff(Func<Request, CancellationToken, Task<string>> Send, Func<Task> Start, Action<string>? Trace = null, int? AutoServicePid = null)
 {
     internal int? SelectedPid { get; init; }
-    internal static string Question(string current, string tag) =>
-        $"Install {tag} (currently {current})?\n\nThis will stop all active port mappings, install the update, and restart DevTunnelSvc. Saved mappings will reconnect.";
+    internal static string Question(string current, ReleaseInfo release, string? clientVersion = null)
+    {
+        var installed = clientVersion is null ? $"currently {current}" : $"client: {clientVersion}, service: {current}";
+        return release.Describe($"Install {release.TagName} ({installed})?\n\nThis will stop all active port mappings, install the update, and restart DevTunnelSvc. Saved mappings will reconnect where supported.",
+            current, clientVersion);
+    }
 
     // `update --force` runs unattended: it stops a running service without asking and always leaves DevTunnelSvc running.
     internal async Task<string> ApplyAsync(string tag, Func<CancellationToken, Task> install, CancellationToken ct)

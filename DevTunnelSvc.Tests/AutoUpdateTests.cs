@@ -23,6 +23,117 @@ public sealed class AutoUpdateTests : IDisposable
     private Task<string> Send(AutoUpdates updates, string command) => updates.DispatchAsync(new(command),
         (_, _) => throw new AssertFailedException("Unexpected tunnel command."), limit.Token);
 
+    [TestMethod]
+    public void UnattendedNoticesAccumulateUntilOneVisibleDelivery()
+    {
+        var pending = new PendingChanges(state.FullName, events.Enqueue);
+        const string first = "## Breaking changes by version\n- v2.0.0: Rename your flags.";
+        pending.Remember(NewRelease with { Body = first }, "1.0.0");
+        pending.Remember(new("v2.1.0", [], Body: first), "2.0.0");
+        pending.Remember(new("v3.0.0", [], Body: first + "\n- v3.0.0: Choose a server."), "2.1.0");
+        using var errors = new StringWriter();
+        foreach (var command in new[] { "", "install", "start", "run", "tray", "completion", "--version", "__auto-update" })
+            CliUpdate.ShowPending([command], () => state.FullName, errors);
+        Assert.IsEmpty(errors.ToString());
+        new PendingChanges(state.FullName, events.Enqueue).Present((text, dismiss) => { errors.WriteLine(text); dismiss(); });
+        Assert.AreEqual("Breaking changes:\n- v2.0.0: Rename your flags.\nBreaking changes:\n- v3.0.0: Choose a server.", errors.ToString().TrimEnd());
+        pending.Show(_ => Assert.Fail("Already shown by the tray."));
+        Assert.IsEmpty(events);
+    }
+
+    [TestMethod]
+    public void TrayRestartRetainsAnUnreadNoticeAndDismissalOnlyClearsWhatWasShown()
+    {
+        var first = new PendingChanges(state.FullName, events.Enqueue);
+        first.Remember(NewRelease with { Body = "## Breaking changes by version\n- v2.0.0: Change your flags." }, "1.0.0");
+        var opened = "";
+        first.Present((text, _) => opened = text);
+        Assert.Contains("Change your flags.", opened);
+
+        var restarted = new PendingChanges(state.FullName, events.Enqueue);
+        Action? close = null;
+        restarted.Present((text, dismiss) => { Assert.AreEqual(opened, text); close = dismiss; });
+        Assert.IsNotNull(close);
+        first.Remember(new("v3.0.0", [], Body: "## Breaking changes by version\n- v3.0.0: Register again."), "2.0.0");
+        close();
+        close();
+        using var next = new StringWriter();
+        restarted.Show(next.WriteLine);
+        Assert.Contains("Register again.", next.ToString());
+        Assert.DoesNotContain("Change your flags.", next.ToString());
+        Assert.IsEmpty(events);
+    }
+
+    [TestMethod]
+    public void AnUpdateDuringTerminalOutputStaysPendingForTheNextCommand()
+    {
+        var terminal = new PendingChanges(state.FullName, events.Enqueue);
+        terminal.Remember(NewRelease with { Body = "## Breaking changes by version\n- v2.0.0: Refresh settings." }, "1.0.0");
+        var updater = new PendingChanges(state.FullName, events.Enqueue);
+        terminal.Show(text =>
+        {
+            Assert.Contains("Refresh settings.", text);
+            updater.Remember(new("v2.1.0", [], Body: "## Breaking changes by version\n- v2.1.0: Replace old flags."), "2.0.0");
+        });
+
+        using var output = new StringWriter();
+        terminal.Show(output.WriteLine);
+        Assert.Contains("Replace old flags.", output.ToString());
+        Assert.DoesNotContain("Refresh settings.", output.ToString());
+        Assert.IsEmpty(events);
+    }
+
+    [TestMethod]
+    public void InaccessibleNoticesCannotBlockUpdatesOrRevealTheContents()
+    {
+        var pending = new PendingChanges(state.FullName, events.Enqueue);
+        var release = NewRelease with { Body = "## Breaking changes by version\n- v2.0.0: Use a different command." };
+        pending.Remember(release, "1.0.0");
+        pending.Show(_ => throw new IOException("private failure details"));
+        Assert.DoesNotContain("private failure details", events.Single());
+        using var text = new StringWriter();
+        CliUpdate.ShowPending(["list"], () => state.FullName, text);
+        Assert.Contains("Use a different command.", text.ToString());
+        pending.Show(_ => Assert.Fail("The CLI already showed this update."));
+    }
+
+    [TestMethod]
+    public void ManyUnattendedUpdatesRetainTheFirstWarningAndLinkToTheFullHistory()
+    {
+        var pending = new PendingChanges(state.FullName, events.Enqueue);
+        var change = new string('x', 500);
+        for (var version = 1; version <= 50; version++)
+        {
+            var tag = $"v{version}.0.0";
+            pending.Remember(new(tag, [], Body: $"## Breaking changes by version\n- {tag}: {change}"), $"{version - 1}.0.0");
+        }
+        using var output = new StringWriter();
+        pending.Show(output.WriteLine);
+        var message = output.ToString();
+        Assert.Contains("v1.0.0:", message);
+        Assert.DoesNotContain("v50.0.0:", message);
+        Assert.Contains("https://github.com/VasiliyNovikov/DevTunnelSvc/releases", message);
+        Assert.IsEmpty(events);
+    }
+
+    [TestMethod]
+    public void InvalidLocalNoticesCannotInjectTerminalControlSequencesOrFloodTheCli()
+    {
+        var path = Path.Combine(state.FullName, "pending-changes.txt");
+        var pending = new PendingChanges(state.FullName, events.Enqueue);
+        foreach (var bytes in new[] { "abc\u001b[2J"u8.ToArray(), Encoding.ASCII.GetBytes(new string('a', 30_000)) })
+        {
+            StateFile.WriteAtomically(path, bytes);
+            pending.Show(_ => Assert.Fail("Unsafe update notice was displayed."));
+            Assert.IsTrue(events.TryDequeue(out var error));
+            Assert.Contains("InvalidDataException", error);
+        }
+        pending.Remember(NewRelease with { Body = "## Breaking changes by version\n- v2.0.0: Reconnect manually." }, "1.0.0");
+        using var recovered = new StringWriter();
+        pending.Show(recovered.WriteLine);
+        Assert.Contains("Reconnect manually.", recovered.ToString());
+    }
+
     private sealed class PollClock : FakeTimeProvider
     {
         private readonly Channel<TimeSpan> delays = Channel.CreateUnbounded<TimeSpan>();

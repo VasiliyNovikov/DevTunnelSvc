@@ -34,7 +34,7 @@ internal sealed class AppLog(string directory, string source, Action<string> war
     private void Append(string message)
     {
         StateFile.EnsureDirectory(directory);
-        using var writer = AcquireWriter();
+        using var writer = StateFile.AcquireWriter(FilePath);
         StateFile.RejectLink(FilePath);
         using var file = StateFile.OpenOrCreate(FilePath, FileShare.Read | FileShare.Delete);
         StateFile.RequirePrivateFile(file, "The application log must have mode 0600.");
@@ -43,22 +43,6 @@ internal sealed class AppLog(string directory, string source, Action<string> war
         if (file.Length + bytes.Length > MaxBytes) Rotate(file);
         file.Position = file.Length;
         file.Write(bytes);
-    }
-
-    private FileStream AcquireWriter()
-    {
-        // The service and both updater processes can append or rotate at the same time.
-        // Lock a separate file so readers can keep app.log open throughout rotation.
-        var path = FilePath + ".lock";
-        for (var attempt = 0; ; attempt++)
-        {
-            try
-            {
-                StateFile.RejectLink(path);
-                return StateFile.OpenOrCreate(path, FileShare.None);
-            }
-            catch (IOException) when (attempt < 20) { Thread.Sleep(10); }
-        }
     }
 
     private void Rotate(FileStream file)

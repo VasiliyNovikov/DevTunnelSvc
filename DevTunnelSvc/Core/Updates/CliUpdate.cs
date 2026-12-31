@@ -9,13 +9,25 @@ internal sealed record UpdateInstallation(string Image, string Directory, Contro
     Func<ProcessStartInfo, CancellationToken, Task<int>> RunInstalled, Func<Task> ParentClosed)
 {
     internal AppLog Log { get; } = new(Directory, "update", Console.Error.WriteLine);
-    internal void Announce(string current, string tag) => Log.Write($"Updating {current} to {tag}.");
-    internal WorkerClaim ClaimForWorker()
+    internal Action<string> Notify { get; init; } = Console.Error.WriteLine;
+
+    internal void Announce(string current, string tag, string? changes = null)
+    {
+        Log.Write($"Updating {current} to {tag}.");
+        if (changes is not null) Notify(changes);
+    }
+
+    internal WorkerClaim ClaimForWorker(string? unattendedFrom = null)
     {
         var installed = UpdateWorker.InstalledPath(Image);
         return new(UpdateWorker.LockUpdates(Directory, Log), new(installed, () => UpdateWorker.AcquireLease(Image, installed, Directory),
-            () => RefreshStartupAsync(installed)));
+            release =>
+            {
+                if (unattendedFrom is not null) new PendingChanges(Directory, Log.Write).Remember(release, unattendedFrom);
+                return RefreshStartupAsync(installed);
+            }));
     }
+
     internal Task RestartAsync(string installed) => UpdateHandoff.StartInstalledAsync(installed, RunInstalled, Log.Write);
 
     private async Task RefreshStartupAsync(string installed)
@@ -44,6 +56,13 @@ internal sealed class WorkerClaim(IDisposable updating, ReleaseTarget installed)
 
 internal sealed class CliUpdate(HttpClient http, string version, Func<UpdateInstallation> installation)
 {
+    internal static void ShowPending(string[] args, Func<string> directory, TextWriter error)
+    {
+        if (args is [var command, ..] && command is not ("run" or "install" or "start" or "tray" or "completion") &&
+            char.IsAsciiLetter(command.FirstOrDefault()))
+            new PendingChanges(directory(), error.WriteLine).Show(error.WriteLine);
+    }
+
     internal Task<string> RunAsync(UpdateOptions options, CancellationToken ct)
     {
         if (options.AutoServicePid is { } pid) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pid);
@@ -51,7 +70,7 @@ internal sealed class CliUpdate(HttpClient http, string version, Func<UpdateInst
         return new ReleaseUpdate(http).CheckAsync(version, options.CheckOnly, (release, token) =>
         {
             var target = installation();
-            target.Announce(version, release.TagName);
+            target.Announce(version, release.TagName, options.AutoServicePid is null ? BreakingChanges.Since(release, version) : null);
             string[] arguments = options.AutoServicePid is { } servicePid ? [AutoUpdates.Worker, servicePid.ToString(CultureInfo.InvariantCulture)]
                 : options.Force ? ["update", "--force"] : ["update"];
             return UpdateWorker.RunAsync(target.Image, arguments, release.TagName, target.Log, token);
@@ -61,7 +80,7 @@ internal sealed class CliUpdate(HttpClient http, string version, Func<UpdateInst
     private async Task<string> ApplyFromCopyAsync(string expectedTag, UpdateOptions options, CancellationToken ct)
     {
         var target = installation();
-        using var claim = target.ClaimForWorker();
+        using var claim = target.ClaimForWorker(unattendedFrom: options.AutoServicePid is null ? null : version);
         var handoff = options.Force ? new UpdateHandoff((r, t) => Control.SendAsync(r, target.Pipe, t),
             () => target.RestartAsync(claim.Installed.Executable), target.Log.Write, options.AutoServicePid) : null;
         target.Log.Write("Verifying the selected release before installation.");

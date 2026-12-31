@@ -28,6 +28,18 @@ internal static class StateFile
 
     internal static FileStream OpenSnapshot(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
 
+    // Separate from the data file so a reader can keep its snapshot across replacement or rotation.
+    internal static FileStream AcquireWriter(string path)
+    {
+        var lockPath = path + ".lock";
+        for (var attempt = 0; ; attempt++)
+        {
+            RejectLink(lockPath);
+            try { return OpenOrCreate(lockPath, FileShare.None); }
+            catch (IOException) when (attempt < 20) { Thread.Sleep(10); }
+        }
+    }
+
     internal static T? ReadPrivateJson<T>(string path, JsonTypeInfo<T> type, int maxBytes,
         string permissionError, string sizeError)
     {

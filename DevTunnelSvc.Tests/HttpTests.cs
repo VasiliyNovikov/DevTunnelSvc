@@ -185,7 +185,7 @@ public sealed class HttpTests
         });
         var update = new ReleaseUpdate(http);
         var refreshes = 0;
-        var target = new ReleaseTarget(exe, () => new MemoryStream(), async () =>
+        var target = new ReleaseTarget(exe, () => new MemoryStream(), async _ =>
         {
             CollectionAssert.AreEqual(content, await File.ReadAllBytesAsync(exe));
             refreshes++;
@@ -271,7 +271,7 @@ public sealed class HttpTests
                 if (++leases == 1 && initiallyRunning && !tray) throw new IOException("shutdown is finishing");
                 return InstanceLease.Acquire(directory.FullName);
             }
-            var target = new ReleaseTarget(exe, Lease, () => Task.CompletedTask);
+            var target = new ReleaseTarget(exe, Lease, _ => Task.CompletedTask);
             var updater = new ReleaseUpdate(http, new(Send, Start));
             var menu = new TrayUpdate(t => updater.FindNewerAsync("1.0.0", t), text => Task.FromResult(Confirm(text)),
                 _ => { running = false; return Task.CompletedTask; }, (release, t) => updater.ApplyAsync(release, target, t), Start);
@@ -309,6 +309,87 @@ public sealed class HttpTests
     }
 
     [TestMethod]
+    public async Task ReleaseChecksAndTrayExplainOnlyTheBreakingChangesBeingInstalled()
+    {
+        const string notes = """
+            ## Breaking changes by version
+
+            - v2.1.0: Not released yet.
+            - v2.0.0: Port syntax changed. Use name:port.
+            - v1.10.0: Old aliases are gone. Pick a new alias.
+            - v1.9.0: Already installed.
+
+            ## What's Changed
+            - v1.11.0: Unrelated generated notes.
+            """;
+        using var http = HttpStub.ReleaseMetadata(() => JsonSerializer.Serialize(new
+        {
+            tag_name = "v2.0.0",
+            assets = Array.Empty<string>(),
+            body = notes.ReplaceLineEndings("\r\n")
+        }));
+        var updater = new ReleaseUpdate(http);
+        var check = await updater.RunAsync("1.9.0", NoInstallation, true, CancellationToken.None);
+        Assert.Contains("Available: v2.0.0", check);
+        Assert.Contains("Breaking changes", check);
+        Assert.Contains("v2.0.0: Port syntax changed. Use name:port.", check);
+        Assert.Contains("v1.10.0: Old aliases are gone. Pick a new alias.", check);
+        Assert.DoesNotContain("Not released", check);
+        Assert.DoesNotContain("Already installed", check);
+        Assert.DoesNotContain("Unrelated", check);
+
+        var question = "";
+        var tray = new TrayUpdate(ct => updater.FindNewerAsync("2.0.0-rc.1", ct),
+            text => { question = text; return Task.FromResult(false); },
+            _ => throw new AssertFailedException(), (_, _) => throw new AssertFailedException(), () => throw new AssertFailedException());
+        Assert.IsNull(await tray.RunAsync("2.0.0-rc.1", CancellationToken.None));
+        Assert.Contains("Use name:port.", question);
+        Assert.DoesNotContain("Old aliases", question);
+    }
+
+    [TestMethod]
+    public void EachPublishedNoticeCanBeDisplayedByTheUpdater()
+    {
+        var lines = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "breaking-changes.txt"));
+        var entries = lines.Skip(1).Where(line => line.Length != 0).ToArray();
+        Assert.IsNotEmpty(entries);
+        foreach (var entry in entries)
+        {
+            var tag = entry.Split(':')[0].TrimStart('-', ' ');
+            var release = new ReleaseInfo(tag, [], Body: $"{lines[0]}\n\n{entry}");
+            Assert.Contains(entry, release.Describe("Available", "0.0.0-dev"), "Check the format in docs/breaking-changes.txt.");
+        }
+    }
+
+    [TestMethod]
+    public void OnlyTheOlderManagedComponentNeedsToCrossABreakingVersion()
+    {
+        var release = new ReleaseInfo("v3.1.0", [], Body: "## Breaking changes by version\n- v3.0.0: Reconfigure startup.");
+        var prompt = UpdateHandoff.Question("3.0.0", release, "2.9.0");
+        Assert.Contains("client: 2.9.0, service: 3.0.0", prompt);
+        Assert.Contains("Reconfigure startup.", prompt);
+        Assert.Contains("Reconfigure startup.", UpdateHandoff.Question("2.9.0", release, "3.0.0"));
+        Assert.AreEqual("Available", release.Describe("Available", "3.0.0", "3.0.1"));
+    }
+
+    [TestMethod]
+    public void InvalidOrUnsafeReleaseTextIsNotPrintedAndLongListsLinkToFullNotes()
+    {
+        var release = new ReleaseInfo("v2.0.0", [], Body: """
+            ## Breaking changes by version
+            - v01.0.1: Noncanonical tag.
+            - v1.2: Missing patch.
+            - v2.0.0: Unsafe text
+            """ + "\u001b[2J\n- v2.0.0: " + new string('x', 513));
+        Assert.AreEqual("Check", release.Describe("Check", "1.0.0"));
+        var longList = release with { Body = release.Body + string.Concat(Enumerable.Repeat("\n- v1.0.1: " + new string('z', 512), 16)) };
+        var result = longList.Describe("Check", "1.0.0");
+        Assert.Contains("v1.0.1", result);
+        Assert.Contains("https://github.com/VasiliyNovikov/DevTunnelSvc/releases", result);
+        Assert.IsLessThan(4200, result.Length);
+    }
+
+    [TestMethod]
     public async Task AServiceThatNeverReleasesItsLeaseSurfacesTheLockErrorAfterABoundedWait()
     {
         var elapsed = TimeSpan.Zero;
@@ -335,11 +416,13 @@ public sealed class HttpTests
     }
 
     [TestMethod]
-    [DataRow(true, true, 0)]
-    [DataRow(true, false, 0)]
-    [DataRow(false, true, 0)]
-    [DataRow(true, true, 23)]
-    public async Task CopiedCliInstallsOnlyAtTheOriginalPathAndRestartsOnlyForForce(bool force, bool validDigest, int refreshExit)
+    [DataRow(true, true, 0, false)]
+    [DataRow(true, false, 0, false)]
+    [DataRow(false, true, 0, false)]
+    [DataRow(true, true, 23, false)]
+    [DataRow(true, true, 0, true)]
+    [DataRow(true, false, 0, true)]
+    public async Task CopiedCliInstallsOnlyAtTheOriginalPathAndRestartsOnlyForForce(bool force, bool validDigest, int refreshExit, bool automatic)
     {
         var root = Directory.CreateTempSubdirectory("devtunnel-copied-cli-");
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -350,8 +433,11 @@ public sealed class HttpTests
         var replacement = "verified image"u8.ToArray();
         var asset = Package(replacement);
         var digest = validDigest ? Digest(asset) : "sha256:invalid";
-        using var http = ReleaseClient(() => Metadata("v2.0.0", asset, digest), _ => Download(asset));
-        var server = force ? ServiceLifetime.RunAsync(TextWriter.Null, pipe, state, new(state), Cli.NoBackgroundUpdates,
+        const string body = "## Breaking changes by version\n\n- v1.5.0: Update saved scripts.";
+        using var http = ReleaseClient(() => Metadata("v2.0.0", asset, digest, body), _ => Download(asset));
+        var background = Cli.NoBackgroundUpdates with { Clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider() };
+        if (automatic) new AutoUpdateFile(state).Save(true, background.Clock.GetUtcNow());
+        var server = force ? ServiceLifetime.RunAsync(TextWriter.Null, pipe, state, new(state), background,
             Cli.Credentials, HttpStub.OfflineRelay, limit.Token) : Task.CompletedTask;
         try
         {
@@ -378,7 +464,7 @@ public sealed class HttpTests
             }
             var parent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var flow = new CliUpdate(http, "1.0.0", () => new(copy, state, pipe, Run, () => parent.Task));
-            Task<string> Apply() => flow.RunAsync(new(false, force, "v2.0.0"), limit.Token);
+            Task<string> Apply() => flow.RunAsync(new(false, force, "v2.0.0", automatic ? Environment.ProcessId : null), limit.Token);
             if (refreshExit != 0) Assert.Contains("startup registration refresh exited with code 23", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(Apply)).Message);
             else if (validDigest) Assert.Contains(force ? "restarted" : "Run 'devtunnelsvc start'", await Apply());
             else Assert.Contains("SHA-256", (await Assert.ThrowsExactlyAsync<InvalidOperationException>(Apply)).Message);
@@ -389,12 +475,17 @@ public sealed class HttpTests
             // The worker can release its lease before it finishes appending its shutdown event.
             await server.WaitAsync(limit.Token);
             var log = File.ReadAllText(Path.Combine(state, "app.log"));
+            Assert.DoesNotContain("Update saved scripts.", log);
+            using var notifications = new StringWriter();
+            CliUpdate.ShowPending(["status"], () => state, notifications);
+            if (automatic && validDigest) Assert.Contains("v1.5.0: Update saved scripts.", notifications.ToString());
+            else Assert.IsEmpty(notifications.ToString());
             Assert.IsFalse(File.Exists(Path.Combine(state, "update.log")));
             if (force)
             {
                 Assert.Contains("[service] Control pipe ready.", log);
                 Assert.Contains("[update] Verifying the selected release", log);
-                Assert.Contains($"Stopping service PID {Environment.ProcessId}", log);
+                Assert.Contains(automatic ? $"Requesting automatic update of service PID {Environment.ProcessId}" : $"Stopping service PID {Environment.ProcessId}", log);
                 Assert.Contains("Installing verified release", log);
                 Assert.Contains("Launching installed start command", log);
                 Assert.Contains("start exit code: 0", log);
@@ -495,6 +586,7 @@ public sealed class HttpTests
     [DataRow("latest")]
     [DataRow("v1.2")]
     [DataRow("v1.2.3.4")]
+    [DataRow("v1.2.3.0")]
     [DataRow("v01.2.3")]
     public void NoncanonicalTagsCannotSelectDownloadUrls(string? tag)
     {
@@ -517,7 +609,7 @@ public sealed class HttpTests
     }
 
     private static ReleaseTarget NoInstallation => new("unused", () => throw new AssertFailedException("Unexpected install."),
-        () => throw new AssertFailedException("Unexpected startup refresh."));
+        _ => throw new AssertFailedException("Unexpected startup refresh."));
 
     [TestMethod]
     public async Task MissingOAuthResponseAfterTheDeviceCodeIsAnError()
@@ -578,8 +670,8 @@ public sealed class HttpTests
         HttpStub.Respond(r => r.RequestUri!.Host == "api.github.com" ? metadata() : download(r.RequestUri));
     private static byte[] Package(byte[] image) => OperatingSystem.IsWindows() ? Zip("devtunnelsvc.exe", image) : image;
     private static string Digest(byte[] asset) => $"sha256:{Convert.ToHexString(SHA256.HashData(asset))}";
-    private static HttpResponseMessage Metadata(string tag, byte[] bytes, string digest) =>
-        HttpStub.Json(JsonSerializer.Serialize(new { tag_name = tag, assets = new[] { new { name = AssetName, size = bytes.Length, digest } } }));
+    private static HttpResponseMessage Metadata(string tag, byte[] bytes, string digest, string? body = null) =>
+        HttpStub.Json(JsonSerializer.Serialize(new { tag_name = tag, body, assets = new[] { new { name = AssetName, size = bytes.Length, digest } } }));
     private static HttpResponseMessage Download(byte[] bytes) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
 
     private static byte[] Zip(string name, byte[] bytes)
