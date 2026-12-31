@@ -34,6 +34,7 @@ internal static class TrayApplication
 
     private static T Pump<T>(Func<Task<T>> work)
     {
+        using var extraction = WindowsBundle.ProtectExtraction();
         Ui.Build().UseWin32().UseSkia().UseHarfBuzz().SetupWithoutStarting();
         Application.Current!.Resources["ContentControlThemeFontFamily"] = new FontFamily("Segoe UI Variable Text, Segoe UI");
         Application.Current.Resources["MonospaceFontFamily"] = Monospace;

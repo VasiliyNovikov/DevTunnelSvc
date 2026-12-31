@@ -57,7 +57,8 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
     File.Copy(archive, Path.Combine(state, "asset.zip"));
     WriteUpdateRelease(state, archive, rid, scenario == Scenario.BadDigest);
 
-    var cli = new FixtureCli(exe, state, Path.Combine(work.FullName, "bundles"));
+    var bundles = Path.Combine(scenario == Scenario.Automatic ? state : work.FullName, "bundles");
+    var cli = new FixtureCli(exe, state, bundles);
     var startup = Path.Combine(state, "startup");
     var previousCommand = $"\"{exe}\" obsolete --startup-args";
     File.WriteAllText(startup, previousCommand);
@@ -71,7 +72,7 @@ static void TestUpdate(DirectoryInfo work, Scenario scenario, string oldImage, s
         if (scenario == Scenario.Automatic)
         {
             Expect(cli.Run(["auto-update", "status"]), "disabled");
-            reply = cli.WithInput(["auto-update", "enable"], "yes");
+            reply = cli.EnableAfterTempCleanup();
             Expect(reply, "connections will be interrupted", "Auto-update is enabled.");
             WaitForAutomaticUpdate(state, install);
         }
@@ -208,6 +209,24 @@ internal enum Scenario { Success, BadDigest, StartFailure, Automatic, Tray, Tray
 
 internal sealed class FixtureCli(string image, string state, string bundles)
 {
+    internal string EnableAfterTempCleanup()
+    {
+        // A long-running service can lose unused libraries to Temp cleanup before its first update.
+        var extraction = Directory.GetDirectories(Path.Combine(bundles, "devtunnelsvc")).Single();
+        foreach (var name in new[] { "System.IO.MemoryMappedFiles.dll", "System.Net.Http.Json.dll", "ghostty-vt.dll" })
+        {
+            var library = Path.Combine(extraction, name);
+            if (!File.Exists(library)) throw new InvalidDataException("Expected a fully extracted Windows bundle.");
+            try { File.Delete(library); }
+            catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020)) { } // In use.
+            if (!File.Exists(library)) throw new InvalidDataException($"Temp cleanup removed {name} from the running service.");
+        }
+
+        // A new apphost in the same cache would silently restore the deleted file before sending the command.
+        var controller = new FixtureCli(image, state, Path.Combine(state, "controller-bundles"));
+        return controller.WithInput(["auto-update", "enable"], "yes");
+    }
+
     internal void CheckApprovedEnvironment()
     {
         // A replacement can inherit the original bootstrap's minimal environment, without SystemDrive.

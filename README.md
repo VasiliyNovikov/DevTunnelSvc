@@ -411,6 +411,8 @@ After replacing the executable, the updater runs `devtunnelsvc install --refresh
 
 The Windows tray's **Check for updates** shows a notification if you're already up to date and asks before installing a newer release. **Update to vX.Y.Z** means a newer release was found. If an update reports **Installed** but didn't restart the service, run `devtunnelsvc start` and check the [application log](#application-log).
 
+If an older Windows tray reports a missing `System.IO.MemoryMappedFiles` assembly after temporary files were cleaned up, run `devtunnelsvc update --force` in a new terminal. If already up to date, restart the per-user service with `devtunnelsvc stop` followed by `devtunnelsvc start`. A fresh process is needed because .NET can remember a failed load even after the file is restored. Restarting interrupts active connections but keeps saved mappings and sign-ins. In Windows Service mode, exit the separate tray and reopen it with `devtunnelsvc tray`.
+
 **Auto-update is off by default.** Select **Auto-update** in the tray or run `devtunnelsvc auto-update enable` and confirm. The service checks immediately, then every five minutes while running, and installs newer releases without asking again. **Updates interrupt active connections**; mappings return after restart, but applications may need to reconnect. The per-user setting persists. Use `devtunnelsvc auto-update status` or `devtunnelsvc auto-update disable` while the service is running; disabling doesn't stop tunnels.
 
 ### Uninstall

@@ -44,6 +44,8 @@ Omit the version for a `0.0.0-dev` package. The script runs `--version` and `--h
 
 The Windows console executable bundles Avalonia with full-content extraction. Retain extraction for late assembly loads during replacement; exercise `eng/test-update.cs` after packaging changes. The Win32 tray and WebView2 adapter must stay Windows-only. Load icons at display size from `ApplicationIcon`, not loose images. Use theme resources and retain system colors in high contrast.
 
+Windows can clean unused files from the .NET extraction directory under `%TEMP%` while the tray is running. `TrayApplication` holds read handles on the extracted managed and native binaries for the dispatcher lifetime, including libraries first used during an update or SSH session. Never pin the replaceable executable. The published update fixture simulates cleanup and uses a separate extraction directory for the controlling CLI so a fresh apphost cannot repair the service's cache and hide a failure.
+
 ## Update lifetime
 
 Distribute binaries through GitHub Releases. Both platforms must support CLI self-update and select the asset for the installed OS and architecture. Never reinstall the current version. Neither `--check` nor an up-to-date result should start or stop a service. Each [private worker](decisions/0001-private-update-worker.md) holds the per-user update lock from its release check through restart. If unavailable, fail before contacting GitHub or the service.

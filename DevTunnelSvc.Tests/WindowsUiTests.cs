@@ -188,6 +188,49 @@ public sealed class WindowsUiTests
     }
 
     [TestMethod]
+    public void RunningBundleKeepsOnlyItsExtractedBinariesReadableUntilShutdown()
+    {
+        var root = Directory.CreateTempSubdirectory("devtunnel-extraction-");
+        try
+        {
+            var current = root.CreateSubdirectory("active");
+            var library = Path.Combine(current.FullName, "lazy.DLL");
+            var helper = Path.Combine(current.CreateSubdirectory("x64").FullName, "helper.exe");
+            var unrelated = Path.Combine(current.FullName, "unrelated.txt");
+            var image = Path.Combine(root.FullName, "installed.exe");
+            foreach (var file in new[] { library, helper, unrelated, image }) File.WriteAllText(file, "fixture");
+            using (WindowsBundle.PinBinaries(current.FullName))
+            {
+                Assert.ThrowsExactly<IOException>(() => File.Delete(library));
+                Assert.ThrowsExactly<IOException>(() => File.Delete(helper));
+                Assert.AreEqual("fixture", File.ReadAllText(library));
+                File.Delete(unrelated);
+                File.Move(image, image + ".previous");
+            }
+            File.Delete(library);
+            File.Delete(helper);
+            Assert.IsEmpty(current.GetFiles("*", SearchOption.AllDirectories));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
+    public void IncompleteExtractionReleasesLibrariesAlreadyOpened()
+    {
+        var root = Directory.CreateTempSubdirectory("devtunnel-partial-extraction-");
+        try
+        {
+            var first = Path.Combine(root.FullName, "first.dll");
+            File.WriteAllText(first, "fixture");
+            Assert.ThrowsExactly<FileNotFoundException>(() =>
+                new WindowsBundle.ExtractedBinaries([first, Path.Combine(root.FullName, "missing.dll")]));
+            File.Delete(first);
+            Assert.IsFalse(File.Exists(first));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
     public void LoginUsesTheRegisteredHttpsHandlerAndSystemClipboard()
     {
         var desktop = Cli.Interactive.Desktop;
